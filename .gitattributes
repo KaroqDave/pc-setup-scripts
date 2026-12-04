@@ -2,3 +2,5 @@
 windows/*.ps1 text eol=crlf
 windows/*.cmd text eol=crlf
 windows/*.txt text eol=crlf
+# Linux scripts need LF: bash fails on CRLF, which a Windows checkout would add.
+*.sh text eol=lf

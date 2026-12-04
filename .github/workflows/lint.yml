@@ -1,0 +1,52 @@
+# Checks the scripts on every push to a branch and every pull request. The
+# Release workflow runs it too and only builds the archives if it passes.
+name: Lint
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Shell scripts (bash syntax and shellcheck)
+        run: |
+          set -euo pipefail
+          for f in fedora/*.sh cachyos/*.sh; do bash -n "$f"; done
+          shellcheck --version | sed -n 2p
+          # Warnings and errors fail the run; style notes don't.
+          shellcheck --severity=warning fedora/*.sh cachyos/*.sh
+
+      - name: PowerShell script parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "$PWD/windows/windows-setup.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) {
+            $errors | ForEach-Object { Write-Host "::error file=windows/windows-setup.ps1,line=$($_.Extent.StartLineNumber)::$($_.Message)" }
+            exit 1
+          }
+          Write-Host 'windows-setup.ps1 parses'
+
+      # Checkout applies .gitattributes, so this checks what users download.
+      - name: Line endings
+        run: |
+          bad=0
+          # bash stops at the first line ending in CR ($'\r': command not found).
+          if grep -lU $'\r' fedora/*.sh cachyos/*.sh; then
+            echo "::error::Linux scripts with CRLF line endings (listed above)"; bad=1
+          fi
+          # cmd.exe and PowerShell 5.1 need CRLF.
+          if grep -lU $'[^\r]$' windows/*.ps1 windows/*.cmd; then
+            echo "::error::Windows files without CRLF line endings (listed above)"; bad=1
+          fi
+          exit $bad

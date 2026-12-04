@@ -18,7 +18,12 @@ permissions:
   contents: write
 
 jobs:
+  # The same checks as on every push; nothing is tagged or built unless they pass.
+  lint:
+    uses: ./.github/workflows/lint.yml
+
   release:
+    needs: lint
     runs-on: ubuntu-latest
     steps:
       # Checkout applies .gitattributes, so the Windows files get CRLF here.
@@ -49,9 +54,11 @@ jobs:
           v="$VERSION"
           mkdir -p dist
 
-          # Fedora: tar.gz keeps the executable bit of fedora-setup.sh.
-          cp -r fedora "dist/fedora-setup-$v"
-          tar -C dist -czf "dist/fedora-setup-$v.tar.gz" "fedora-setup-$v"
+          # Fedora and CachyOS: tar.gz keeps the executable bit of the scripts.
+          for os in fedora cachyos; do
+            cp -r "$os" "dist/$os-setup-$v"
+            tar -C dist -czf "dist/$os-setup-$v.tar.gz" "$os-setup-$v"
+          done
 
           # Windows: zip, the format Windows opens without extra tools.
           cp -r windows "dist/windows-setup-$v"
@@ -64,7 +71,7 @@ jobs:
           fi
 
           (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
-          rm -rf "dist/fedora-setup-$v" "dist/windows-setup-$v"
+          rm -rf "dist/fedora-setup-$v" "dist/cachyos-setup-$v" "dist/windows-setup-$v"
           ls -l dist
 
       - name: Publish release
