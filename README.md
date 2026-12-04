@@ -6,6 +6,7 @@ and only does what is missing, so it is safe to re-run.
 | Folder | System | What it sets up |
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa + ROCm (detected), codecs, dev tools, AI coding CLIs, gaming tools, system tuning, Btrfs snapshots |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD ROCm, dev tools (AUR via paru), AI coding CLIs, gaming apps, firewall, Btrfs snapshots in the boot menu |
 | [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS mainboard drivers, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
@@ -13,8 +14,9 @@ and only does what is missing, so it is safe to re-run.
 Every version is on the [Releases](../../releases) page:
 
 - `fedora-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash fedora-setup.sh`
+- `cachyos-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash cachyos-setup.sh`
 - `windows-setup-vX.Y.Z.zip`: unzip on the PC, then double-click `windows-setup.cmd`
-- `SHA256SUMS.txt`: checksums of both archives
+- `SHA256SUMS.txt`: checksums of all archives
 
 New release: `git tag v1.2.0 && git push origin v1.2.0`, or without git:
 Actions > Release > Run workflow, enter the version. A GitHub Action
@@ -46,6 +48,48 @@ Everything is on by default except `--sunshine` and `--lact`. The script finds
 the graphics card itself (NVIDIA wins over a Ryzen iGPU) and only sets up the
 x3d-mode helper on a two-CCD Ryzen X3D. Details:
 `fedora/README.txt`; the full guide is `fedora/fedora-setup-guide.txt`.
+
+## CachyOS
+
+Run as your normal user, not root (it asks for your sudo password). The flags
+are the same as on Fedora.
+
+```bash
+bash cachyos/cachyos-setup.sh --check              # look only
+bash cachyos/cachyos-setup.sh                      # set up
+bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
+```
+
+| Flag | What it does |
+|---|---|
+| `--check` | Show what is installed and active, change nothing (no sudo needed) |
+| `--guide` | Only write the guide (no sudo needed) |
+| `--no-update` | Skip the full `pacman -Syu` at the start |
+| `--no-dev` | Skip dev tools: compilers, Git, GitHub CLI, Python with uv, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
+| `--no-gaming` | Skip gaming: Steam, Proton-CachyOS, GameMode, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) and the shader cache setup |
+| `--no-tuning` | Skip system tuning: BBR, audio fixes, firewall, monthly Btrfs check, pacman downloads and cache cleanup |
+| `--no-snapshots` | Skip snapper, snap-pac and the boot menu snapshots |
+| `--sunshine` | Also install Sunshine (stream games to Moonlight) |
+| `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
+
+What is different from Fedora:
+
+- **CachyOS does a lot already.** Its kernel, zram, sysctl and I/O settings
+  (`cachyos-settings`) stay as they are; `--check` shows them as `INFO`. The
+  script only adds what's missing.
+- **Packages:** from CachyOS's repos first. VS Code and Cursor come from the
+  AUR through paru if the repos lack them; Heroic, ProtonUp-Qt, Protontricks and
+  GPU Screen Recorder from Flathub. A package no repo has is reported and
+  skipped instead of stopping the run.
+- **NVIDIA:** every installed kernel (for example `linux-cachyos` and
+  `linux-cachyos-lts`) gets its module, so the second kernel in the boot menu
+  doesn't end at a black screen. No Secure Boot key is needed.
+- **Snapshots:** before *and* after every pacman run, and they show up in the
+  Limine or GRUB boot menu, so a broken update can be booted around.
+- **Firewall:** ufw, with KDE Connect, mDNS and Steam's local ports open.
+
+Details: `cachyos/README.txt`; the full guide (`cachyos-setup-guide.txt`) is
+written on the first run.
 
 ## Windows
 
@@ -118,11 +162,18 @@ Each script writes its own files only into its own folder:
 | Script | Files |
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: the guide, with the `--check` report at the end |
+| CachyOS | `cachyos-setup-guide.txt`: the guide, with the `--check` report at the end |
 | Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: ASUS packages without hardware ids already handled<br>`downloads\`: installers during a run, deleted at the end |
 
 Outside their folders they only change what they are meant to set up: system
 settings, installed apps and drivers. The Windows script needs about 3 GB free in
 its folder during a run (the NVIDIA driver package is unpacked there). If you run it
 from a USB stick, those downloads go to the stick.
-Both guides are refreshed at the end of every run, or on demand with `--guide`
-(Fedora) and `-guide` (Windows).
+The guides are refreshed at the end of every run, or on demand with `--guide`
+(Fedora, CachyOS) and `-guide` (Windows).
+
+## Checks
+
+Every push runs the Lint workflow: `shellcheck` on the Linux scripts, a parse
+of the PowerShell script, and the line endings each system needs (LF for the
+`.sh` files, CRLF for the Windows files). A release only builds what passes.
