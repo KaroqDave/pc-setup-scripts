@@ -151,13 +151,49 @@ need_aur() {
       if have paru; then AUR_HELPER=paru; fi
     fi
     case $AUR_HELPER in
-      paru) paru -S --needed --noconfirm --skipreview "$aur_pkg" \
-              || note "$label didn't install from the AUR ($aur_pkg)." ;;
-      yay)  yay -S --needed --noconfirm --answerdiff None --answerclean None "$aur_pkg" \
-              || note "$label didn't install from the AUR ($aur_pkg)." ;;
-      *)    note "$label needs an AUR helper, and paru didn't install." ;;
+      paru|yay) aur_install "$aur_pkg" || note "$label didn't install from the AUR ($aur_pkg)." ;;
+      *)        note "$label needs an AUR helper, and paru didn't install." ;;
     esac
   fi
+}
+
+# paru and yay keep every package they build (the download and the built
+# package) in ~/.cache/paru or ~/.cache/yay. Remove what this run added there,
+# dependencies included, so nothing is left outside the script's folder. Build
+# folders that were there before are left alone, and the helper downloads again
+# when the package updates.
+AUR_LEFTOVERS=()
+aur_cleanup() {
+  local d
+  for d in "${AUR_LEFTOVERS[@]}"; do
+    if [[ -n $d ]]; then rm -rf -- "$d" 2>/dev/null || true; fi
+  done
+  AUR_LEFTOVERS=()
+}
+trap aur_cleanup EXIT   # also when the run is stopped during a build
+
+aur_install() {
+  local pkg="$1" cache builds d existed=false rc=0
+  local -A had=()
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/$AUR_HELPER"
+  builds="$cache"; if [[ $AUR_HELPER == paru ]]; then builds="$cache/clone"; fi
+  if [[ -e $cache ]]; then
+    existed=true
+    for d in "$builds"/*; do had[$d]=1; done
+  else
+    AUR_LEFTOVERS+=("$cache")
+  fi
+  case $AUR_HELPER in
+    paru) paru -S --needed --noconfirm --skipreview "$pkg" || rc=$? ;;
+    yay)  yay -S --needed --noconfirm --answerdiff None --answerclean None "$pkg" || rc=$? ;;
+  esac
+  if $existed; then
+    for d in "$builds"/*; do
+      if [[ -e $d && -z ${had[$d]:-} ]]; then AUR_LEFTOVERS+=("$d"); fi
+    done
+  fi
+  aur_cleanup
+  return "$rc"
 }
 
 # Writes stdin to a root-owned file. Returns 0 if the file changed, 1 if it was
@@ -1029,7 +1065,9 @@ Distrobox.
 
 VS Code and Cursor come from CachyOS's repos when they have them, otherwise
 from the AUR (built by paru). AUR packages are written by users, not checked by
-Arch or CachyOS; "paru" updates them together with the system.
+Arch or CachyOS; "paru" updates them together with the system. After each AUR
+install the script removes the build files it added to ~/.cache/paru (the
+download and the built package); paru downloads again when a package updates.
 
 Python: pip refuses to install into the system Python (Arch protects it). Use
 uv instead:
