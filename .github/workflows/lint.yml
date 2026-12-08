@@ -1,5 +1,5 @@
 # Checks the scripts on every push to a branch and every pull request. The
-# Release workflow runs it too and only builds the archives if it passes.
+# Release workflow runs it too and only builds the archives if both jobs pass.
 name: Lint
 
 on:
@@ -25,18 +25,6 @@ jobs:
           # Warnings and errors fail the run; style notes don't.
           shellcheck --severity=warning fedora/*.sh cachyos/*.sh
 
-      - name: PowerShell script parses
-        shell: pwsh
-        run: |
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            "$PWD/windows/windows-setup.ps1", [ref]$null, [ref]$errors) | Out-Null
-          if ($errors) {
-            $errors | ForEach-Object { Write-Host "::error file=windows/windows-setup.ps1,line=$($_.Extent.StartLineNumber)::$($_.Message)" }
-            exit 1
-          }
-          Write-Host 'windows-setup.ps1 parses'
-
       # Checkout applies .gitattributes, so this checks what users download.
       - name: Line endings
         run: |
@@ -50,3 +38,24 @@ jobs:
             echo "::error::Windows files without CRLF line endings (listed above)"; bad=1
           fi
           exit $bad
+
+  # The Windows script must run in Windows PowerShell 5.1, so it is parsed there:
+  # PowerShell 7 would accept 7-only syntax such as ??, ?: and &&.
+  powershell-5:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: windows-setup.ps1 parses in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
+          if ($PSVersionTable.PSVersion.Major -ne 5) { Write-Host '::error::Not Windows PowerShell 5.1'; exit 1 }
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "$PWD\windows\windows-setup.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) {
+            $errors | ForEach-Object { Write-Host "::error file=windows/windows-setup.ps1,line=$($_.Extent.StartLineNumber)::$($_.Message)" }
+            exit 1
+          }
+          Write-Host 'windows-setup.ps1 parses'

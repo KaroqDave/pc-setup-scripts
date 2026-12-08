@@ -29,9 +29,10 @@ fi
 
 # Read in a subshell: os-release sets NAME, VERSION, ID, ... which would leak in.
 # shellcheck source=/dev/null
-OS_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")"
+OS_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}" || true)"
 # shellcheck source=/dev/null
-OS_NAME="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-${NAME:-unknown}}")"
+OS_NAME="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-${NAME:-}}" || true)"
+OS_NAME="${OS_NAME:-a system without /etc/os-release}"
 if [[ $OS_ID != cachyos ]] || ! command -v pacman >/dev/null 2>&1; then
   echo "This script is made for CachyOS (this is: $OS_NAME)." >&2
   echo "On Fedora use fedora/fedora-setup.sh, on Windows windows/windows-setup.cmd." >&2
@@ -143,13 +144,19 @@ need_aur() {
     skip "$label"
   elif pkg_avail "$repo_pkg"; then
     sudo pacman -S --needed --noconfirm "$repo_pkg"
-  elif [[ $AUR_HELPER == paru ]]; then
-    paru -S --needed --noconfirm --skipreview "$aur_pkg" || note "$label didn't install from the AUR ($aur_pkg)."
-  elif [[ $AUR_HELPER == yay ]]; then
-    yay -S --needed --noconfirm --answerdiff None --answerclean None "$aur_pkg" \
-      || note "$label didn't install from the AUR ($aur_pkg)."
   else
-    note "$label needs an AUR helper: sudo pacman -S paru, then run this again."
+    # Only now is an AUR helper needed; paru is in CachyOS's own repo.
+    if [[ -z $AUR_HELPER ]]; then
+      need_pkgs paru
+      if have paru; then AUR_HELPER=paru; fi
+    fi
+    case $AUR_HELPER in
+      paru) paru -S --needed --noconfirm --skipreview "$aur_pkg" \
+              || note "$label didn't install from the AUR ($aur_pkg)." ;;
+      yay)  yay -S --needed --noconfirm --answerdiff None --answerclean None "$aur_pkg" \
+              || note "$label didn't install from the AUR ($aur_pkg)." ;;
+      *)    note "$label needs an AUR helper, and paru didn't install." ;;
+    esac
   fi
 }
 
@@ -172,26 +179,35 @@ put_file() {
 
 # Facts the checks and the setup steps share ------------------------------
 # The card to set up, from the PCI ids of the display devices (class 03xx), as the
-# Windows and Fedora scripts do it. NVIDIA wins over AMD, and both over Intel, so
-# the iGPU next to a graphics card does not count.
+# Windows and Fedora scripts do it. NVIDIA wins, so a Ryzen or Intel iGPU next to a
+# GeForce card does not count. AMD next to Intel is either a Ryzen iGPU with an
+# Arc card or an Intel iGPU with a Radeon: there the card the firmware starts the
+# screen on (boot_vga) decides, and AMD if that's unknown.
 detect_gpu() {
-  local d ids=""
+  local d v ids="" boot=""
   for d in /sys/bus/pci/devices/*; do
-    [[ "$(cat "$d/class" 2>/dev/null)" == 0x03* ]] && ids+=" $(cat "$d/vendor")"
+    [[ "$(cat "$d/class" 2>/dev/null)" == 0x03* ]] || continue
+    v="$(cat "$d/vendor")"
+    ids+=" $v"
+    if [[ "$(cat "$d/boot_vga" 2>/dev/null)" == 1 ]]; then boot="$v"; fi
   done
-  case "$ids" in
-    *0x10de*) echo nvidia ;;
-    *0x1002*) echo amd ;;
-    *0x8086*) echo intel ;;
-    *)        echo other ;;
-  esac
+  if [[ $ids == *0x10de* ]]; then echo nvidia
+  elif [[ $ids == *0x1002* && $ids == *0x8086* ]]; then
+    if [[ $boot == 0x8086 ]]; then echo intel; else echo amd; fi
+  elif [[ $ids == *0x1002* ]]; then echo amd
+  elif [[ $ids == *0x8086* ]]; then echo intel
+  else echo other; fi
 }
 GPU="$(detect_gpu)"
+# STEAM_GPU: the graphics libraries Steam needs, installed before it so pacman
+# never has to pick a Vulkan driver by itself. Without a known card (a VM, a
+# server GPU) that's Mesa's software Vulkan, not some other vendor's driver.
 case $GPU in
-  nvidia) GPU_LABEL="NVIDIA";  GPU32=(lib32-nvidia-utils) ;;
-  amd)    GPU_LABEL="AMD";     GPU32=(lib32-mesa lib32-vulkan-radeon) ;;
-  intel)  GPU_LABEL="Intel";   GPU32=(lib32-mesa lib32-vulkan-intel) ;;
-  *)      GPU_LABEL="no NVIDIA, AMD or Intel graphics found"; GPU32=(lib32-mesa) ;;
+  nvidia) GPU_LABEL="NVIDIA";  STEAM_GPU=(lib32-nvidia-utils) ;;
+  amd)    GPU_LABEL="AMD";     STEAM_GPU=(lib32-mesa lib32-vulkan-radeon) ;;
+  intel)  GPU_LABEL="Intel";   STEAM_GPU=(lib32-mesa lib32-vulkan-intel) ;;
+  *)      GPU_LABEL="no NVIDIA, AMD or Intel graphics found"
+          STEAM_GPU=(vulkan-swrast lib32-mesa lib32-vulkan-swrast) ;;
 esac
 # Shader cache size: NVIDIA's driver and Mesa (AMD, Intel) read different variables.
 if [[ $GPU == nvidia ]]; then
@@ -236,6 +252,22 @@ running_kernel()    { cat "/usr/lib/modules/$(uname -r)/pkgbase" 2>/dev/null || 
 # NVIDIA
 nv_ver()        { pkg_ver nvidia-utils; }
 nv_mod_for()    { modinfo -k "$1" -F version nvidia >/dev/null 2>&1; }
+nv_mod_open()   { [[ "$(modinfo -k "$1" -F license nvidia 2>/dev/null)" == *MIT* ]]; }
+# The package that ships a kernel's NVIDIA module; nothing for a DKMS build.
+nv_mod_owner()  {
+  local f
+  f="$(modinfo -k "$1" -n nvidia 2>/dev/null || true)"
+  if [[ -n $f ]]; then pacman -Qqo "$f" 2>/dev/null || true; fi
+}
+# The repo package with a prebuilt module of the kind in use ($NV_FL) for a
+# kernel: CachyOS names it linux-cachyos-nvidia-open, Arch nvidia-open(-lts).
+nv_prebuilt_pkg() {
+  local c
+  for c in "$1-nvidia$NV_FL" "nvidia$NV_FL${1#linux}"; do
+    if pkg_avail "$c"; then echo "$c"; return 0; fi
+  done
+  return 1
+}
 nv_mod_all()    { local base ver; while read -r base ver; do nv_mod_for "$ver" || return 1; done < <(kernels); }
 kmod_loaded()   { [[ -r /proc/driver/nvidia/version ]]; }
 driver_live()   { [[ "$(cat /sys/module/nvidia/version 2>/dev/null)" == "$(nv_ver)" ]]; }
@@ -250,7 +282,8 @@ gl_flatpak()    { local v; v="$(nv_ver)"; flatpak info "org.freedesktop.Platform
 
 # Firewall: CachyOS uses ufw; firewalld is handled too in case you switched.
 # A setup run asks ufw itself (it has sudo anyway); --check reads ufw's files.
-ufw_status()    { if [[ $MODE == apply ]] && have ufw; then sudo ufw status verbose 2>/dev/null; fi; }
+# LC_ALL=C: ufw translates "Status: active" and the rest of what is matched here.
+ufw_status()    { if [[ $MODE == apply ]] && have ufw; then sudo env LC_ALL=C ufw status verbose 2>/dev/null; fi; }
 ufw_on() {
   if [[ $MODE == apply ]]; then ufw_status | grep -q '^Status: active'
   else in_file '^ENABLED=yes' /etc/ufw/ufw.conf && systemctl -q is-enabled ufw 2>/dev/null; fi
@@ -319,7 +352,7 @@ fw_open() {
     done
     if $changed; then sudo firewall-cmd -q --reload; else skip "firewall: $label"; fi
   elif ufw_on; then
-    if sudo ufw status | grep -qF "# $label"; then
+    if sudo env LC_ALL=C ufw status | grep -qF "# $label"; then
       skip "firewall: $label"
     else
       for p in "$@"; do sudo ufw allow "$p" comment "$label" >/dev/null; done
@@ -358,7 +391,7 @@ extra() {
 report() {
   N_OK=0 N_MISSING=0 N_REBOOT=0
   printf ' %s, kernel %s (%s)\n' "$OS_NAME" "$(uname -r)" "$(running_kernel)"
-  printf ' CPU: %s, graphics set up for: %s\n' "$(cpu_name)" "$GPU_LABEL"
+  printf ' CPU: %s\n Graphics set up for: %s\n' "$(cpu_name)" "$GPU_LABEL"
 
   group "Base system"
   item "CachyOS system settings (cachyos-settings)" pkg_ok cachyos-settings
@@ -367,7 +400,7 @@ report() {
   row INFO "Packages: $(repo_level)"
   row INFO "Kernels: $(kernel_names), boot loader: $(bootloader)"
   if secure_boot_on; then row INFO "Secure Boot: on"; else row INFO "Secure Boot: off"; fi
-  item "AUR helper (paru or yay)" test -n "$AUR_HELPER"
+  row INFO "AUR helper: ${AUR_HELPER:-none (paru is added when an AUR package is needed)}"
 
   case $GPU in
     nvidia)
@@ -388,20 +421,20 @@ report() {
       group "AMD graphics (Mesa $(pkg_ver mesa))"
       item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
       item "Vulkan driver (RADV)" pkg_ok vulkan-radeon
-      if $GAMING; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${GPU32[@]}"; fi
+      if $GAMING; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
       item "Video acceleration (VA-API)" pkg_ok libva-mesa-driver
       item "ROCm runtime (HIP, OpenCL)" pkg_ok rocm-hip-runtime rocm-opencl-runtime rocminfo rocm-smi-lib
       ;;
     intel)
       group "Intel graphics (Mesa $(pkg_ver mesa))"
       item "Vulkan driver (ANV)" pkg_ok vulkan-intel
-      if $GAMING; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${GPU32[@]}"; fi
+      if $GAMING; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
       item "Video acceleration (VA-API)" pkg_ok intel-media-driver
       ;;
     *)
       group "Graphics"
       row INFO "No NVIDIA, AMD or Intel graphics found: Mesa is used as it is"
-      if $GAMING; then item "32-bit Mesa for Steam" pkg_ok "${GPU32[@]}"; fi
+      if $GAMING; then item "Mesa and software Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
       ;;
   esac
 
@@ -465,7 +498,8 @@ report() {
     row INFO "zram swap: $(zram_info) (set by CachyOS)"
     item "Audio devices stay awake" test -e /etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf
     item "Wine audio crackle fix" test -e /etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf
-    item "Monthly Btrfs check of every drive" scrub_on
+    if [[ -n "$(btrfs_mounts)" ]]; then item "Monthly Btrfs check of every drive" scrub_on
+    else row INFO "No Btrfs drives, so no monthly Btrfs check"; fi
     item "Firewall blocks incoming connections" firewall_on
     item "10 parallel pacman downloads" parallel_ok
     item "Weekly package cache cleanup" systemctl -q is-enabled paccache.timer
@@ -505,7 +539,7 @@ write_guide() {
     printf 'Written by cachyos-setup.sh on %s\n' "$(date '+%Y-%m-%d %H:%M')"
     printf 'Refresh this file:  bash %s --guide\n' "$SCRIPT_PATH"
     printf 'Check the system:   bash %s --check\n' "$SCRIPT_PATH"
-    printf 'Written for: %s, graphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
+    printf 'Written for: %s\nGraphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
     local s2="GameMode" s5="Upscaling"
     if x3d_cpu; then s2="GameMode and X3D"; fi
     case $GPU in
@@ -551,7 +585,7 @@ EOF
 EOF
       ;;
       amd) cat <<'EOF'
-  Games with FSR 3.1, upgraded to FSR 4 (Proton-CachyOS or GE-Proton, section 5):
+  Games with FSR 3.1, upgraded to FSR 4 (section 5):
     PROTON_FSR4_UPGRADE=1 gamemoderun mangohud %command%
 
 EOF
@@ -682,7 +716,8 @@ EOF
       cat <<'EOF'
 
 How to use it:
-  1. Pick Proton-CachyOS or GE-Proton: Properties > Compatibility > Force a specific tool.
+  1. Pick Proton-CachyOS or GE-Proton:
+     Properties > Compatibility > Force a specific tool.
   2. Launch options:  gamemoderun mangohud dlss-swapper %command%
   3. To confirm, add PROTON_DLSS_INDICATOR=1 in front. A small DLSS text overlay
      shows in-game. Remove the variable afterwards.
@@ -690,10 +725,11 @@ How to use it:
 Try it on single-player games first. It changes DLSS files, and how anti-cheat
 reacts to that varies by game.
 
-NVIDIA Smooth Motion is frame generation built into the driver, for games without
-DLSS Frame Generation. It adds one generated frame between each pair of rendered
-frames. That looks smoother, but it doesn't make the game respond faster. It
-works with Vulkan, which covers most Windows games running through Proton.
+NVIDIA Smooth Motion is frame generation built into the driver, for games
+without DLSS Frame Generation. It adds one generated frame between each pair of
+rendered frames. That looks smoother, but it doesn't make the game respond
+faster. It works with Vulkan, which covers most Windows games running through
+Proton.
 
 Launch options, per game:
   NVPRESENT_ENABLE_SMOOTH_MOTION=1 gamemoderun mangohud %command%
@@ -714,7 +750,8 @@ is set per game in Steam's launch options:
     RX 7000 cards (RDNA 3) can try PROTON_FSR4_RDNA3_UPGRADE=1 instead. That
     runs FSR 4 in a slower fallback mode, so compare it with the game's own FSR.
     Proton Experimental ignores both. If one stops working, check the
-    Proton-CachyOS release notes: these options are still new and can be renamed.
+    Proton-CachyOS release notes: these options are still new and can be
+    renamed.
   - Games without FSR: let gamescope upscale with FSR 1 (the last example in
     section 1). It works with every game, but looks softer than FSR 3 or 4.
 
@@ -804,6 +841,9 @@ available only on this PC.
 
 11. SNAPSHOTS AND DISK CHECKS
 -----------------------------
+EOF
+    if root_btrfs; then
+      cat <<'EOF'
 snap-pac takes a snapshot of the system (not /home) before and after every
 pacman transaction, including the ones paru or yay run. snapper deletes old
 ones once a day; how many it keeps is NUMBER_LIMIT in
@@ -817,7 +857,7 @@ Btrfs Assistant does the same with a GUI. /boot isn't in the snapshots, so
 kernels aren't covered. Snapshots do not replace a backup.
 
 EOF
-    case "$(bootloader)" in
+      case "$(bootloader)" in
       limine) cat <<'EOF'
 The Limine boot menu lists the snapshots (limine-snapper-sync). If an update
 leaves the system unable to start, pick an older snapshot there to get back in,
@@ -832,18 +872,28 @@ restore it for good with Btrfs Assistant and reboot.
 
 EOF
       ;;
-    esac
-    cat <<'EOF'
+      esac
+    else
+      printf 'The system isn'"'"'t on Btrfs, so the script sets up no snapshots.\n\n'
+    fi
+    if [[ -n "$(btrfs_mounts)" ]]; then
+      cat <<'EOF'
 Once a month, every Btrfs drive is read and compared with its checksums (a
 "scrub"). This runs on the 1st, or at the next boot if the PC was off. It only
-reads data in use, so it usually takes minutes. Your data is stored as one copy,
-so a scrub finds corruption but can't repair it: restore that file from a backup.
+reads data in use, so it usually takes minutes. Your data is stored as one
+copy, so a scrub finds corruption but can't repair it: restore that file from a
+backup.
 
 Nothing pops up if it finds a problem, so look at the results now and then:
   sudo btrfs scrub status /        "no errors found" is what you want
   systemctl list-timers 'btrfs-scrub@*'    one timer per drive
 
 Run one now:  sudo systemctl start btrfs-scrub@-.service
+EOF
+    else
+      printf 'No drive uses Btrfs, so there is no monthly Btrfs check either.\n'
+    fi
+    cat <<'EOF'
 
 
 12. UPDATES AND GRAPHICS DRIVERS
@@ -904,7 +954,7 @@ EOF
     local f
     for f in "$SYSCTL_CONF:BBR networking, MTU probing, file-watcher limit" \
              "/etc/udev/rules.d/71-dualsense-touchpad.rules:stops the DualSense touchpad moving the mouse" \
-             "/etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf:keeps audio devices awake (delete it if you never hear pops when audio starts)" \
+             "/etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf:keeps audio devices awake, against pops when sound starts" \
              "/etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf:bigger Wine audio buffer, against crackling" \
              "/etc/modules-load.d/ntsync.conf:loads ntsync at boot" \
              "/usr/local/bin/dlss-swapper:the script's DLSS wrapper (section 5)"; do
@@ -915,6 +965,14 @@ EOF
       printf '  ~/.config/gamemode.ini\n      X3D switching ([custom]) and core pinning, which is off ([cpu])\n'
     fi
     printf '  ~/.config/MangoHud/MangoHud.conf\n      what the MangoHud overlay shows\n'
+    # Listed without checking: /etc/sudoers.d can't be read without sudo.
+    if x3d_cpu; then cat <<'EOF'
+  /etc/sudoers.d/x3d-mode
+      lets x3d-mode switch the X3D mode without asking for your password
+  /usr/local/bin/x3d-mode and /usr/local/libexec/x3d-mode-set
+      the x3d-mode command and the helper it runs as root
+EOF
+    fi
     printf '\nThese are undone with a command instead:\n'
     if firewalld_on; then cat <<'EOF'
   Firewall ports the script opened (firewalld):
@@ -928,9 +986,20 @@ EOF
       sudo ufw delete <number>
 EOF
     fi
-    cat <<'EOF'
+    if [[ -n "$(btrfs_mounts)" ]]; then cat <<'EOF'
   Monthly disk check, per drive:
       sudo systemctl disable --now btrfs-scrub@-.timer
+EOF
+    fi
+    if root_btrfs; then cat <<'EOF'
+  Snapshots before and after pacman runs:
+      sudo pacman -R snap-pac      stops new ones; delete old ones in
+                                   Btrfs Assistant > Snapper
+  Snapshots left out of file search: remove .snapshots from PRUNENAMES in
+      /etc/updatedb.conf
+EOF
+    fi
+    cat <<'EOF'
   Weekly package cache cleanup (keeps the newest 3 versions of each package):
       sudo systemctl disable --now paccache.timer
   10 parallel downloads: set ParallelDownloads back in /etc/pacman.conf
@@ -942,7 +1011,7 @@ anything you open on this PC. To let other devices reach a server on this PC,
 for example a dev server or a game you host, open its port:
 EOF
     if firewalld_on; then
-      printf '  sudo firewall-cmd --permanent --add-port=3000/tcp && sudo firewall-cmd --reload\n'
+      printf '  sudo firewall-cmd --permanent --add-port=3000/tcp\n  sudo firewall-cmd --reload\n'
     else
       printf '  sudo ufw allow 3000/tcp\n'
     fi
@@ -1067,25 +1136,43 @@ nvidia)
   # Every kernel needs one, or booting the second kernel ends at a black screen.
   step "Checking the NVIDIA driver"
   need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver nvtop
-  NV_DKMS="$(pacman -Qq 2>/dev/null | grep -E '^nvidia.*-dkms$' || true)"
-  NV_PREBUILT="$(pacman -Qq 2>/dev/null | grep -E '^linux.*-nvidia(-open)?$' || true)"
+  # What the existing modules are: the package that ships each (none for DKMS
+  # builds), and open or proprietary. A kernel without one gets the same kind, so
+  # a card that needs the proprietary module never gets the open one.
   mapfile -t KERNELS < <(kernels)
+  NV_DKMS="$(pacman -Qq 2>/dev/null | grep -E '^nvidia.*-dkms$' | head -n1 || true)"
+  NV_PREBUILT=()
+  NV_FL=-open
+  for k in "${KERNELS[@]}"; do
+    ver="${k#* }"
+    nv_mod_for "$ver" || continue
+    owner="$(nv_mod_owner "$ver")"
+    if [[ -n $owner ]]; then NV_PREBUILT+=("$owner"); fi
+    if ! nv_mod_open "$ver"; then NV_FL=""; fi
+  done
+  if [[ -n $NV_DKMS && $NV_DKMS != *-open-* ]]; then NV_FL=""; fi
   for k in "${KERNELS[@]}"; do
     base="${k% *}" ver="${k#* }"
     if nv_mod_for "$ver"; then
       skip "NVIDIA module for $base"
     elif [[ -n $NV_DKMS ]]; then
-      # DKMS builds the module as soon as the kernel's headers are installed.
-      need_pkgs "$base-headers"
-    elif pkg_avail "$base-nvidia-open"; then
-      need_pkgs "$base-nvidia-open"
-    elif [[ -n $NV_PREBUILT ]]; then
+      # DKMS builds the module when the kernel's headers are installed. If they
+      # already are, an earlier build failed (for example during an update): retry.
+      if pkg_ok "$base-headers"; then
+        sudo dkms autoinstall -k "$ver" || note "DKMS couldn't build the NVIDIA module for $base."
+      else
+        need_pkgs "$base-headers"
+      fi
+    elif NV_PKG="$(nv_prebuilt_pkg "$base")"; then
+      need_pkgs "$NV_PKG"
+      NV_PREBUILT+=("$NV_PKG")
+    elif (( ${#NV_PREBUILT[@]} > 0 )); then
       # DKMS next to prebuilt modules conflicts, so leave that choice to you.
       note "$base has no prebuilt NVIDIA module. Either boot only the other kernels, or"
-      note "replace the prebuilt modules ($NV_PREBUILT) with nvidia-open-dkms and the kernels' headers."
+      note "replace the prebuilt modules (${NV_PREBUILT[*]}) with nvidia$NV_FL-dkms and the kernels' headers."
     else
-      need_pkgs nvidia-open-dkms "$base-headers"
-      NV_DKMS=nvidia-open-dkms
+      need_pkgs "nvidia$NV_FL-dkms" "$base-headers"
+      NV_DKMS="nvidia$NV_FL-dkms"
     fi
   done
   if nv_mod_all; then
@@ -1093,6 +1180,18 @@ nvidia)
   else
     echo "WARNING: a kernel still has no NVIDIA module. Don't boot it until --check says OK."
     echo "         Cards older than RTX 20 / GTX 16 need the legacy driver: sudo chwd -a"
+  fi
+  # Flatpak apps need a GL runtime that matches the driver exactly (Flathub can lag
+  # a new driver by a few days). Mesa (AMD, Intel) comes inside the Flatpak runtime.
+  if flatpak_apps; then
+    flathub_ready
+    NV_DASHED="$(nv_ver)"; NV_DASHED="${NV_DASHED//./-}"
+    for gl in GL GL32; do
+      if ! gl_flatpak "$gl" >/dev/null 2>&1; then
+        flatpak install --user -y flathub "org.freedesktop.Platform.$gl.nvidia-$NV_DASHED//1.4" \
+          || echo "NOTE: Flathub doesn't have $gl for this driver yet; retry later with --check."
+      fi
+    done
   fi
   ;;
 amd)
@@ -1187,7 +1286,7 @@ if $GAMING; then
   step "Installing gaming tools"
   # 32-bit graphics libraries first, so Steam's dependency on them is already met
   # instead of pacman picking a provider on its own.
-  need_pkgs "${GPU32[@]}"
+  need_pkgs "${STEAM_GPU[@]}"
   # CachyOS's gaming meta package: Wine, Proton-CachyOS, umu and the 32-bit libraries.
   need_pkgs cachyos-gaming-meta
   need_pkgs steam proton-cachyos gamemode lib32-gamemode mangohud lib32-mangohud \
@@ -1205,19 +1304,9 @@ if $GAMING; then
   # Heroic's "Enable Mangohud" needs the layer built for Heroic's own runtime (Flatpak only).
   HUD_BRANCH="$(hud_layer)"
   if [[ -n "$HUD_BRANCH" ]] && ! flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$HUD_BRANCH" >/dev/null 2>&1; then
+    flathub_ready
     flatpak install --user -y flathub "org.freedesktop.Platform.VulkanLayer.MangoHud//$HUD_BRANCH" \
       || echo "NOTE: MangoHud for Heroic isn't on Flathub for $HUD_BRANCH yet."
-  fi
-  # Flatpak games need a GL runtime that matches the NVIDIA driver exactly. Mesa
-  # (AMD, Intel) comes inside the Flatpak runtime, so it needs nothing here.
-  if [[ $GPU == nvidia ]] && flatpak_apps; then
-    NV_DASHED="$(nv_ver)"; NV_DASHED="${NV_DASHED//./-}"
-    for gl in GL GL32; do
-      if ! gl_flatpak "$gl" >/dev/null 2>&1; then
-        flatpak install --user -y flathub "org.freedesktop.Platform.$gl.nvidia-$NV_DASHED//1.4" \
-          || echo "NOTE: Flathub doesn't have $gl for this driver yet; retry later with --check."
-      fi
-    done
   fi
 
   # Let your user use GameMode (only where the package has the group).

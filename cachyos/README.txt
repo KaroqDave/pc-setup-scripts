@@ -54,4 +54,5 @@ Files the script writes, all in this folder:
                             Refreshed after every run, or on its own with:
                               bash cachyos-setup.sh --guide
 Outside this folder it only writes the system settings it sets up (/etc,
-~/.config, /usr/local/bin). Section 14 of the guide lists each file.
+~/.config, /usr/local). Section 14 of the guide lists each file and setting,
+and how to undo it.
