@@ -55,4 +55,5 @@ Files the script writes, all in this folder:
                               bash cachyos-setup.sh --guide
 Outside this folder it only writes the system settings it sets up (/etc,
 ~/.config, /usr/local). Section 14 of the guide lists each file and setting,
-and how to undo it.
+and how to undo it. AUR builds leave nothing behind: the script removes the
+build files it added to ~/.cache/paru after each AUR install.
