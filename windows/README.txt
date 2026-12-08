@@ -41,5 +41,3 @@ Files the script writes, all in this folder:
   asus-drivers.txt          ASUS packages (without hardware ids) already handled
   downloads\                installers during a run, deleted at the end
                             (needs about 3 GB free while running)
-Outside this folder: AMD's driver installers unpack themselves to C:\AMD. The
-script removes that folder at the end of the run if the run created it.

@@ -47,9 +47,9 @@ All three follow the same design. Keep it that way when you change one.
 - **Everything in its own folder:** each script writes its guide
   (`<system>-setup-guide.txt`), logs, downloads and any state files next to
   itself, nowhere else. Outside the folder it only changes the settings it is
-  meant to set up. Leftovers of tools it runs (AUR build folders, unpacked
-  installers such as `C:\AMD`) are removed at the end, but only what the run
-  itself created.
+  meant to set up. Leftovers of tools it runs, such as AUR build folders, are
+  removed at the end, but only what the run itself created. `C:\AMD`, where
+  AMD's driver installers unpack themselves, is left alone on purpose.
 - **Undo is documented:** every system file a script writes is listed in its
   guide with how to undo it. Prefer one setting per file, so deleting the file
   undoes it.
