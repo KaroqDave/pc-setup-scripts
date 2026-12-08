@@ -166,10 +166,9 @@ Each script writes its own files only into its own folder:
 | Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: ASUS packages without hardware ids already handled<br>`downloads\`: installers during a run, deleted at the end |
 
 Outside their folders they only change what they are meant to set up: system
-settings, installed apps and drivers. Leftovers of the tools they run are
-removed when the run created them: the CachyOS script removes the build files
-paru (or yay) keeps in `~/.cache` after each AUR install, and the Windows script
-removes `C:\AMD`, where AMD's driver installers unpack themselves.
+settings, installed apps and drivers. The CachyOS script also removes the build
+files paru (or yay) keeps in `~/.cache` after each AUR install, when the run
+created them.
 
 The Windows script needs about 3 GB free in its folder during a run (the NVIDIA
 driver package is unpacked there). If you run it from a USB stick, those
