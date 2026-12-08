@@ -100,9 +100,10 @@ for f in fedora/*.sh cachyos/*.sh; do bash -n "$f"; done
 shellcheck --severity=warning fedora/*.sh cachyos/*.sh
 ```
 
-CI also parses `windows/windows-setup.ps1` with PowerShell and checks line
-endings. Keep `shellcheck` clean; when a finding is intended, silence it with
-a `# shellcheck disable=SCxxxx` comment that says why.
+CI also parses `windows/windows-setup.ps1` in Windows PowerShell 5.1 (on a
+Windows runner, so PowerShell 7-only syntax fails) and checks line endings.
+Keep `shellcheck` clean; when a finding is intended, silence it with a
+`# shellcheck disable=SCxxxx` comment that says why.
 
 The scripts can't be fully tested in CI (they need the real OS, GPU and sudo).
 For logic changes, exercise the code paths with stubbed commands (`pacman`,

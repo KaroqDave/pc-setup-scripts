@@ -175,5 +175,6 @@ The guides are refreshed at the end of every run, or on demand with `--guide`
 ## Checks
 
 Every push runs the Lint workflow: `shellcheck` on the Linux scripts, a parse
-of the PowerShell script, and the line endings each system needs (LF for the
+of the Windows script in Windows PowerShell 5.1 (the version it runs in), and
+the line endings each system needs (LF for the
 `.sh` files, CRLF for the Windows files). A release only builds what passes.
