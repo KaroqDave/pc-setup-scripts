@@ -45,8 +45,11 @@ All three follow the same design. Keep it that way when you change one.
   `MISSING`, `REBOOT`, `off` (optional, not installed) and `INFO` (for
   reference only, not counted); Windows also has `UPDATE`.
 - **Everything in its own folder:** each script writes its guide
-  (`<system>-setup-guide.txt`) and any state files next to itself, nowhere
-  else. Outside the folder it only changes the settings it is meant to set up.
+  (`<system>-setup-guide.txt`), logs, downloads and any state files next to
+  itself, nowhere else. Outside the folder it only changes the settings it is
+  meant to set up. Leftovers of tools it runs (AUR build folders, unpacked
+  installers such as `C:\AMD`) are removed at the end, but only what the run
+  itself created.
 - **Undo is documented:** every system file a script writes is listed in its
   guide with how to undo it. Prefer one setting per file, so deleting the file
   undoes it.
@@ -88,7 +91,8 @@ with `bash fedora/fedora-setup.sh --guide`.
 `.gitattributes` enforces them; don't fight it.
 
 - `*.sh`: LF (bash fails on CRLF).
-- `windows/*.ps1`, `*.cmd`, `*.txt`: CRLF (cmd.exe and PowerShell 5.1 need it).
+- `windows/*.ps1`, `windows/*.cmd`, `windows/*.txt`: CRLF (cmd.exe and
+  PowerShell 5.1 need it).
 
 ## Checks before you commit
 
