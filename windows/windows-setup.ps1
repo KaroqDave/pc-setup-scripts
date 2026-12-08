@@ -781,6 +781,11 @@ The app list sits at the top of windows-setup.ps1. Add or remove lines
 there; find package ids with:  winget search <name>
 Run it again after the reboot: Windows Update often has a second round.
 
+Files: the guide, windows-setup.log and asus-drivers.txt stay in the script's
+folder. Installers are downloaded to its downloads folder and deleted at the
+end. AMD's driver installers unpack themselves to C:\AMD; the script removes
+that folder at the end of the run if the run created it.
+
 
 2. KEEPING DRIVERS UP TO DATE
 -----------------------------
@@ -972,6 +977,10 @@ if ($Mode -eq 'guide') { Write-GuideFile; Write-Host "Wrote $GuideFile"; exit }
 # --- Apply ----------------------------------------------------------------------
 try { Start-Transcript -Path $LogFile -Force | Out-Null } catch {}
 New-Item -ItemType Directory -Force -Path $Downloads | Out-Null
+# AMD's driver installers unpack themselves to C:\AMD and leave it there. Note
+# whether it exists now, so the end of the run removes it only if this run made it.
+$AmdDir = Join-Path $env:SystemDrive 'AMD'
+$AmdDirBefore = Test-Path $AmdDir
 
 # Downloads a file and checks its digital signature, so a blocked download (a web
 # page instead of the installer) or a tampered file is never run.
@@ -1328,6 +1337,13 @@ $script:DevInv = $null; $script:AsusStatus = $null   # drivers may have changed
 Report
 Write-GuideFile -ReuseReport
 Remove-Item $Downloads -Recurse -Force -ErrorAction SilentlyContinue
+if (-not $AmdDirBefore -and (Test-Path $AmdDir)) {
+  # An AMD installer may still run from there (its first window can close early).
+  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$AmdDir\*" }
+  if (-not $busy) { Remove-Item $AmdDir -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path $AmdDir) { $script:Manual.Add("Delete $AmdDir once the AMD installer has finished: it only holds the unpacked installer") }
+  else { Info "removed $AmdDir (the unpacked AMD installer)" }
+}
 
 Step 'Done'
 if ($script:Failed.Count) {
