@@ -13,9 +13,10 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -guide      only write the instructions file (no admin needed)
   -noupdate   skip Windows Update
   -nodrivers  skip the GPU, chipset and mainboard drivers
-  -noapps     skip runtimes and launchers
+  -noapps     skip all app groups and Armoury Crate
+  -armoury    run the optional ASUS Armoury Crate installer (separate from -all)
   -tweaks     also apply the gaming settings (off by default, see the guide)
-  App flags (combine as you like, -all for all apps):
+  App flags (combine as you like, -all for all groups):
   -gaming     more launchers: Epic Games, EA app, Ubisoft Connect, GOG Galaxy
   -tuning     MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z
   -riot       Valorant, League of Legends
@@ -31,6 +32,7 @@ param(
   [switch]$noupdate,
   [switch]$nodrivers,
   [switch]$noapps,
+  [switch]$armoury,
   [switch]$tweaks,
   [switch]$notweaks,  # old flag, tweaks are off by default now; kept so old commands still run
   [switch]$gaming,
@@ -61,19 +63,24 @@ function Test-Admin {
 if ($Mode -eq 'apply' -and -not (Test-Admin)) {
   Write-Host 'Asking for admin rights...'
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-elevated')
-  foreach ($k in $PSBoundParameters.Keys) { if ($k -ne 'elevated') { $argList += "-$k" } }
-  Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
-  exit
+  if ($elevated) { Write-Error 'Administrator rights are required for setup.'; exit 1 }
+  foreach ($k in $PSBoundParameters.Keys) { if ($PSBoundParameters[$k]) { $argList += "-$k" } }
+  try {
+    $child = Start-Process powershell.exe -Verb RunAs -ArgumentList $argList -PassThru -ErrorAction Stop
+    $null = $child.Handle
+    $child.WaitForExit()
+    exit $child.ExitCode
+  } catch { Write-Error $_.Exception.Message; exit 1 }
 }
 
 # Everything the script writes stays in its own folder: the guide, the log of the
-# last run, the list of handled ASUS packages, and a downloads folder that is
-# emptied at the end of every run.
+# last run, the list of handled ASUS packages, and a private subfolder for each run.
 $ScriptDir     = Split-Path -Parent $PSCommandPath
 $GuideFile     = Join-Path $ScriptDir 'windows-setup-guide.txt'
 $LogFile       = Join-Path $ScriptDir 'windows-setup.log'
 $AsusStateFile = Join-Path $ScriptDir 'asus-drivers.txt'
-$Downloads     = Join-Path $ScriptDir 'downloads'
+$DownloadRoot  = Join-Path $ScriptDir 'downloads'
+$Downloads     = Join-Path $DownloadRoot ([IO.Path]::GetRandomFileName())
 $PF86      = ${env:ProgramFiles(x86)}
 
 $script:NeedReboot = $false
@@ -98,8 +105,6 @@ $Apps = @(
   @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (32-bit)'; Id = 'Microsoft.VCRedist.2015+.x86' }
   @{ Group = 'base';   Name = 'DirectX legacy runtime (older games)';  Id = 'Microsoft.DirectX'
      Path = "$env:SystemRoot\System32\d3dx9_43.dll" }
-  @{ Group = 'base';   Name = '.NET 8 Desktop Runtime';  Id = 'Microsoft.DotNet.DesktopRuntime.8'
-     Path = "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\8.*" }
   @{ Group = 'base';   Name = '.NET 10 Desktop Runtime'; Id = 'Microsoft.DotNet.DesktopRuntime.10'
      Path = "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\10.*" }
   @{ Group = 'base';   Name = '7-Zip'; Id = '7zip.7zip'; Path = "$env:ProgramFiles\7-Zip\7z.exe" }
@@ -148,12 +153,15 @@ $Apps = @(
   @{ Group = 'dev';    Name = 'fd';                 Id = 'sharkdp.fd' }
   @{ Group = 'dev';    Name = 'jq';                 Id = 'jqlang.jq' }
   @{ Group = 'dev';    Name = 'Claude Code';        Id = 'Anthropic.ClaudeCode' }
-  @{ Group = 'dev';    Name = 'OpenCode';           Id = 'SST.opencode' }
+  @{ Group = 'dev';    Name = 'OpenCode';           Id = 'Anomaly.OpenCode' }
   @{ Group = 'dev';    Name = 'Codex CLI';          Id = 'OpenAI.Codex' }
 )
+$ArmouryApp = @{ Name = 'ASUS Armoury Crate'; Id = 'Asus.ArmouryCrate'; Interactive = $true }
+$ArmouryPage = 'https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/'
 # Apps that update themselves. winget often reports an "update" for them that
 # isn't one (the launcher already updated itself), so they are only installed.
 $SelfUpdating = @(
+  'Asus.ArmouryCrate',
   'Valve.Steam', 'Blizzard.BattleNet', 'EpicGames.EpicGamesLauncher', 'ElectronicArts.EADesktop',
   'Ubisoft.Connect', 'GOG.Galaxy', 'RiotGames.Valorant.EU', 'RiotGames.LeagueOfLegends.EUW',
   'Microsoft.VisualStudioCode', 'Anysphere.Cursor', 'Anthropic.ClaudeCode',
@@ -178,18 +186,23 @@ $WingetReboot = @(-1978334967, -1978334966)
 function Get-Reg($path, $name) { (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name }
 
 function Get-Board {
+  if ($script:BoardInfo) { return $script:BoardInfo }
   $b = Get-CimInstance Win32_BaseBoard
   $bios = Get-CimInstance Win32_BIOS
-  [pscustomobject]@{
+  $script:BoardInfo = [pscustomobject]@{
     Maker   = "$($b.Manufacturer)".Trim()
     Model   = "$($b.Product)".Trim()
     Bios    = "$($bios.SMBIOSBIOSVersion)".Trim()
     BiosDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { '?' }
   }
+  return $script:BoardInfo
 }
-function Get-Cpu { Get-CimInstance Win32_Processor | Select-Object -First 1 }
+function Get-Cpu {
+  if (-not $script:CpuInfo) { $script:CpuInfo = Get-CimInstance Win32_Processor | Select-Object -First 1 }
+  return $script:CpuInfo
+}
 function Test-AmdCpu { (Get-Cpu).Manufacturer -eq 'AuthenticAMD' }
-function Test-X3D { (Get-Cpu).Name -match 'X3D' }
+function Test-X3D { (Get-Cpu).Name -match '\b[79]9[05]0X3D\b' }
 # Chassis type, not Win32_Battery: a desktop on a USB UPS also reports a battery.
 function Test-Laptop {
   $t = @((Get-CimInstance Win32_SystemEnclosure).ChassisTypes)
@@ -216,7 +229,7 @@ function Get-Gpus {
     # Without a vendor driver the name is "Microsoft Basic Display Adapter" (translated
     # on non-English Windows), so a real driver shows as the vendor's name.
     $named = $_.Name -match 'NVIDIA|AMD|Radeon|Intel|Arc'
-    [pscustomobject]@{ Vendor = $vendor; Name = $_.Name; DriverVersion = $_.DriverVersion; HasDriver = $named; Hz = $_.CurrentRefreshRate }
+    [pscustomobject]@{ Vendor = $vendor; Name = $_.Name; Id = $_.PNPDeviceID; DriverVersion = $_.DriverVersion; HasDriver = ($named -and $_.ConfigManagerErrorCode -in $null, 0); Hz = $_.CurrentRefreshRate }
   }
 }
 # The GPU this script installs a driver for. NVIDIA wins over AMD so the iGPU of
@@ -265,14 +278,31 @@ function Get-NvidiaLatest {
 }
 
 # AMD ----------------------------------------------------------------------
-$AmdGpuPage     = 'https://www.amd.com/en/support/download/drivers.html'
-$AmdChipsetPage = 'https://www.amd.com/en/support/downloads/drivers.html/chipsets/am5/x870e.html'
+$AmdSupport = 'https://www.amd.com/en/support/download/drivers.html'
+$AmdProducts = 'https://www.amd.com/en/support/downloads/drivers.html'
+function Get-AmdGpuPage {
+  # Navi 48 also appears as a Basic Display Adapter before the first install.
+  $rx = Get-Gpus | Where-Object {
+    $_.Name -match 'RX 9070 XT' -or (-not $_.HasDriver -and $_.Id -match 'VEN_1002&DEV_7550')
+  }
+  if ($rx) { return "$AmdProducts/graphics/radeon-rx/radeon-rx-9000-series/amd-radeon-rx-9070-xt.html" }
+  return $AmdSupport
+}
+function Get-AmdChipsetPage {
+  if ((Get-Board).Model -match '\b(X[68]70E?|B650E?|B850|B840|A620)\b') {
+    return "$AmdProducts/chipsets/am5/$($Matches[1].ToLowerInvariant()).html"
+  }
+  return $AmdSupport
+}
+function Get-MissingAmdDrivers {
+  Get-Gpus | Where-Object { $_.Vendor -eq 'AMD' -and -not $_.HasDriver }
+}
 
 function Find-AmdLink($page, $pattern) {
   try {
     $html = (Invoke-WebRequest -UseBasicParsing -ErrorAction Stop $page).Content
     return @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Sort-Object -Unique)
-  } catch { return $null }
+  } catch { Warn "AMD lookup failed for $page : $($_.Exception.Message)"; return $null }
 }
 $UninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
 function Get-AmdChipsetInstalled {
@@ -283,8 +313,14 @@ function Get-AmdChipsetInstalled {
 $script:ChipLatest = $null
 function Get-AmdChipsetLatest {
   if ($script:ChipLatest) { return $script:ChipLatest }
-  # The same chipset package covers every AM4 and AM5 board.
-  $links = Find-AmdLink $AmdChipsetPage 'https://drivers\.amd\.com/drivers/amd_chipset_software_[0-9.]+\.exe'
+  $page = Get-AmdChipsetPage
+  # The desktop AM4/AM5 driver is shared. Keep the existing lookup for
+  # desktops whose board model does not name the chipset.
+  if ($page -eq $AmdSupport) {
+    if (Test-Laptop) { return $null }
+    $page = "$AmdProducts/chipsets/am5/x870e.html"
+  }
+  $links = Find-AmdLink $page 'https://drivers\.amd\.com/drivers/amd_chipset_software_[0-9.]+\.exe'
   $script:ChipLatest = $links | ForEach-Object {
     if ($_ -match '_([0-9.]+)\.exe$') { [pscustomobject]@{ Version = (ConvertTo-Version $Matches[1]); Url = $_ } }
   } | Where-Object { $_.Version } | Sort-Object Version | Select-Object -Last 1
@@ -308,7 +344,7 @@ function Get-AmdSoftwareInstalled {
 $script:AmdSwLatest = $null
 function Get-AmdSoftwareLatest {
   if ($script:AmdSwLatest) { return $script:AmdSwLatest }
-  $links = Find-AmdLink $AmdGpuPage 'https://drivers\.amd\.com/drivers/installer/[^"''<> ]+minimalsetup[^"''<> ]+\.exe'
+  $links = Find-AmdLink (Get-AmdGpuPage) 'https://drivers\.amd\.com/drivers/installer/[^"''<> ]+minimalsetup[^"''<> ]+\.exe'
   $script:AmdSwLatest = $links | ForEach-Object {
     if ($_ -match 'adrenalin-edition-(\d+\.\d+\.\d+)') { [pscustomobject]@{ Version = (ConvertTo-Version $Matches[1]); Url = $_ } }
   } | Where-Object { $_.Version } | Sort-Object Version | Select-Object -Last 1
@@ -352,11 +388,11 @@ function Get-AsusPackages {
     $d = Get-Json "https://www.asus.com/support/api/product.asmx/GetPDDrivers?website=global&model=$m&pdid=$pdid&osid=$osid&cpu="
     # The hardware ids (HardwareInfoList) are in the support site's newer API; ask
     # it too if the first answer has none. Without ids the install step still works.
-    $hasIds = @($d.Result.Obj | ForEach-Object { $_.Files } | Where-Object { @($_.HardwareInfoList).Count }).Count
+    $hasIds = @($d.Result.Obj | ForEach-Object { $_.Files } | Where-Object { $_.HardwareInfoList }).Count
     if (-not $hasIds) {
       try {
         $d2 = Get-Json "https://www.asus.com/support/webapi/product/GetPDDrivers?website=global&model=$m&pdid=$pdid&osid=$osid&cpu=$m&mode=&active="
-        if (@($d2.Result.Obj).Count) { $d = $d2 }
+        if ($d2.Result.Obj) { $d = $d2 }
       } catch {}
     }
     $seen = @{}
@@ -439,7 +475,7 @@ function Get-AsusStatus {
   $state = Get-AsusState
   $all = foreach ($p in @(Get-AsusPackages)) {
     $s = [pscustomobject]@{ Package = $p; Status = 'unknown'; Want = (ConvertTo-Version $p.Version); Have = $null; Key = $p.File }
-    if (@($p.HwIds).Count) {
+    if ($p.HwIds) {
       $m = Find-Devices $p.HwIds
       if ($m.Count -eq 0) { $s.Status = 'notpc' }
       else {
@@ -461,7 +497,7 @@ function Get-AsusStatus {
   # Several packages for the same devices (an older and a newer driver line):
   # only the newest one counts. The list order (newest first) is kept.
   $best = [ordered]@{}
-  foreach ($s in @($all)) {
+  foreach ($s in $all) {
     $cur = $best[$s.Key]
     if (-not $cur -or ($s.Want -and (-not $cur.Want -or $s.Want -gt $cur.Want))) { $best[$s.Key] = $s }
   }
@@ -490,7 +526,8 @@ function Get-WindowsUpdates {
   $result = $session.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
   $list = @()
   foreach ($u in $result.Updates) {
-    if ($u.Type -eq 2 -and $u.DriverClass -eq 'Display' -and $u.DriverManufacturer -match $gpuMaker -and -not $nodrivers) { continue }
+    if ($u.Type -eq 2 -and $nodrivers) { continue }
+    if ($u.Type -eq 2 -and $u.DriverClass -eq 'Display' -and $u.DriverManufacturer -match $gpuMaker) { continue }
     if ($u.Type -eq 1 -and $u.BrowseOnly) { continue }   # optional preview updates
     # Feature upgrades (new Windows version) are left to Settings > Windows Update.
     # Matched by category id, because category names are translated.
@@ -502,7 +539,9 @@ function Get-WindowsUpdates {
 $script:WuPending = $null
 function Get-WuPendingCached {
   if ($null -eq $script:WuPending) {
-    try { $script:WuPending = @(Get-WindowsUpdates) } catch { $script:WuPending = @(); Warn "Windows Update search failed: $($_.Exception.Message)" }
+    $script:WuError = $null
+    try { $script:WuPending = @(Get-WindowsUpdates) }
+    catch { $script:WuPending = @(); $script:WuError = "Windows Update search failed: $($_.Exception.Message)" }
   }
   return $script:WuPending
 }
@@ -515,16 +554,17 @@ function Test-RebootPending {
 # Apps ---------------------------------------------------------------------
 function Test-Winget { [bool](Get-Command winget.exe -ErrorAction SilentlyContinue) }
 function Test-App($app) {
+  if ($app.Id -eq $ArmouryApp.Id -and (Get-AppxPackage -Name '*ArmouryCrate' -ErrorAction SilentlyContinue)) { return $true }
   if ($app.Path -and (Test-Path $app.Path)) { return $true }
   if (-not (Test-Winget)) { return $false }
-  & winget list --id $app.Id --exact --accept-source-agreements --disable-interactivity *> $null
+  & winget list --id $app.Id --exact --source winget --disable-interactivity *> $null
   return ($LASTEXITCODE -eq 0)
 }
 # winget knows a newer version than the installed one. Asked by exit code, which
 # doesn't depend on the Windows language: 0 = listed, i.e. an update exists.
 function Test-AppUpdate($app) {
   if ($SelfUpdating -contains $app.Id -or -not (Test-Winget)) { return $false }
-  & winget list --id $app.Id --exact --upgrade-available --accept-source-agreements --disable-interactivity *> $null
+  & winget list --id $app.Id --exact --source winget --upgrade-available --disable-interactivity *> $null
   return ($LASTEXITCODE -eq 0)
 }
 function Get-SelectedApps {
@@ -616,7 +656,8 @@ function Note($label) { Row 'info' $label }
 function Compare-Version($label, $have, $new) {
   if (-not $have) { Absent "$label not installed$(if ($new) { " (newest: $new)" })" }
   elseif ($new -and $have -lt $new) { Outdated "$label $have, newer: $new" }
-  else { Pass "$label $have$(if ($new) { ' (newest)' })" }
+  elseif (-not $new) { Note "$label $have (latest version unavailable)" }
+  else { Pass "$label $have" }
 }
 # Gaming settings: counted with -tweaks, otherwise only shown.
 function Setting($label, [scriptblock]$test) {
@@ -630,7 +671,7 @@ function AppRow($app, $counted) {
   } elseif ($counted) { Pass $app.Name } else { Row 'OK' $app.Name }
 }
 
-function Report {
+function Report([switch]$BeforeSetup) {
   $script:Lines.Clear(); $script:NOk = 0; $script:NMissing = 0; $script:NUpdate = 0; $script:NReboot = 0
   $os = Get-CimInstance Win32_OperatingSystem
   $ver = Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'DisplayVersion'
@@ -644,14 +685,15 @@ function Report {
   foreach ($l in $head) { $script:Lines.Add($l); Write-Host $l }
 
   Section 'Base'
-  Item 'winget (App Installer)' { Test-Winget }
+  if (-not $noapps) { Item 'winget (App Installer)' { Test-Winget } }
   if (Test-RebootPending) { WaitReboot 'Windows is waiting for a reboot' } else { Pass 'No reboot pending' }
   if (-not $noupdate) {
     Write-Host '    (asking Windows Update, this can take a minute)'
     $wu = @(Get-WuPendingCached)
     $drv = @($wu | Where-Object { $_.Type -eq 2 }).Count
     $sw = $wu.Count - $drv
-    if ($wu.Count -eq 0) { Pass 'Windows Update: nothing pending' }
+    if ($script:WuError) { Note $script:WuError }
+    elseif ($wu.Count -eq 0) { Pass 'Windows Update: nothing pending' }
     else { Absent "Windows Update: $sw system and $drv driver update(s) pending" }
   }
 
@@ -664,8 +706,9 @@ function Report {
       }
       'AMD' {
         $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
+        foreach ($device in Get-MissingAmdDrivers) { Absent "AMD display driver: $($device.Id)" }
         if ((Test-AmdSoftware) -and -not (Get-AmdSoftwareInstalled)) {
-          Pass "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
+          Note "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
         } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
       }
       'Intel' { Item 'Intel Driver & Support Assistant' { Test-App @{ Id = 'Intel.IntelDriverAndSupportAssistant' } } }
@@ -673,6 +716,10 @@ function Report {
     }
     if (Test-AmdCpu) {
       $new = Get-AmdChipsetLatest
+      if (Test-X3D) {
+        Item 'AMD 3D V-Cache optimizer service installed' { Get-Service -Name amd3dvcacheSvc -ErrorAction SilentlyContinue }
+        Item 'Xbox Game Bar for X3D game detection' { Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue }
+      }
       Compare-Version 'AMD chipset driver' (Get-AmdChipsetInstalled) $(if ($new) { $new.Version })
     } else {
       Item 'Intel Driver & Support Assistant (chipset)' { Test-App @{ Id = 'Intel.IntelDriverAndSupportAssistant' } }
@@ -701,8 +748,14 @@ function Report {
   }
 
   if (-not $noapps) {
+    if ($armoury -or (Test-AsusBoard)) {
+      Section 'ASUS software (-armoury)'
+      AppRow $ArmouryApp $armoury
+    }
     foreach ($grp in $AppGroups.Keys) {
       $info = $AppGroups[$grp]
+      # Save dozens of winget processes. The final report includes every group.
+      if ($BeforeSetup -and -not $info.On) { continue }
       Section $info.Title
       foreach ($a in @($Apps | Where-Object { $_.Group -eq $grp })) { AppRow $a $info.On }
     }
@@ -710,7 +763,7 @@ function Report {
 
   Section $(if ($DoTweaks) { 'Gaming settings (-tweaks)' } else { 'Gaming settings (only shown; -tweaks applies them)' })
   Setting 'Game Mode on' { (Get-Reg $RegGameBar 'AutoGameModeEnabled') -ne 0 }
-  Setting 'Hardware-accelerated GPU scheduling (needed for DLSS Frame Generation)' { Test-Hags }
+  Setting 'Hardware-accelerated GPU scheduling' { Test-Hags }
   Setting 'Optimizations for windowed games + VRR' { Test-DxSettings }
   Setting 'Background game recording off (Game Bar itself stays)' { Test-DvrOff }
   Setting 'Mouse acceleration off' { Test-MouseAccelOff }
@@ -720,8 +773,11 @@ function Report {
 
   Section 'Info (check in the BIOS if needed, see the guide)'
   Note "Secure Boot: $(Get-SecureBootState)   TPM: $(Get-TpmState)"
+  foreach ($disk in Get-CimInstance Win32_DiskDrive) {
+    if ($disk.Model -match '990 PRO') { Note "$($disk.Model) firmware: $($disk.FirmwareRevision)" }
+  }
   Note "RAM: $(Get-RamInfo) (if your kit is rated higher, enable EXPO/XMP)"
-  $rebar = Get-ReBarState
+  $rebar = if ((Get-MainGpuVendor) -eq 'NVIDIA') { Get-ReBarState }
   if ($rebar) { Note "Resizable BAR: $rebar" }
   foreach ($g in Get-Gpus) { if ($g.Hz) { Note "$($g.Name): display at $($g.Hz) Hz" } }
   Note "Board drivers and BIOS: $(Get-BoardSupportUrl)"
@@ -754,19 +810,24 @@ CONTENTS
 In this order, skipping everything that is already up to date:
   - Windows Update: all pending system updates plus any optional driver updates.
     GPU drivers from Windows Update are skipped because the script installs
-    the newer one from NVIDIA/AMD.
+    the newer one from NVIDIA/AMD. With -nodrivers all driver updates are
+    skipped, including those from Windows Update.
   - GPU driver:
       NVIDIA  newest Game Ready driver straight from nvidia.com, silent install.
               The NVIDIA App comes with it.
       AMD     AMD's auto-detect installer (picks the right Adrenalin driver).
       Intel   Intel Driver & Support Assistant.
-  - Chipset: AMD Chipset Software on Ryzen (includes the X3D V-Cache driver),
+  - Chipset: AMD Chipset Software on Ryzen (includes the X3D driver),
     Intel Driver & Support Assistant on Intel.
   - Mainboard drivers (ASUS boards): LAN, Wi-Fi, Bluetooth, audio, USB and
     the rest from the ASUS support page, see section 3.
   - Always: Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime,
-    .NET 8 + 10, 7-Zip, Steam, Battle.net.
-  - App flags (combine them, or -all for everything):
+    .NET 10, 7-Zip, Steam, Battle.net.
+  - Optional ASUS software (-armoury only, excluded from -all and -noapps):
+      Follow the Armoury Crate installer. Skip Aura Creator if you do not
+      need it. Update in Armoury Crate. To remove it, use the uninstall tool:
+      $ArmouryPage
+  - App groups (combine them, or -all for all groups):
       -gaming   Epic Games, EA app, Ubisoft Connect, GOG Galaxy
       -tuning   MSI Afterburner + RivaTuner (its overlay), HWiNFO, CPU-Z, GPU-Z
       -riot     Valorant, League of Legends (EU servers, see the app list)
@@ -792,6 +853,9 @@ too (launchers that update themselves are left out). The setup run installs
 exactly those. In between:
   NVIDIA  NVIDIA App > Drivers. "Game Ready" is right for gaming.
   AMD     AMD Software > Settings (gear) > System > Check for updates.
+          With a Radeon and Ryzen integrated graphics, check both in Device
+          Manager. Connect your gaming monitor to the Radeon. Check Smart
+          Access Memory in AMD Software after enabling Resizable BAR.
   Apps    winget upgrade --all    (updates everything installed with winget)
 
 Clean GPU driver install (after problems or when switching NVIDIA <-> AMD):
@@ -918,7 +982,7 @@ has GPU scheduling, windowed-game optimizations and VRR on by default.
       Control Panel > Power Options > Choose what the power buttons do.
       Fast Startup is half-hibernation: drivers do not fully reload on shutdown
       and a dual-boot Linux sees the Windows drives as locked.
-  Balanced power plan (X3D CPUs only)
+  Balanced power plan (dual-CCD Ryzen X3D only)
       AMD's V-Cache driver decides which cores a game uses, and it needs the
       Balanced plan. Other plans can put games on the wrong CCD.
       Control Panel > Power Options.
@@ -946,7 +1010,11 @@ has GPU scheduling, windowed-game optimizations and VRR on by default.
       opened, run the file, then run the script again.
   X3D: games stutter or use the wrong cores
       Check that "AMD 3D V-Cache Performance Optimizer" exists in services.msc,
-      the power plan is Balanced, and Game Bar is not removed.
+      the power plan is Balanced, and Game Bar is installed. Restore Game Bar
+      from Microsoft Store and repair AMD Chipset Software if needed.
+  Samsung 990 PRO drives
+      Check both firmware versions and drive health in Samsung Magician.
+      Back up before firmware changes. Setup does not flash SSD firmware.
   Everything the script printed is in the log: $LogFile
 
 
@@ -971,7 +1039,8 @@ if ($Mode -eq 'guide') { Write-GuideFile; Write-Host "Wrote $GuideFile"; exit }
 
 # --- Apply ----------------------------------------------------------------------
 try { Start-Transcript -Path $LogFile -Force | Out-Null } catch {}
-New-Item -ItemType Directory -Force -Path $Downloads | Out-Null
+$createdRoot = -not (Test-Path -LiteralPath $DownloadRoot)
+New-Item -ItemType Directory -Path $Downloads -ErrorAction Stop | Out-Null
 
 # Downloads a file and checks its digital signature, so a blocked download (a web
 # page instead of the installer) or a tampered file is never run.
@@ -999,7 +1068,7 @@ function Get-Installer($url, $signer, $name) {
   $head = [byte[]]::new(2)
   $fs = [IO.File]::OpenRead($out); try { [void]$fs.Read($head, 0, 2) } finally { $fs.Close() }
   if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) {
-    Warn "$name download was blocked (the server sent a web page, not the installer). Download it in a browser, save it as $out, then run this again"
+    Warn "$name download was blocked (the server sent a web page, not the installer). Use the vendor page instead."
     Remove-Item $out -Force -ErrorAction SilentlyContinue
     return $null
   }
@@ -1028,6 +1097,13 @@ function Invoke-Installer($file, $arguments, $workDir, $timeoutSec = 1800, [swit
   return $proc.ExitCode
 }
 
+function Invoke-AmdInstaller($file, $label) {
+  $rc = Invoke-Installer $file
+  if ($null -eq $rc) { Fail "$label installer did not finish" }
+  elseif ($InstallerOk -notcontains $rc) { Fail "$label installer returned $rc" }
+  else { $script:NeedReboot = $true }
+}
+
 function Install-App($app) {
   $src = if ($app.Source) { $app.Source } else { 'winget' }
   if (Test-App $app) {
@@ -1041,8 +1117,10 @@ function Install-App($app) {
   }
   if (-not (Test-Winget)) { Fail "$($app.Name): winget is missing"; return }
   Info "installing $($app.Name)"
-  $a = @('install', '--id', $app.Id, '--exact', '--source', $src, '--silent',
-         '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+  $ui = if ($app.Interactive) { '--interactive' } else { '--silent' }
+  $a = @('install', '--id', $app.Id, '--exact', '--source', $src, $ui,
+         '--accept-package-agreements', '--accept-source-agreements')
+  if (-not $app.Interactive) { $a += '--disable-interactivity' }
   if ($app.Args) { $a += $app.Args }
   & winget @a
   $code = $LASTEXITCODE
@@ -1056,6 +1134,7 @@ function Install-App($app) {
       if ($InstallerOk -contains $rc) { return }
     }
   }
+  if ($app.Id -eq $ArmouryApp.Id) { $script:Manual.Add("Armoury Crate: use the installer at $ArmouryPage") }
   Fail "$($app.Name) did not install (winget code $code)"
 }
 
@@ -1084,30 +1163,37 @@ if ($desktopUser -and $desktopUser -ne $env:USERNAME) {
 }
 
 Step 'Current state'
-Report
+Report -BeforeSetup
 
-Step 'Preparing winget'
-if (Ensure-Winget) { & winget source update --disable-interactivity | Out-Null; Info 'winget ready' }
-else { Fail 'winget is missing: update "App Installer" in the Microsoft Store, then run again'; $noapps = [switch]$true }
+if (-not $noapps -or (-not $nodrivers -and ((Get-MainGpuVendor) -in 'NVIDIA','Intel' -or -not (Test-AmdCpu)))) {
+  Step 'Preparing winget'
+  if (Ensure-Winget) {
+    & winget source update --name winget --disable-interactivity | Out-Null
+    if ($LASTEXITCODE -eq 0) { Info 'winget ready' }
+    else { Warn 'Could not refresh the winget catalog. Versions may be outdated.' }
+  }
+  else { Fail 'winget is missing: update "App Installer" in the Microsoft Store, then run again'; $noapps = [switch]$true }
+}
 
 if (-not $noupdate) {
   Step 'Windows Update'
   $list = @(Get-WuPendingCached)   # found by the report above
-  if ($list.Count -eq 0) { Skip 'nothing pending' }
+  if ($script:WuError) { Fail $script:WuError }
+  elseif ($list.Count -eq 0) { Skip 'nothing pending' }
   else {
-    $session = New-Object -ComObject Microsoft.Update.Session
-    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-    foreach ($u in $list) { Info $u.Title; if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u) }
-    Info "downloading $($coll.Count) update(s)"
-    $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
-    Info 'installing (this can take a while)'
-    $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
     try {
+      $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+      $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+      foreach ($u in $list) { Info $u.Title; if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u) }
+      Info "downloading $($coll.Count) update(s)"
+      $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
+      Info 'installing (this can take a while)'
+      $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
       $r = $inst.Install()
       if ($r.RebootRequired) { $script:NeedReboot = $true }
       for ($i = 0; $i -lt $coll.Count; $i++) {
-        # ResultCode 2 = succeeded, 3 = succeeded with errors
-        if ($r.GetUpdateResult($i).ResultCode -notin 2, 3) { Fail "Windows Update: $($coll.Item($i).Title)" }
+        # Only ResultCode 2 is a clean success.
+        if ($r.GetUpdateResult($i).ResultCode -ne 2) { Fail "Windows Update: $($coll.Item($i).Title)" }
       }
     } catch { Fail "Windows Update install failed: $($_.Exception.Message)" }
     $script:WuPending = $null   # let the final report ask again
@@ -1115,6 +1201,7 @@ if (-not $noupdate) {
 }
 
 if (-not $nodrivers) {
+  $script:DevInv = $null; $script:AsusStatus = $null  # Windows Update may have installed drivers
   $gpu = Get-MainGpuVendor
   Step "GPU driver ($gpu)"
   switch ($gpu) {
@@ -1146,17 +1233,17 @@ if (-not $nodrivers) {
     }
     'AMD' {
       $have = Get-AmdSoftwareInstalled; $new = Get-AmdSoftwareLatest
-      if ((Test-AmdSoftware) -and (-not $new -or -not $have -or $have -ge $new.Version)) {
-        Skip "AMD Software: Adrenalin Edition $(if ($have) { $have } else { '(version not readable)' })"
+      if ((Test-AmdSoftware) -and -not (Get-MissingAmdDrivers) -and (-not $new -or -not $have -or $have -ge $new.Version)) {
+        if ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
+        else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
       } else {
-        if ($have) { Info "updating AMD Software $have to $($new.Version)" }
+        if ($have -and $new) { Info "running AMD Software $have to $($new.Version)" }
         $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
         if ($exe) {
           Info 'starting the AMD installer: it finds the right driver, follow its window'
-          $null = Invoke-Installer $exe
-          $script:NeedReboot = $true
+          Invoke-AmdInstaller $exe 'AMD graphics'
         } else {
-          Start-Process $AmdGpuPage
+          Start-Process (Get-AmdGpuPage)
           $script:Manual.Add('AMD GPU driver: click "Download Windows Drivers" on the AMD page that opened and run it')
         }
       }
@@ -1168,15 +1255,15 @@ if (-not $nodrivers) {
   Step 'Chipset driver'
   if (Test-AmdCpu) {
     $have = Get-AmdChipsetInstalled; $new = Get-AmdChipsetLatest
-    if ($have -and (-not $new -or $have -ge $new.Version)) { Skip "AMD chipset driver $have" }
+    if ($have -and -not $new) { Warn "Could not check AMD chipset $have for updates. See $(Get-AmdChipsetPage)" }
+    elseif ($have -and $have -ge $new.Version) { Skip "AMD chipset driver $have" }
     else {
       $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
       if ($exe) {
         Info "starting the AMD chipset installer $($new.Version): follow its window"
-        $null = Invoke-Installer $exe
-        $script:NeedReboot = $true
+        Invoke-AmdInstaller $exe 'AMD chipset'
       } else {
-        Start-Process $AmdChipsetPage
+        Start-Process (Get-AmdChipsetPage)
         $script:Manual.Add('AMD chipset driver: download "AMD Chipset Drivers" on the AMD page that opened and run it')
       }
     }
@@ -1197,12 +1284,16 @@ if (-not $nodrivers) {
       $handled = @{}
       foreach ($p in $pending) {
         Info "$($p.Category): $($p.Title)"
+        if (-not $p.Url -or $p.Url -notmatch '^https://[a-z0-9.-]+\.asus\.com/' -or $p.File -match '[\\:]' -or $p.Sha256 -notmatch '^[a-f0-9]{64}$' -or -not $p.Sha256) {
+          Fail "ASUS $($p.Title): missing or invalid download URL or SHA-256"
+          continue
+        }
         $zip = Join-Path $Downloads $p.File
-        if (-not (Test-Path $zip) -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $p.Sha256) {
+        if (-not (Test-Path -LiteralPath $zip)) {
           try { Start-BitsTransfer -Source $p.Url -Destination $zip -ErrorAction Stop }
           catch { try { Invoke-WebRequest -UseBasicParsing -Uri $p.Url -OutFile $zip -ErrorAction Stop } catch {} }
         }
-        if (-not (Test-Path $zip) -or ($p.Sha256 -and (Get-FileHash $zip -Algorithm SHA256).Hash -ne $p.Sha256)) {
+        if (-not (Test-Path -LiteralPath $zip) -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $p.Sha256) {
           Fail "ASUS $($p.Title): download failed or checksum does not match"
           Remove-Item $zip -Force -ErrorAction SilentlyContinue
           continue
@@ -1210,7 +1301,7 @@ if (-not $nodrivers) {
         # Short folder name: some ASUS zips nest deep enough to pass the 260-char path limit.
         $dir = Join-Path $Downloads 'asus'
         Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
-        try { Expand-Archive -Path $zip -DestinationPath $dir -Force -ErrorAction Stop }
+        try { Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force -ErrorAction Stop }
         catch { Fail "ASUS $($p.Title): could not unpack ($($_.Exception.Message))"; continue }
         $ini = Get-ChildItem $dir -Recurse -Filter 'AsusSetup.ini' | Select-Object -First 1
         $cfg = @{}
@@ -1285,6 +1376,10 @@ if (-not $nodrivers) {
 if (-not $noapps) {
   Step 'Runtimes, launchers and apps'
   foreach ($a in Get-SelectedApps) { Install-App $a }
+  if ($armoury) {
+    Install-App $ArmouryApp
+    if (-not (Test-App $ArmouryApp)) { Warn "Armoury Crate not detected yet. See $ArmouryPage" }
+  }
 }
 
 if ($DoTweaks) {
@@ -1292,7 +1387,8 @@ if ($DoTweaks) {
   function Set-Reg($path, $name, $value, $type, $label) {
     if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
     if ("$(Get-Reg $path $name)" -eq "$value") { Skip $label; return }
-    New-ItemProperty -Path $path -Name $name -Value $value -PropertyType $type -Force | Out-Null
+    try { New-ItemProperty -Path $path -Name $name -Value $value -PropertyType $type -Force -ErrorAction Stop | Out-Null }
+    catch { Fail "$label : $($_.Exception.Message)"; return }
     Info "set: $label"
   }
   if ((Get-Reg $RegGameBar 'AutoGameModeEnabled') -ne 0) { Skip 'Game Mode on' }
@@ -1318,7 +1414,11 @@ if ($DoTweaks) {
   Set-Reg $RegPower 'HiberbootEnabled' 0 DWord 'Fast Startup off'
   if (Test-X3D) {
     if ((Get-ActivePlan) -eq $BalancedPlan) { Skip 'Balanced power plan (X3D)' }
-    else { powercfg /setactive $BalancedPlan; Info 'set: Balanced power plan (X3D V-Cache driver needs it)' }
+    else {
+      powercfg /setactive $BalancedPlan
+      if ($LASTEXITCODE -eq 0) { Info 'set: Balanced power plan (X3D)' }
+      else { Fail 'Could not activate the Balanced power plan' }
+    }
   }
   if (Test-DualBoot) { Set-Reg $RegTime 'RealTimeIsUniversal' 1 DWord 'Clock in UTC (Linux partition found)' }
 }
@@ -1327,7 +1427,11 @@ Step 'Final state'
 $script:DevInv = $null; $script:AsusStatus = $null   # drivers may have changed
 Report
 Write-GuideFile -ReuseReport
-Remove-Item $Downloads -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $Downloads -Recurse -Force -ErrorAction SilentlyContinue
+if ($createdRoot) {
+  # Directory.Delete without recursion refuses to remove a nonempty directory.
+  try { [IO.Directory]::Delete($DownloadRoot) } catch { Warn "Kept $DownloadRoot" }
+}
 
 Step 'Done'
 if ($script:Failed.Count) {
@@ -1345,3 +1449,4 @@ if ($script:NeedReboot -or (Test-RebootPending)) {
 }
 try { Stop-Transcript | Out-Null } catch {}
 if ($elevated) { Read-Host ' Press Enter to close' | Out-Null }
+if ($script:Failed.Count) { exit 1 }

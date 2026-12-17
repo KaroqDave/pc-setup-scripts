@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa + ROCm (detected), codecs, dev tools, AI coding CLIs, gaming tools, system tuning, Btrfs snapshots |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, system tuning, Btrfs snapshots |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD ROCm, dev tools (AUR via paru), AI coding CLIs, gaming apps, firewall, Btrfs snapshots in the boot menu |
-| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS mainboard drivers, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS mainboard drivers, optional Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -37,8 +37,8 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
 | `--no-update` | Skip the full `dnf upgrade` at the start |
-| `--no-dev` | Skip dev tools: compilers, Git, Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
-| `--no-gaming` | Skip gaming: Steam, GameMode, MangoHud, gamescope, Lutris, Heroic, ProtonUp-Qt, dlss-swapper (NVIDIA) and the shader cache setup |
+| `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
+| `--no-gaming` | Skip gaming: 32-bit Mesa, Steam, GameMode, X3D helper, MangoHud, gamescope, Lutris, Heroic, ProtonUp-Qt, dlss-swapper (NVIDIA) and the shader cache setup |
 | `--no-tuning` | Skip system tuning: sysctl, zram, audio fixes, firewall, monthly Btrfs check |
 | `--no-snapshots` | Skip snapper and the snapshot before every dnf transaction |
 | `--sunshine` | Also install Sunshine (stream games to Moonlight) |
@@ -46,7 +46,9 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 
 Everything is on by default except `--sunshine` and `--lact`. The script finds
 the graphics card itself (NVIDIA wins over a Ryzen iGPU) and only sets up the
-x3d-mode helper on a two-CCD Ryzen X3D. Details:
+x3d-mode helper for gaming on a two-CCD Ryzen X3D. On an RX 9070 XT, the
+report checks the card's own amdgpu binding. The guide includes a Steam launch
+option for games that pick the integrated GPU. Details:
 `fedora/README.txt`; the full guide is `fedora/fedora-setup-guide.txt`.
 
 ## CachyOS
@@ -100,6 +102,7 @@ it from a terminal in that folder with flags:
 windows-setup.cmd -check              :: look only
 windows-setup.cmd                     :: set up
 windows-setup.cmd -gaming -tuning     :: plus more launchers and tuning tools
+windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 ```
 
 | Flag | What it does |
@@ -107,20 +110,23 @@ windows-setup.cmd -gaming -tuning     :: plus more launchers and tuning tools
 | `-check` | Show what is installed, what has a newer version, change nothing (no admin needed) |
 | `-guide` | Only write the guide (no admin needed) |
 | `-noupdate` | Skip Windows Update |
-| `-nodrivers` | Skip the GPU, chipset and mainboard drivers |
-| `-noapps` | Skip runtimes and launchers |
+| `-nodrivers` | Skip all driver steps, including Windows Update drivers |
+| `-noapps` | Skip app groups and Armoury Crate |
 | `-tweaks` | Also apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
 | `-gaming` | Also install Epic Games, EA app, Ubisoft Connect, GOG Galaxy |
 | `-tuning` | Also install MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z |
 | `-riot` | Also install Valorant, League of Legends |
 | `-other` | Also install Display Driver Uninstaller, OBS Studio |
 | `-dev` | Also install Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python, Node.js, Rust with the C++ Build Tools, CMake, Ninja, ripgrep, fd, jq, Claude Code, OpenCode, Codex CLI |
-| `-all` | All of the "also install" flags above |
+| `-all` | All app groups above. Gaming settings and Armoury Crate stay opt-in |
+| `-armoury` | Run the interactive ASUS Armoury Crate installer through WinGet |
 
-Always installed: Windows updates, GPU and chipset drivers, ASUS mainboard
+The default run includes Windows updates, GPU and chipset drivers, ASUS mainboard
 drivers, game runtimes, 7-Zip, Steam, Battle.net. The script compares each
 driver and app with the newest version: `-check` marks newer ones as `UPDATE`,
-and a normal run installs only what is missing or outdated.
+and a normal run installs only what is missing or outdated. On dual-CCD Ryzen
+X3D systems, check the optimizer service and Xbox Game Bar rows after reboot.
+The report also shows Samsung 990 PRO firmware revisions.
 `-dev` is roughly the Windows side of the Fedora dev setup; WSL is left out on
 purpose (see the guide). Details: `windows/README.txt`; the full guide
 (`windows-setup-guide.txt`) is written on the first run.
@@ -142,7 +148,7 @@ gets them straight from ASUS. No DriverHub or Armoury Crate needed.
 - **How:** silently, with ASUS's own install command from the package.
 - **Left out:** chipset (installed from AMD directly, which is newer), the GPU
   driver for the CPU's built-in graphics, BIOS, RAID, and utilities such as
-  Armoury Crate.
+  Armoury Crate. Use `-armoury` to install it separately.
 - **Check:** `-check` compares the driver each matching device runs with the
   package version (`OK` / `UPDATE` / `MISSING`), using the hardware ids in the
   ASUS list, so nothing is downloaded. Packages ASUS lists without hardware ids
@@ -161,9 +167,9 @@ Each script writes its own files only into its own folder:
 
 | Script | Files |
 |---|---|
-| Fedora | `fedora-setup-guide.txt`: the guide, with the `--check` report at the end |
+| Fedora | `fedora-setup-guide.txt`: the guide with per-game GPU selection on Navi 48 and the `--check` report |
 | CachyOS | `cachyos-setup-guide.txt`: the guide, with the `--check` report at the end |
-| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: ASUS packages without hardware ids already handled<br>`downloads\`: installers during a run, deleted at the end |
+| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: ASUS packages without hardware ids already handled<br>`downloads\`: only this run's temporary subfolder is removed |
 
 Outside their folders they only change what they are meant to set up: system
 settings, installed apps and drivers. The CachyOS script also removes the build

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Fedora 44/45 KDE: dev + local AI + gaming setup (built on an RTX 5090 / 9950X3D machine)
+# Fedora 44/45 KDE: dev + local AI + gaming setup
 # Installs: the graphics stack for the card it finds (NVIDIA: driver + CUDA from RPM
-#           Fusion; AMD: Mesa with full codecs + ROCm), full codecs, dev tools, Rust,
-#           VS Code, Claude Code, OpenCode, Codex CLI, gaming tools,
+#           Fusion; AMD: Mesa and Vulkan), full codecs, dev tools including AMD
+#           ROCm, Rust, VS Code, Claude Code, OpenCode, Codex CLI, gaming tools,
 #           Bazzite/CachyOS/Nobara-style system tuning, and pre-update Btrfs snapshots.
-#           On a two-CCD Ryzen X3D it also sets up the x3d-mode cache/frequency switch.
+#           Gaming on a two-CCD Ryzen X3D adds the x3d-mode switch.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
@@ -12,8 +12,8 @@
 #   --check         show what is installed/active and change nothing (no sudo needed)
 #   --guide         only write the instructions file (no sudo needed)
 #   --no-update     skip the full "dnf upgrade" at the start
-#   --no-dev        skip dev tools, Rust, VS Code, Cursor and the AI coding CLIs
-#   --no-gaming     skip gaming packages and the GameMode/shader/DLSS setup
+#   --no-dev        skip dev tools, AMD ROCm and the AI coding CLIs
+#   --no-gaming     skip gaming packages and the GameMode/X3D/shader/DLSS setup
 #   --no-tuning     skip sysctl, zram, audio, firewall, disk check and cleanup steps
 #   --no-snapshots  skip snapper and the pre-dnf snapshots
 #   --sunshine      also install Sunshine (stream games to Moonlight clients)
@@ -121,7 +121,22 @@ detect_gpu() {
 GPU="$(detect_gpu)"
 case $GPU in
   nvidia) GPU_LABEL="NVIDIA" ;;
-  amd)    GPU_LABEL="AMD" ;;
+  amd)
+    GPU_LABEL="AMD"
+    # Navi 48 (RX 9070 series) can share the amdgpu module with a Ryzen iGPU.
+    # Check its own driver binding and give games a stable PCI selector.
+    RADEON_PCI=""
+    for d in /sys/bus/pci/devices/*; do
+      if [[ $(<"$d/vendor") == 0x1002 && $(<"$d/device") == 0x7550 ]]; then
+        RADEON_PCI="${d##*/}"
+        GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"
+        break
+      fi
+    done
+    VA_PACKAGES=(mesa-va-drivers-freeworld.x86_64)
+    if $GAMING; then VA_PACKAGES+=(mesa-va-drivers-freeworld.i686); fi
+    ROCM_PACKAGES=(rocm-hip rocm-opencl rocminfo)
+    ;;
   *)      GPU_LABEL="no NVIDIA or AMD card found" ;;
 esac
 # Shader cache size: NVIDIA's driver and Mesa (AMD, Intel) read different variables.
@@ -153,7 +168,7 @@ kmod_loaded()      { [[ -r /proc/driver/nvidia/version ]]; }
 sb_key_ok()        { ! secure_boot_on || mok_enrolled; }
 gl_flatpak()       { local v; v="$(driver_rpm)"; flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4; }
 x3d_active()       { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
-x3d_nopasswd()     { sudo -n -l /usr/local/libexec/x3d-mode-set cache; }
+x3d_gaming()       { $GAMING && x3d_cpu; }
 sysctl_is()        { [[ "$(sysctl -n "$1" 2>/dev/null)" == "$2" ]]; }
 in_file()          { grep -q "$1" "$2" 2>/dev/null; }
 hud_layer()        { local rt; rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)"; printf '%s' "${rt##*/}"; }
@@ -222,12 +237,23 @@ report() {
       ;;
     amd)
       group "AMD graphics (Mesa $(mesa_version))"
-      item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
+      if [[ -n $RADEON_PCI ]]; then
+        item "Navi 48 bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
+      else
+        item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
+      fi
+      item "Mesa OpenGL" rpm -q mesa-dri-drivers.x86_64
+      item "Vulkan diagnostic tools" rpm -q vulkan-tools
       item "GPU firmware" rpm -q amd-gpu-firmware
       item "Vulkan driver (RADV)" rpm -q mesa-vulkan-drivers.x86_64
       if $GAMING; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
-      item "Video acceleration with full codecs (VA-API)" rpm -q mesa-va-drivers-freeworld.x86_64 mesa-va-drivers-freeworld.i686
-      item "ROCm runtime (HIP, OpenCL)" rpm -q rocm-hip rocm-opencl rocminfo rocm-smi
+      item "Video acceleration with full codecs (VA-API)" rpm -q "${VA_PACKAGES[@]}"
+      if $DEV; then
+        item "ROCm runtime (HIP, OpenCL)" rpm -q "${ROCM_PACKAGES[@]}"
+        if [[ ! -r /dev/kfd || ! -w /dev/kfd ]]; then
+          row INFO "ROCm needs access to /dev/kfd. Check rocminfo after reboot."
+        fi
+      fi
       ;;
     *)
       group "Graphics"
@@ -272,16 +298,16 @@ report() {
     item "DualSense touchpad ignored on the desktop" test -e /etc/udev/rules.d/71-dualsense-touchpad.rules
     item "Bluetooth fast connect" in_file '^FastConnectable = true' /etc/bluetooth/main.conf
     item "16 GB shader cache" in_file "^$SHADER_LINE\$" "$SHADER_CONF"
-    if x3d_cpu; then
+    if x3d_gaming; then
       item "GameMode switches X3D mode" in_file 'x3d-mode game' "$HOME/.config/gamemode.ini"
       item "GameMode leaves all cores available" in_file '^pin_cores=no' "$HOME/.config/gamemode.ini"
     fi
   fi
 
-  if x3d_cpu; then
+  if x3d_gaming; then
     group "Ryzen X3D"
     item "x3d-mode helper" have x3d-mode
-    item "x3d-mode runs without a password" x3d_nopasswd
+    item "x3d-mode setter" test -x /usr/local/libexec/x3d-mode-set
     item "X3D driver active (BIOS CPPC = Driver)" x3d_active
   fi
 
@@ -294,6 +320,8 @@ report() {
     item "Audio devices stay awake" test -e /etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf
     item "Wine audio crackle fix" test -e /etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf
     item "Monthly Btrfs check of every drive" scrub_on
+    if systemctl -q is-active fstrim.timer; then row INFO "Periodic SSD TRIM active"
+    else row INFO "Check discard mount options or fstrim.timer for SSD TRIM"; fi
     item "Firewall opens only the ports in use" firewall_tight
     item "10 parallel dnf downloads" test -e /etc/dnf/libdnf5.conf.d/90-parallel-downloads.conf
     if [[ $GPU == nvidia ]]; then item "Laptop-only nvidia-powerd turned off" powerd_off; fi
@@ -323,7 +351,7 @@ write_guide() {
     printf 'Check the system:   bash %s --check\n' "$SCRIPT_PATH"
     printf 'Written for: %s, graphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
     local s2="GameMode" s5="Upscaling" s12="Graphics driver updates"
-    if x3d_cpu; then s2="GameMode and X3D"; fi
+    if x3d_gaming; then s2="GameMode and X3D"; fi
     case $GPU in
       nvidia) s5="DLSS and Smooth Motion"; s12="NVIDIA driver updates" ;;
       amd)    s5="FSR upscaling" ;;
@@ -364,7 +392,12 @@ EOF
 
 EOF
       ;;
-      amd) cat <<'EOF'
+      amd)
+        if [[ -n $RADEON_PCI ]]; then
+          printf '  If a Vulkan game uses the Ryzen iGPU, select the Radeon for that game:\n'
+          printf '    DRI_PRIME=pci-%s! gamemoderun mangohud %%command%%\n\n' "${RADEON_PCI//[:.]/_}"
+        fi
+        cat <<'EOF'
   Games with FSR 3.1, upgraded to FSR 4 (GE-Proton or Proton-CachyOS, section 5):
     PROTON_FSR4_UPGRADE=1 gamemoderun mangohud %command%
 
@@ -383,7 +416,7 @@ EOF
 
 
 EOF
-    if x3d_cpu; then cat <<'EOF'
+    if x3d_gaming; then cat <<'EOF'
 2. GAMEMODE AND X3D
 -------------------
 "gamemoderun" does the following while a game runs, then undoes it on exit:
@@ -654,7 +687,9 @@ and update with: flatpak update
 
 The full-codec video driver (mesa-va-drivers-freeworld) comes from RPM Fusion
 and must match the Mesa version exactly. After a Mesa update RPM Fusion can be a
-day or two behind; dnf keeps the current Mesa until it has caught up.
+day or two behind. If the versions conflict, retry after the next repo sync.
+Check Vulkan devices with vulkaninfo --summary and video codecs with vainfo.
+ROCm comes with the dev tools. Run rocminfo to check GPU access for local AI.
 EOF
     ;;
     *) cat <<'EOF'
@@ -709,7 +744,9 @@ Each setting is one file. Delete it with sudo rm and reboot to undo it.
       10 downloads at once, up from dnf's default of 3
 EOF
     printf '  %s\n      16 GB shader cache, up from the 1 GB default\n' "${SHADER_CONF/#$HOME/\~}"
-    if x3d_cpu; then
+    if x3d_gaming; then
+      printf '  /etc/sudoers.d/x3d-mode, /usr/local/libexec/x3d-mode-set\n'
+      printf '  /usr/local/bin/x3d-mode\n      Remove the sudo rule first, then both helpers and the GameMode hooks.\n'
       printf '  ~/.config/gamemode.ini\n      X3D switching ([custom]) and core pinning, which is off ([cpu])\n'
     fi
     printf '  ~/.config/MangoHud/MangoHud.conf\n      what the MangoHud overlay shows\n'
@@ -883,12 +920,13 @@ nvidia)
   fi
   ;;
 amd)
-  # 4. AMD: the kernel driver (amdgpu) and Mesa (RADV Vulkan) come with Fedora,
-  # signed, so Secure Boot needs nothing. Named here so a trimmed install gets them.
-  # ROCm is AMD's CUDA counterpart for local AI tools.
-  step "Installing the AMD graphics stack and ROCm runtime"
+  step "Installing AMD firmware, Mesa and Vulkan"
   need_pkgs amd-gpu-firmware mesa-dri-drivers.x86_64 mesa-vulkan-drivers.x86_64 \
-    rocm-hip rocm-opencl rocminfo rocm-smi nvtop
+    vulkan-tools nvtop
+  if $DEV; then
+    step "Installing ROCm for local AI"
+    need_pkgs "${ROCM_PACKAGES[@]}"
+  fi
   ;;
 *)
   step "Graphics driver"
@@ -911,10 +949,10 @@ amd)
   # Fedora's Mesa leaves out H.264 and HEVC; RPM Fusion's build has them. It sits
   # next to Fedora's (dri-freeworld); --allowerasing replaces the separate
   # mesa-va-drivers package that older Fedora releases still have.
-  if rpm -q mesa-va-drivers-freeworld.x86_64 mesa-va-drivers-freeworld.i686 >/dev/null 2>&1; then
+  if rpm -q "${VA_PACKAGES[@]}" >/dev/null 2>&1; then
     skip "mesa-va-drivers-freeworld"
   else
-    sudo dnf install -y --allowerasing mesa-va-drivers-freeworld.x86_64 mesa-va-drivers-freeworld.i686
+    sudo dnf install -y --allowerasing "${VA_PACKAGES[@]}"
   fi
   ;;
 esac
@@ -1073,7 +1111,11 @@ if $GAMING; then
   # NVIDIA driver and Mesa. Set for the whole session as NVIDIA's README advises:
   # an app that sets it alone can make others wipe it.
   mkdir -p "$HOME/.config/environment.d"
-  printf '%s\n' "$SHADER_LINE" > "$SHADER_CONF"
+  if in_file "^$SHADER_LINE\$" "$SHADER_CONF"; then
+    skip "shader cache"
+  else
+    printf '%s\n' "$SHADER_LINE" > "$SHADER_CONF"
+  fi
 
   # MangoHud's defaults leave out 1% lows and temperatures. Written only once,
   # because GOverlay and the user edit this file.
@@ -1301,7 +1343,7 @@ fi
 
 # 12. x3d-mode helper (two-CCD X3D cache/frequency switch) ----------------
 # Needs BIOS: CPPC Dynamic Preferred Cores = Driver. Skipped on every other CPU.
-if x3d_cpu; then
+if x3d_gaming; then
   step "Installing x3d-mode helper"
 
   # Root-only setter: accepts exactly "cache" or "frequency", nothing else.
@@ -1323,11 +1365,11 @@ for f in "${files[@]}"; do echo "$mode" > "$f"; done
 EOF
 
   # Allow your user to run only that setter, only with those two values, without a password.
-  if x3d_nopasswd >/dev/null 2>&1; then
+  # sudo -l can succeed with a cached password even without a NOPASSWD rule.
+  SUDOERS_RULE="$(id -un) ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
+  if printf '%s\n' "$SUDOERS_RULE" | sudo cmp -s - /etc/sudoers.d/x3d-mode; then
     skip "x3d-mode sudo rule"
   else
-    # Checked and written straight from memory: no temp file anywhere.
-    SUDOERS_RULE="$USER ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
     if printf '%s\n' "$SUDOERS_RULE" | sudo visudo -cf - >/dev/null; then
       printf '%s\n' "$SUDOERS_RULE" | sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/x3d-mode
     else
@@ -1357,32 +1399,30 @@ echo "x3d-mode: $(cat "${files[0]}")"
 EOF
 
   # GameMode hook: cache mode while a game runs, back to frequency after.
-  if $GAMING; then
-    GM_INI="$HOME/.config/gamemode.ini"
-    mkdir -p "$HOME/.config"
-    if [[ ! -f "$GM_INI" ]]; then
-      cat > "$GM_INI" <<'EOF'
+  GM_INI="$HOME/.config/gamemode.ini"
+  mkdir -p "$HOME/.config"
+  if [[ ! -f "$GM_INI" ]]; then
+    cat > "$GM_INI" <<'EOF'
 [custom]
 start=/usr/local/bin/x3d-mode game
 end=/usr/local/bin/x3d-mode dev
 script_timeout=10
 EOF
-    elif ! grep -q 'x3d-mode game' "$GM_INI"; then
-      echo "NOTE: $GM_INI exists; add these lines under [custom] yourself:"
-      echo "  start=/usr/local/bin/x3d-mode game"
-      echo "  end=/usr/local/bin/x3d-mode dev"
-    fi
-    # GameMode pins by default and only auto-detects the 7900X3D/7950X3D, so turn it
-    # off outright. Limited to the 16 V-Cache threads, Helldivers 2 kept dropping GPU
-    # usage. Cache mode still favours those cores. To try it: pin_cores=0-7,16-23
-    if ! grep -q '^\[cpu\]' "$GM_INI"; then
-      cat >> "$GM_INI" <<'EOF'
+  elif ! grep -q 'x3d-mode game' "$GM_INI"; then
+    echo "NOTE: $GM_INI exists; add these lines under [custom] yourself:"
+    echo "  start=/usr/local/bin/x3d-mode game"
+    echo "  end=/usr/local/bin/x3d-mode dev"
+  fi
+  # GameMode pins by default and only auto-detects the 7900X3D/7950X3D, so turn it
+  # off outright. Limited to the 16 V-Cache threads, Helldivers 2 kept dropping GPU
+  # usage. Cache mode still favours those cores. To try it: pin_cores=0-7,16-23
+  if ! grep -q '^\[cpu\]' "$GM_INI"; then
+    cat >> "$GM_INI" <<'EOF'
 
 [cpu]
 park_cores=no
 pin_cores=no
 EOF
-    fi
   fi
 fi
 

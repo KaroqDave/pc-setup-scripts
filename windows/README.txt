@@ -4,10 +4,15 @@ WINDOWS SETUP
 2. Double-click windows-setup.cmd and confirm the admin prompt.
 3. Reboot when it says so, then run it once more.
 
-Always installed: Windows updates, GPU driver (NVIDIA/AMD), AMD chipset driver,
+Default setup: Windows updates, GPU driver (NVIDIA/AMD), AMD chipset driver,
 ASUS mainboard drivers (only those for your hardware), game runtimes, 7-Zip,
-Steam, Battle.net. Everything is compared with the newest version first: only
-what is missing or outdated gets installed.
+Steam, Battle.net. The script checks installed versions before updating.
+The default .NET Desktop Runtime is 10. Install 8 only for apps that need it.
+
+For a Ryzen 9 9950X3D and Radeon RX 9070 XT, check both display adapters,
+the AMD 3D V-Cache optimizer and Xbox Game Bar after reboot. Use -tweaks for
+Game Mode and the Balanced power plan. The report lists Samsung 990 PRO
+firmware versions. The script does not flash firmware.
 
 ASUS boards: the mainboard drivers (LAN, Wi-Fi, Bluetooth, audio, USB-C) come
 straight from your board's ASUS support page, no DriverHub needed. Only the
@@ -21,15 +26,19 @@ More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -other     Display Driver Uninstaller, OBS Studio
   windows-setup.cmd -dev       dev tools: Git, GitHub CLI, VS Code, Cursor,
                                PowerShell 7, Python, Node.js, Rust + C++ Build
-                               Tools, CMake, Ninja, ripgrep, fd, jq, Claude Code,
-                               OpenCode, Codex CLI
+                               Tools, CMake, Ninja, ripgrep, fd, jq,
+                               Claude Code, OpenCode, Codex CLI
   windows-setup.cmd -all       all of the above
+  windows-setup.cmd -armoury   ASUS Armoury Crate, separate from -all.
+                               Follow the installer. To remove it, use the
+                               ASUS uninstall tool linked in the guide.
   windows-setup.cmd -gaming -tuning
 
 Only look, change nothing:   windows-setup.cmd -check
                              (OK, UPDATE = newer version exists, MISSING)
 Gaming settings:             windows-setup.cmd -tweaks   (off by default)
 Skip parts:                  -noupdate  -nodrivers  -noapps
+-nodrivers also skips Windows Update drivers. -noapps skips Armoury Crate.
 The app list is at the top of windows-setup.ps1 and easy to edit.
 
 Files the script writes, all in this folder:
@@ -39,5 +48,5 @@ Files the script writes, all in this folder:
                             or on its own with: windows-setup.cmd -guide
   windows-setup.log         everything the last run printed
   asus-drivers.txt          ASUS packages (without hardware ids) already handled
-  downloads\                installers during a run, deleted at the end
+  downloads\                only this run's installer subfolder is removed
                             (needs about 3 GB free while running)

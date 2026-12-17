@@ -11,20 +11,21 @@ Always installed: system update, RPM Fusion, full codecs, and the graphics
 stack for the card it finds:
   NVIDIA   driver + CUDA (with a Secure Boot signing key if Secure Boot is on)
            and NVIDIA video acceleration
-  AMD      Mesa (RADV Vulkan) with RPM Fusion's full-codec video acceleration,
-           and the ROCm runtime (HIP, OpenCL) for local AI tools. No Secure
-           Boot key is needed: the driver is part of Fedora's kernel.
-On a two-CCD Ryzen X3D (7900X3D, 7950X3D, 9900X3D, 9950X3D) it also adds the
-x3d-mode helper (cache/frequency switch) and hooks it into GameMode.
+  AMD      Mesa (RADV Vulkan), Vulkan tools and full-codec video acceleration.
+           The kernel includes amdgpu. No extra Secure Boot key is needed.
+On an RX 9070 XT, check the Navi 48 driver row and run vulkaninfo --summary.
+If a game uses the Ryzen iGPU, see the Steam launch option in the guide.
 
 On by default, each one can be skipped with its flag:
   Dev tools (--no-dev)
     compilers, Git, Python, Node.js, Rust, VS Code, Cursor, Claude Code,
-    OpenCode, Codex CLI, Distrobox
+    OpenCode, Codex CLI, Distrobox, AMD ROCm (HIP and OpenCL)
   Gaming (--no-gaming)
     Steam, GameMode, MangoHud, gamescope, Lutris, GOverlay, Heroic,
     ProtonUp-Qt, Protontricks, GPU Screen Recorder, ntsync, 16 GB shader
-    cache, and dlss-swapper on NVIDIA
+    cache, 32-bit Mesa on AMD and dlss-swapper on NVIDIA.
+    GameMode switches cache preference on two-CCD Ryzen X3D processors
+    such as the 9950X3D. Set CPPC Dynamic Preferred Cores to Driver.
   Tuning (--no-tuning)
     BBR, zstd zram, audio fixes, monthly Btrfs check, tighter firewall,
     faster dnf downloads
