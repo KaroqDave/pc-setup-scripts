@@ -88,7 +88,7 @@ if ($failure -notlike '*exit 5*') { throw 'Unexpected WinGet errors must stop in
 
 # Use the actual app list and switches, with no downloads or installer processes.
 function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tuning,
-                              [switch]$all, [switch]$noapps, [switch]$offline) {
+                              [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
     foreach ($stmt in $ast.EndBlock.Statements) {
         if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
             $stmt.Left.Extent.Text -in '$Apps', '$AppGroups') {
@@ -101,6 +101,10 @@ function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tunin
     function Install-Magician { 'Magician' }
     Install-SelectedApps
 }
+Assert-Equal (@(Get-OptionalInstalls -gaming) -contains 'Logitech.GHUB') $false
+Assert-Equal ((Get-OptionalInstalls -lghub) -join ',') 'Logitech.GHUB'
+Assert-Equal ((Get-OptionalInstalls -lghub -noapps) -join ',') ''
+Assert-Equal ((Get-OptionalInstalls -lghub -offline) -join ',') ''
 Assert-Equal ((Get-OptionalInstalls) -join ',') ''
 Assert-Equal ((Get-OptionalInstalls -hwinfo) -join ',') 'REALiX.HWiNFO'
 Assert-Equal ((Get-OptionalInstalls -magician) -join ',') 'Magician'
@@ -113,6 +117,7 @@ Assert-Equal $tuningIds.Count 5
 Assert-Equal @($tuningIds -eq 'REALiX.HWiNFO').Count 1
 $allIds = @(Get-OptionalInstalls -all)
 Assert-Equal @($allIds -eq 'REALiX.HWiNFO').Count 1
+Assert-Equal ($allIds -contains 'Logitech.GHUB') $false
 Assert-Equal ($allIds -contains 'Magician') $false
 
 function Test-MagicianInstall {
@@ -323,7 +328,15 @@ function Test-ResumeLifecycle {
     $ResumeFile = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     $ResumeTask = Get-ResumeTaskName
     $ResumeDescription = 'Test task'
-    $SetupOptions = '-armoury -gaming -hwinfo -magician -norestart -tweaks'
+    # Bind the real script parameters in the same scope as the resume whitelist.
+    $assignment = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $_.Left.Extent.Text -eq '$SetupOptions'
+    }
+    $optionsBlock = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n" +
+        $assignment.Extent.Text + "`n" + 'return $SetupOptions')
+    $SetupOptions = & $optionsBlock -armoury -gaming -hwinfo -lghub -magician -norestart -tweaks
+    Assert-Equal $SetupOptions '-armoury -gaming -hwinfo -lghub -magician -norestart -tweaks'
     $bootStamp = '1'
     $norestart = $true
     try {

@@ -79,6 +79,8 @@ More apps with flags (run from a terminal in this folder, combine freely):
                                Tools, CMake, Ninja, ripgrep, fd, jq,
                                Claude Code, OpenCode, Codex CLI
   windows-setup.cmd -all       all of the above
+  windows-setup.cmd -lghub     Logitech G HUB via WinGet, separate from -all.
+                               Follow the installer. Update in G HUB.
   windows-setup.cmd -magician  Samsung Magician, separate from -all.
                                Setup verifies the hash and Samsung's signature.
                                Follow the installer. Update in Magician.
@@ -102,7 +104,7 @@ every matching device using metadata from verified archives.
 Skip parts:                  -noupdate  -nodrivers  -noapps
 -noupdate skips update rounds and automatic restarts.
 -nodrivers also skips Windows Update drivers.
--noapps skips all apps, including Armoury Crate and Samsung Magician.
+-noapps skips all apps, including G HUB, Armoury Crate and Samsung Magician.
 The app list is at the top of windows-setup.ps1 and easy to edit.
 
 Files the script writes, all in this folder:

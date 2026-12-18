@@ -3,14 +3,13 @@ CACHYOS SETUP
 1. Run it as your normal user, not root (it asks for your sudo password):
      bash cachyos-setup.sh
 2. Reboot when it says so.
-3. Run it once more to check that everything is in place.
+3. Check again with bash cachyos-setup.sh --check and your setup flags.
 
 CachyOS already brings a tuned kernel, zram, Proton-CachyOS and most gaming
 packages, so this script mostly checks and fills the gaps. It never replaces
 CachyOS's own settings (cachyos-settings).
 
-Always checked: system update, CachyOS's system settings, full codecs, and the
-graphics stack for the card it finds:
+Setup checks for updates, codecs and graphics drivers.
   NVIDIA   driver with CUDA, OpenCL and video acceleration, and a kernel module
            for every installed kernel (CachyOS's prebuilt one, or DKMS)
   AMD      GPU firmware, Mesa, RADV Vulkan, Vulkan tools and VA-API
@@ -28,19 +27,34 @@ On by default, each one can be skipped with its flag:
     AMD graphics also get ROCm (HIP and OpenCL). Check GPU access with rocminfo.
     VS Code and Cursor come from the AUR (paru) when CachyOS's repos lack them.
   Gaming (--no-gaming)
-    Steam, Proton-CachyOS, GameMode, MangoHud, gamescope, Lutris, GOverlay,
-    Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, ntsync, 16 GB
-    shader cache, and dlss-swapper on NVIDIA. Apps CachyOS's repos don't have
-    come from Flathub. On AMD this adds 32-bit Mesa and Vulkan for Steam.
-    On a dual-CCD Ryzen X3D such as the 9950X3D, set CPPC Dynamic Preferred
-    Cores to Driver in the BIOS. Setup adds GameMode hooks for cache preference
-    when the kernel driver is active. It leaves all cores available.
-  Tuning (--no-tuning)
-    BBR (if the kernel doesn't default to it), file-watcher limit, audio fixes,
-    monthly Btrfs check, firewall, 10 parallel downloads, package cache cleanup
-  Snapshots (--no-snapshots)
-    a snapshot before and after every pacman run (snapper + snap-pac), Btrfs
-    Assistant, and the snapshots in the boot menu (Limine or GRUB)
+    Steam, GameMode, MangoHud, gamescope, Lutris, GOverlay, Heroic,
+    ProtonUp-Qt, Protontricks, GPU Screen Recorder, 32-bit graphics libraries
+    and dlss-swapper on NVIDIA. Includes Proton-CachyOS.
+
+Setup keeps the distro defaults for memory, networking, audio, controllers,
+shader caches, disk checks and package manager settings. Existing changes
+from older releases stay in place. Save the previous guide before updating.
+Review the full pacman update before accepting. If rootless Podman needs
+subordinate IDs, see section 14 in the guide.
+
+Optional flags for regular setup
+  --x3d          GameMode hooks for two-CCD chips such as the 9950X3D.
+                 Needs CPPC Dynamic Preferred Cores set to Driver. Adds a
+                 passwordless sudo rule for two specific mode changes.
+  --snapshots    Snapper on Btrfs root before and after pacman runs.
+                 Leaves the boot menu alone. See section 11 for undo.
+  --no-tuning and --no-snapshots still work. Do not mix --no-tuning and --lan.
+  --x3d requires gaming.
+
+Easy Anti-Cheat Linux v2 for games such as Fortnite (separate commands)
+  bash cachyos-setup.sh --check --eac
+This is a basic read-only check. The distro provides a dedicated signed
+kernel and boot entry. Read the guide below, including the ASUS notes.
+Have disk recovery keys ready. Use sudo eac-setup only as directed by the
+wiki. Then boot into CachyOS EAC and run sudo eac-status.
+  https://wiki.cachyos.org/configuration/easy_anti_cheat/
+Epic checks boot measurements, keys and drivers. Game access can still fail.
+  https://www.easy.ac/support/articles#linux-setup
 
 Optional extras with flags (combine freely):
   bash cachyos-setup.sh --sunshine   Sunshine: stream games to Moonlight clients
@@ -48,8 +62,8 @@ Optional extras with flags (combine freely):
   bash cachyos-setup.sh --sunshine --lact
 Review AUR recipes before approving any build.
 
-Sharing ports stay closed by setup unless you specify a trusted private LAN.
-Example for a home network (use your own subnet, requires Python 3 and tuning):
+Setup only adds firewall rules with --lan. Use your own trusted subnet.
+Requires Python 3 and active firewalld or ufw.
   bash cachyos-setup.sh --lan=192.168.1.0/24 --sunshine
 This scopes KDE Connect, discovery, Steam and Sunshine rules to the LAN.
 Review any older rules separately. Sunshine KMS capture may need manual setup.
@@ -62,7 +76,6 @@ notice alone is fine. After reboot, check again with the same flags.
 
 Only look, change nothing:   bash cachyos-setup.sh --check
 Skip parts:                  --no-update  --no-dev  --no-gaming
-                             --no-tuning  --no-snapshots
 
 Files the script writes, all in this folder:
   .installer-*               temporary download, removed after use
@@ -72,7 +85,6 @@ Files the script writes, all in this folder:
                             end the same report as --check.
                             Refreshed after every run, or on its own with:
                               bash cachyos-setup.sh --guide
-Outside this folder it only writes the system settings it sets up (/etc,
-~/.config, /usr/local). Section 14 of the guide lists each file and setting,
-and how to undo it. AUR builds use a temporary .aur-* cache next to the script.
-Run from a writable Linux filesystem. Setup removes its cache on exit.
+Sections 11, 13 and 14 explain the system changes and how to undo them.
+AUR builds use a temporary .aur-* cache next to the script. Run from a
+writable Linux filesystem. Setup removes its cache on exit.

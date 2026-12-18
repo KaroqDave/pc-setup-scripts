@@ -4,10 +4,9 @@
 # packages. This script checks that, then adds what a fresh install leaves out:
 #   the graphics stack for the card it finds (NVIDIA: module for every installed
 #   kernel, CUDA/OpenCL, VA-API; AMD: firmware, Mesa and RADV), codecs, dev tools, Rust,
-#   VS Code, Cursor, Claude Code, OpenCode, Codex CLI, gaming apps, BBR, a firewall,
-#   monthly Btrfs checks, and a snapshot before and after every pacman run.
-#   AMD CPUs get microcode. Gaming adds X3D switching on supported two-CCD
-#   Ryzen CPUs. AMD graphics get ROCm with the dev tools.
+#   VS Code, Cursor, Claude Code, OpenCode, Codex CLI and gaming apps.
+#   AMD CPUs get microcode. AMD graphics get ROCm with the dev tools.
+#   Optional X3D switching and Btrfs snapshots. Separate EAC v2 mode.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
@@ -16,9 +15,13 @@
 #   --guide         only write the instructions file (no sudo needed)
 #   --no-update     skip the full "pacman -Syu" at the start
 #   --no-dev        skip dev tools, AMD ROCm and the AI coding CLIs
-#   --no-gaming     skip gaming, 32-bit drivers, X3D hooks and shader cache
-#   --no-tuning     skip sysctl, audio, firewall, disk check and pacman settings
-#   --no-snapshots  skip snapper and the pre/post pacman snapshots
+#   --no-gaming     skip gaming tools and 32-bit graphics packages
+#   --eac           only check CachyOS EAC v2 prerequisites (read-only)
+#   --check --eac   only check EAC Linux v2 on the current boot
+#   --x3d           opt into GameMode hooks on supported two-CCD Ryzen CPUs
+#   --snapshots     opt into Snapper transaction snapshots on Btrfs root
+#   --no-snapshots  keep snapshots off (default)
+#   --no-tuning     compatibility flag, also disallows --lan
 #   --lan=CIDR      allow sharing from a private IPv4 subnet (default: none)
 #   --sunshine      also install Sunshine (stream games to Moonlight clients)
 #   --lact          also install LACT (GPU fan curves, power limit, clocks)
@@ -46,8 +49,10 @@ MANUAL=false
 UPDATE=true
 DEV=true
 GAMING=true
-TUNING=true
-SNAPSHOTS=true
+ALLOW_LAN=true
+EAC=off
+X3D=false
+SNAPSHOTS=false
 LAN=""
 SUNSHINE=false
 LACT=false
@@ -58,7 +63,10 @@ for arg in "$@"; do
     --no-update)    UPDATE=false ;;
     --no-dev)       DEV=false ;;
     --no-gaming)    GAMING=false ;;
-    --no-tuning)    TUNING=false ;;
+    --no-tuning)    ALLOW_LAN=false ;;
+    --eac)          EAC=enable ;;
+    --x3d)          X3D=true ;;
+    --snapshots)    SNAPSHOTS=true ;;
     --no-snapshots) SNAPSHOTS=false ;;
     --lan=*)        LAN="${arg#*=}"; [[ -n $LAN ]] || { echo "Missing LAN subnet" >&2; exit 1; } ;;
     --sunshine)     SUNSHINE=true ;;
@@ -67,8 +75,18 @@ for arg in "$@"; do
   esac
 done
 
+if [[ $EAC != off ]]; then
+  case "$*" in
+    --eac|--eac\ --check|--check\ --eac) ;;
+    *) echo "Use EAC mode separately. Only --eac accepts --check." >&2; exit 1 ;;
+  esac
+fi
+if ! $GAMING && $X3D; then
+  echo "--x3d requires gaming. Remove --no-gaming." >&2
+  exit 1
+fi
 if [[ -n $LAN ]]; then
-  if ! $TUNING; then echo "--lan requires firewall tuning" >&2; exit 1; fi
+  if ! $ALLOW_LAN; then echo "Cannot combine --lan and --no-tuning." >&2; exit 1; fi
   # Only accept a single private subnet, never a public or catch-all rule.
   LAN="$(python3 -I - "$LAN" <<'PYLAN'
 from ipaddress import IPv4Network
@@ -125,7 +143,12 @@ need_pkgs() {
     return 0
   fi
   for p in "${missing[@]}"; do
-    if pkg_avail "$p"; then install+=("$p"); else note "$p isn't in the repos, skipped"; fi
+    if pkg_avail "$p"; then
+      install+=("$p")
+    else
+      note "$p isn't in the repos, skipped"
+      MANUAL=true
+    fi
   done
   if (( ${#install[@]} > 0 )); then
     sudo pacman -S --needed --noconfirm "${install[@]}"
@@ -219,10 +242,14 @@ verified_installer() (
 put_file() {
   local path="$1" mode="${2:-0644}" content
   content="$(cat; printf x)"
-  if [[ -r $path && ! -L $path && $(stat -c '%u:%g:%a' "$path") == "0:0:${mode#0}" ]] &&
+  if [[ -f $path && -r $path && ! -L $path && $(stat -c '%u:%g:%a' "$path") == "0:0:${mode#0}" ]] &&
      [[ "$(cat "$path"; printf x)" == "$content" ]]; then
     skip "$path"
     return 1
+  fi
+  if [[ -e $path || -L $path ]]; then
+    echo "Existing file differs. Review $path before retrying." >&2
+    exit 1
   fi
   # Callers use this function in conditionals, where Bash ignores errexit.
   if ! printf '%s' "${content%x}" | sudo install -D -m "$mode" -o root -g root /dev/stdin "$path"; then
@@ -274,15 +301,7 @@ case $GPU in
   *)      GPU_LABEL="no NVIDIA, AMD or Intel graphics found"
           STEAM_GPU=(vulkan-swrast lib32-mesa lib32-vulkan-swrast) ;;
 esac
-# Shader cache size: NVIDIA's driver and Mesa (AMD, Intel) read different variables.
-if [[ $GPU == nvidia ]]; then
-  SHADER_CONF="$HOME/.config/environment.d/90-nvidia-shader-cache.conf"
-  SHADER_LINE="__GL_SHADER_DISK_CACHE_SIZE=17179869184"
-else
-  SHADER_CONF="$HOME/.config/environment.d/90-mesa-shader-cache.conf"
-  SHADER_LINE="MESA_SHADER_CACHE_MAX_SIZE=16G"
-fi
-SYSCTL_CONF=/etc/sysctl.d/99-gaming-dev.conf
+
 # CachyOS's own dlss-swapper, if this release ships it; the script adds its copy otherwise.
 CACHY_DLSS=/usr/bin/dlss-swapper
 
@@ -292,7 +311,7 @@ x3d_cpu()      { [[ "$(grep -m1 '^model name' /proc/cpuinfo)" =~ [79]9[05]0X3D([
 cpu_name()     { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
 x3d_active()   { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
 amd_cpu()      { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
-x3d_gaming()   { $GAMING && x3d_cpu; }
+x3d_gaming()   { $GAMING && $X3D && x3d_cpu; }
 x3d_hooks() {
   local file="$HOME/.config/gamemode.ini"
   grep -Eq '^start[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode game[[:space:]]*$' "$file" &&
@@ -303,12 +322,8 @@ x3d_no_pinning() {
   grep -Eq '^pin_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file" &&
     grep -Eq '^park_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file"
 }
-in_file()      { grep -q "$1" "$2" 2>/dev/null; }
-sysctl_is()    { [[ "$(sysctl -n "$1" 2>/dev/null)" == "$2" ]]; }
-sysctl_min()   { local v; v="$(sysctl -n "$1" 2>/dev/null)"; [[ $v =~ ^[0-9]+$ ]] && (( v >= $2 )); }
-unit_exists()  { systemctl list-unit-files --no-legend "$1" 2>/dev/null | grep -q .; }
 root_btrfs()   { [[ "$(findmnt -no FSTYPE /)" == btrfs ]]; }
-hud_layer()    { local rt; rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)"; printf '%s' "${rt##*/}"; }
+hud_layer()    { local rt; rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)" || return 0; printf '%s' "${rt##*/}"; }
 flatpak_apps() { have flatpak && [[ -n "$(flatpak list --app --columns=application 2>/dev/null)" ]]; }
 
 # Kernels: Arch-style packages replace a kernel in place, so after an update the
@@ -344,9 +359,16 @@ nv_prebuilt_pkg() {
   done
   return 1
 }
-nv_mod_all()    { local base ver; while read -r base ver; do nv_mod_for "$ver" || return 1; done < <(kernels); }
+nv_mod_all() {
+  local base ver seen=false
+  while read -r base ver; do
+    seen=true
+    nv_mod_for "$ver" || return 1
+  done < <(kernels)
+  "$seen"
+}
 kmod_loaded()   { [[ -r /proc/driver/nvidia/version ]]; }
-driver_live()   { [[ "$(cat /sys/module/nvidia/version 2>/dev/null)" == "$(nv_ver)" ]]; }
+driver_live()   { [[ -s /sys/module/nvidia/version && "$(cat /sys/module/nvidia/version 2>/dev/null)" == "$(nv_ver)" ]]; }
 nv_flavour()    {
   case "$(modinfo -F license nvidia 2>/dev/null)" in
     *MIT*) echo "open kernel module" ;;
@@ -356,39 +378,11 @@ nv_flavour()    {
 }
 gl_flatpak()    { local v; v="$(nv_ver)"; flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4; }
 
-# Firewall: CachyOS uses ufw; firewalld is handled too in case you switched.
-# A setup run asks ufw itself (it has sudo anyway); --check reads ufw's files.
-# LC_ALL=C: ufw translates "Status: active" and the rest of what is matched here.
-ufw_status()    { if [[ $MODE == apply ]] && have ufw; then sudo env LC_ALL=C ufw status verbose 2>/dev/null; fi; }
+# Only an explicitly requested LAN rule needs the live firewall state.
 ufw_on() {
-  if [[ $MODE == apply ]]; then ufw_status | grep -q '^Status: active'
-  else in_file '^ENABLED=yes' /etc/ufw/ufw.conf && systemctl -q is-enabled ufw 2>/dev/null; fi
-}
-ufw_blocks() {
-  if [[ $MODE == apply ]]; then ufw_status | grep -Eq 'Default: (deny|reject) \(incoming\)'
-  else grep -Eq '^DEFAULT_INPUT_POLICY="(DROP|REJECT)"' /etc/default/ufw 2>/dev/null; fi
+  have ufw && sudo env LC_ALL=C ufw status | grep '^Status: active' >/dev/null
 }
 firewalld_on()  { [[ "$(firewall-cmd --state 2>/dev/null)" == running ]]; }
-firewall_on()   { firewalld_on || { ufw_on && ufw_blocks; }; }
-
-# One mount point per Btrfs filesystem (the shortest, so / wins over its subvolumes).
-btrfs_mounts() {
-  findmnt -rn -t btrfs -o UUID,TARGET 2>/dev/null \
-    | awk '!($1 in m) || length($2) < length(m[$1]) { m[$1] = $2 } END { for (u in m) print m[u] }' \
-    | while read -r t; do printf '%b\n' "$t"; done
-}
-scrub_unit()    { echo "btrfs-scrub@$(systemd-escape -p "$1").timer"; }
-scrub_on()      {
-  local m n=0
-  while read -r m; do
-    systemctl -q is-enabled "$(scrub_unit "$m")" 2>/dev/null || return 1
-    n=$((n + 1))
-  done < <(btrfs_mounts)
-  (( n > 0 ))
-}
-
-pacman_parallel() { awk -F= '/^[[:space:]]*ParallelDownloads/ { gsub(/[[:space:]]/, "", $2); print $2 }' /etc/pacman.conf; }
-parallel_ok()   { local n; n="$(pacman_parallel)"; [[ $n =~ ^[0-9]+$ ]] && (( n >= 10 )); }
 
 repo_level() {
   if   grep -q '^\[cachyos-znver4\]' /etc/pacman.conf; then echo "built for Zen 4/5 (cachyos-znver4)"
@@ -426,8 +420,13 @@ fw_open() {
         sudo firewall-cmd -q --permanent --add-rich-rule="$rule"
         changed=true
       fi
+      # Reloading firewalld would discard unrelated runtime-only rules.
+      if ! sudo firewall-cmd -q --query-rich-rule="$rule"; then
+        sudo firewall-cmd -q --add-rich-rule="$rule"
+        changed=true
+      fi
     done
-    if $changed; then sudo firewall-cmd -q --reload; else skip "sharing with $LAN ($*)"; fi
+    if ! $changed; then skip "sharing with $LAN ($*)"; fi
   elif ufw_on; then
     for p in "$@"; do
       sudo ufw allow from "$LAN" to any port "${p%/*}" proto "${p#*/}" comment "PC setup LAN"
@@ -451,13 +450,22 @@ item() {
   local label="$1"; shift
   if "$@" >/dev/null 2>&1; then pass "$label"; else absent "$label"; fi
 }
-# live LABEL CONFIG_FILE TEST...: set up on disk but not active until a reboot.
-live() {
-  local label="$1" file="$2"; shift 2
-  if "$@" >/dev/null 2>&1; then pass "$label"
-  elif [[ -e "$file" ]]; then wait_reboot "$label"
-  else absent "$label"; fi
+
+eac_check() {
+  N_OK=0 N_MISSING=0
+  group "Easy Anti-Cheat Linux v2 (current boot)"
+  item "CachyOS EAC setup tool" have eac-setup
+  item "CachyOS EAC status tool" have eac-status
+  item "Dedicated EAC kernel installed" pkg_ok linux-cachyos-eac
+  item "Booted into CachyOS EAC" grep -qx linux-cachyos-eac "/usr/lib/modules/$(uname -r)/pkgbase"
+  item "Secure Boot enabled" secure_boot_on
+  item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
+  item "IOMMU" compgen -G '/sys/class/iommu/*'
+  note "Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first."
+  note "Use sudo eac-status in the EAC boot entry for the full check."
+  (( N_MISSING == 0 ))
 }
+
 # extra LABEL HINT TEST...: optional, so never counted as missing.
 extra() {
   local label="$1" hint="$2"; shift 2
@@ -470,7 +478,6 @@ report() {
   printf ' CPU: %s\n Graphics set up for: %s\n' "$(cpu_name)" "$GPU_LABEL"
 
   group "Base system"
-  item "CachyOS system settings (cachyos-settings)" pkg_ok cachyos-settings
   if amd_cpu; then
     item "AMD CPU microcode package" pkg_ok amd-ucode
     if [[ -r /sys/devices/system/cpu/amd_pstate/status ]]; then
@@ -557,7 +564,6 @@ report() {
     item "Proton-CachyOS" pkg_ok proton-cachyos
     item "GameMode 64-bit + 32-bit" pkg_ok gamemode lib32-gamemode
     item "MangoHud 64-bit + 32-bit" pkg_ok mangohud lib32-mangohud
-    item "MangoHud overlay config" test -e "$HOME/.config/MangoHud/MangoHud.conf"
     item "gamescope" pkg_ok gamescope
     item "Lutris" pkg_ok lutris
     item "GOverlay" pkg_ok goverlay
@@ -569,12 +575,7 @@ report() {
     item "Protontricks" app_ok com.github.Matoking.protontricks protontricks
     item "GPU Screen Recorder" app_ok com.dec05eba.gpu_screen_recorder gpu-screen-recorder-ui gpu-screen-recorder-gtk
     if [[ $GPU == nvidia ]]; then item "dlss-swapper" have dlss-swapper; fi
-    item "ntsync" test -e /dev/ntsync
-    item "DualSense touchpad ignored on the desktop" test -e /etc/udev/rules.d/71-dualsense-touchpad.rules
-    if [[ -f /etc/bluetooth/main.conf ]]; then
-      item "Bluetooth fast connect" in_file '^FastConnectable = true' /etc/bluetooth/main.conf
-    fi
-    item "16 GB shader cache" in_file "^$SHADER_LINE\$" "$SHADER_CONF"
+    if [[ -e /dev/ntsync ]]; then row INFO "ntsync device available"; fi
     if x3d_gaming; then
       item "GameMode switches X3D mode on start and exit" x3d_hooks
       item "GameMode leaves all cores available" x3d_no_pinning
@@ -588,21 +589,10 @@ report() {
     item "X3D driver active (BIOS CPPC = Driver)" x3d_active
   fi
 
-  if $TUNING; then
-    group "System tuning"
-    live "BBR congestion control" "$SYSCTL_CONF" sysctl_is net.ipv4.tcp_congestion_control bbr
-    live "File-watcher limit" "$SYSCTL_CONF" sysctl_min fs.inotify.max_user_instances 8192
-    if systemctl -q is-active fstrim.timer; then row INFO "Periodic SSD TRIM active"
-    else row INFO "Check discard mount options or fstrim.timer for SSD TRIM"; fi
-    row INFO "zram swap: $(zram_info) (set by CachyOS)"
-    item "Audio devices stay awake" test -e /etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf
-    item "Wine audio crackle fix" test -e /etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf
-    if [[ -n "$(btrfs_mounts)" ]]; then item "Monthly Btrfs check of every drive" scrub_on
-    else row INFO "No Btrfs drives, so no monthly Btrfs check"; fi
-    item "Firewall blocks incoming connections" firewall_on
-    item "10 parallel pacman downloads" parallel_ok
-    item "Weekly package cache cleanup" systemctl -q is-enabled paccache.timer
-  fi
+  group "Storage"
+  if systemctl -q is-active fstrim.timer; then row INFO "Periodic SSD TRIM active"
+  else row INFO "Check discard mount options or fstrim.timer for SSD TRIM"; fi
+  row INFO "zram swap: $(zram_info)"
 
   if $SNAPSHOTS; then
     group "Snapshots"
@@ -610,11 +600,6 @@ report() {
       item "snapper root config" test -e /etc/snapper/configs/root
       item "Snapshot before and after each pacman run (snap-pac)" pkg_ok snap-pac
       item "Btrfs Assistant" pkg_ok btrfs-assistant
-      case "$(bootloader)" in
-        limine) item "Snapshots in the Limine boot menu" systemctl -q is-enabled limine-snapper-sync.service ;;
-        grub)   item "Snapshots in the GRUB boot menu" systemctl -q is-enabled grub-btrfsd.service ;;
-        *)      row INFO "Snapshots can't be listed in this boot menu (only Limine and GRUB)" ;;
-      esac
     else
       row INFO "The system isn't on Btrfs, so there are no snapshots"
     fi
@@ -784,10 +769,7 @@ Config, highest priority first:
 All options with explanations: /usr/share/doc/mangohud/MangoHud.conf.example
 GOverlay (next section) edits all of this with a GUI.
 
-The script writes MangoHud.conf once. It shows FPS, average and 1% low FPS, a
-frametime graph, CPU and GPU load and temperature, GPU power, VRAM, RAM and
-whether GameMode is on. After that the file is yours: re-running the script
-keeps your edits. To get the original back, delete it and run the script again.
+Setup leaves your MangoHud layout alone. Use GOverlay to change it.
 
 
 4. GOVERLAY
@@ -888,8 +870,8 @@ Proton-CachyOS comes from the CachyOS repo and updates with the system. For
 GE-Proton as well: open ProtonUp-Qt, press "Add version", pick GE-Proton, then
 restart Steam. Choose either under Properties > Compatibility.
 
-ntsync: Proton-CachyOS and GE-Proton use it automatically, no launch option
-needed. To confirm while a game runs:
+ntsync availability depends on the kernel and Proton version. Setup leaves
+module loading to the distribution. Check while a game runs with
   lsof /dev/ntsync      should list the game's processes
 To turn it off for one game: PROTON_NO_NTSYNC=1 %command%
 
@@ -953,59 +935,15 @@ Setup does not grant system administrator capabilities to Sunshine.
 
 11. SNAPSHOTS AND DISK CHECKS
 -----------------------------
-EOF
-    if root_btrfs; then
-      cat <<'EOF'
-snap-pac takes a snapshot of the system (not /home) before and after every
-pacman transaction, including the ones paru or yay run. snapper deletes old
-ones once a day; how many it keeps is NUMBER_LIMIT in
-/etc/snapper/configs/root.
-
-  sudo snapper -c root list                     list snapshots
-  sudo snapper -c root status <pre>..<post>     see what an update changed
-  sudo snapper -c root undochange <pre>..<post> put those files back
-
-Btrfs Assistant does the same with a GUI. /boot isn't in the snapshots, so
-kernels aren't covered. Snapshots do not replace a backup.
-
-EOF
-      case "$(bootloader)" in
-      limine) cat <<'EOF'
-The Limine boot menu lists the snapshots (limine-snapper-sync). If an update
-leaves the system unable to start, pick an older snapshot there to get back in,
-then restore it for good with Btrfs Assistant and reboot.
-
-EOF
-      ;;
-      grub) cat <<'EOF'
-The GRUB boot menu lists the snapshots (grub-btrfs). If an update leaves the
-system unable to start, pick an older snapshot there to get back in, then
-restore it for good with Btrfs Assistant and reboot.
-
-EOF
-      ;;
-      esac
-    else
-      printf 'The system isn'"'"'t on Btrfs, so the script sets up no snapshots.\n\n'
-    fi
-    if [[ -n "$(btrfs_mounts)" ]]; then
-      cat <<'EOF'
-Once a month, every Btrfs drive is read and compared with its checksums (a
-"scrub"). This runs on the 1st, or at the next boot if the PC was off. It only
-reads data in use, so it usually takes minutes. Your data is stored as one
-copy, so a scrub finds corruption but can't repair it: restore that file from a
-backup.
-
-Nothing pops up if it finds a problem, so look at the results now and then:
-  sudo btrfs scrub status /        "no errors found" is what you want
-  systemctl list-timers 'btrfs-scrub@*'    one timer per drive
-
-Run one now:  sudo systemctl start btrfs-scrub@-.service
-EOF
-    else
-      printf 'No drive uses Btrfs, so there is no monthly Btrfs check either.\n'
-    fi
-    cat <<'EOF'
+With --snapshots on Btrfs, Snapper takes root snapshots before and after
+pacman transactions. Remove snap-pac to stop these hooks if you added it here.
+Snapshot setup keeps existing root configs and leaves the boot menu alone.
+Use Btrfs Assistant or sudo snapper -c root list to review snapshots.
+Keep backups of your data and any separate /home or /boot filesystems.
+Only disable snapper-cleanup.timer if no other config uses it.
+Setup does not schedule disk checks. To check a Btrfs root manually, run
+  sudo btrfs scrub start /
+  sudo btrfs scrub status /
 
 
 12. UPDATES AND GRAPHICS DRIVERS
@@ -1019,7 +957,7 @@ a device you plug in before the reboot may not work.
 
 When an update brings a new default for a config file you changed, pacman
 saves it next to yours as .pacnew. Compare and merge them with:
-  sudo pacdiff
+  sudo pacdiff     # from pacman-contrib
 EOF
     case $GPU in
     nvidia) cat <<'EOF'
@@ -1061,80 +999,52 @@ EOF
 
 13. ANTI-CHEAT
 --------------
-Easy Anti-Cheat Linux v2 (for example Fortnite) needs Secure Boot, TPM 2.0,
-kernel lockdown and modules signed by a recognised authority. CachyOS starts
-without Secure Boot, and even when you set it up with sbctl, the key is your
-own, not a recognised authority. Expect EAC v2 games to refuse to run here.
+For games such as Fortnite, check Epic's current Linux v2 instructions.
+https://www.easy.ac/support/articles#linux-setup
+The Steam Proton runtime alone cannot satisfy these boot requirements.
+Back up BitLocker and TPM-bound disk recovery keys before boot changes.
+Check UEFI Secure Boot, TPM 2.0 (AMD fTPM) and IOMMU (AMD-Vi) in firmware.
+Never clear the TPM for this setup. Local checks cannot prove Epic will
+accept the measured boot chain, enrolled keys or loaded modules.
+
+CachyOS provides a dedicated signed kernel and a separate boot entry.
+  bash cachyos-setup.sh --check --eac
+This basic check changes nothing. Follow the distribution instructions at
+https://wiki.cachyos.org/configuration/easy_anti_cheat/
+Read the firmware notes for ASUS and Gigabyte. Update CachyOS first.
+The distro tool sudo eac-setup can enroll keys and create a boot entry.
+Setup never runs it automatically. After booting the CachyOS EAC entry,
+run sudo eac-status for a full check. See Epic's Flatpak section if needed.
 
 
 14. SYSTEM SETTINGS AND HOW TO UNDO THEM
-----------------------------------------
-Each setting is one file. Delete it with sudo rm and reboot to undo it.
+-----------------------------------------
+Only use --lan with a trusted private subnet and an active firewall. To undo
+a firewalld exception, copy the exact rule for your subnet from
+  sudo firewall-cmd --list-rich-rules
+  sudo firewall-cmd --permanent --list-rich-rules
+Remove it in both places with
+  sudo firewall-cmd --remove-rich-rule='<exact rule>'
+  sudo firewall-cmd --permanent --remove-rich-rule='<exact rule>'
+For ufw, check sudo ufw status numbered and use sudo ufw delete NUMBER.
+Check the numbers again before deleting another rule.
 
-EOF
-    local f
-    for f in "$SYSCTL_CONF:BBR networking, MTU probing, file-watcher limit" \
-             "/etc/udev/rules.d/71-dualsense-touchpad.rules:stops the DualSense touchpad moving the mouse" \
-             "/etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf:keeps audio devices awake, against pops when sound starts" \
-             "/etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf:bigger Wine audio buffer, against crackling" \
-             "/etc/modules-load.d/ntsync.conf:loads ntsync at boot" \
-             "/usr/local/bin/dlss-swapper:the script's DLSS wrapper (section 5)"; do
-      [[ -e ${f%%:*} ]] && printf '  %s\n      %s\n' "${f%%:*}" "${f#*:}"
-    done
-    printf '  %s\n      16 GB shader cache, up from the 1 GB default\n' "${SHADER_CONF/#$HOME/\~}"
-    if x3d_gaming; then
-      printf '  ~/.config/gamemode.ini\n      X3D switching ([custom]) and core pinning, which is off ([cpu])\n'
-    fi
-    printf '  ~/.config/MangoHud/MangoHud.conf\n      what the MangoHud overlay shows\n'
-    # Listed without checking: /etc/sudoers.d can't be read without sudo.
-    if x3d_gaming; then cat <<'EOF'
-  /etc/sudoers.d/x3d-mode
-      lets x3d-mode switch the X3D mode without asking for your password
-  /usr/local/bin/x3d-mode and /usr/local/libexec/x3d-mode-set
-      the x3d-mode command and the helper it runs as root
-EOF
-    fi
-    printf '\nThese are undone with a command instead:\n'
-    if firewalld_on; then cat <<'EOF'
-  Firewall ports the script opened (firewalld):
-      sudo firewall-cmd --permanent --list-rich-rules
-      sudo firewall-cmd --permanent --remove-rich-rule='<exact rule>'
-      sudo firewall-cmd --reload
-EOF
-    else cat <<'EOF'
-  Firewall rules the script added (look for the selected LAN subnet):
-      sudo ufw status numbered
-      sudo ufw delete <number>
-EOF
-    fi
-    if [[ -n "$(btrfs_mounts)" ]]; then cat <<'EOF'
-  Monthly disk check, per drive:
-      sudo systemctl disable --now btrfs-scrub@-.timer
-EOF
-    fi
-    if root_btrfs; then cat <<'EOF'
-  Snapshots before and after pacman runs:
-      sudo pacman -R snap-pac      stops new ones; delete old ones in
-                                   Btrfs Assistant > Snapper
-  Snapshots left out of file search: remove .snapshots from PRUNENAMES in
-      /etc/updatedb.conf
-EOF
-    fi
-    cat <<'EOF'
-  Weekly package cache cleanup (keeps the newest 3 versions of each package):
-      sudo systemctl disable --now paccache.timer
-  10 parallel downloads: set ParallelDownloads back in /etc/pacman.conf
+--x3d is optional on supported two-CCD chips. It grants passwordless sudo
+for two mode changes. To undo it, remove /etc/sudoers.d/x3d-mode first,
+then /usr/local/libexec/x3d-mode-set and /usr/local/bin/x3d-mode. Remove the
+matching [custom] hooks and [cpu] entries in ~/.config/gamemode.ini.
+To undo a new GameMode group membership, run sudo gpasswd -d "$USER" gamemode
+and sign out. Remove /usr/local/bin/dlss-swapper only if setup installed it.
+Rootless Podman needs unused ranges for your account in /etc/subuid and
+/etc/subgid. Ask the administrator to allocate them if the check fails.
+Setup does not change ID ranges or migrate running containers.
+If dev commands are missing in a new terminal, check that ~/.local/bin,
+~/.opencode/bin and ~/.cargo/bin are on PATH.
 
-Firewall tuning enables inbound blocking when needed. Review any older
-allow rules in ufw or firewalld. Existing rules remain in place.
-
-Left as CachyOS sets them (cachyos-settings and its kernel): zram, swappiness,
-disk write flushing, I/O schedulers, the CPU scheduler, and vm.max_map_count.
-
-
-To allow KDE Connect, local discovery and selected
-gaming or Sunshine ports, specify a trusted subnet like --lan=192.168.1.0/24.
-Existing exceptions are unchanged. Review those separately on public Wi-Fi.
+Upgrading leaves existing settings alone. Review your previous guide before
+removing older overrides. Check /etc/sysctl.d/*-gaming-dev.conf, audio
+drop-ins for WirePlumber and PipeWire, controller rules, and shader cache
+files in ~/.config/environment.d/. Keep any settings you still need.
 
 15. DEV TOOLS, AUR AND DISTROBOX
 --------------------------------
@@ -1188,15 +1098,13 @@ Pair in System Settings > Bluetooth:
   DualSense: hold Create + PS until the light bar flashes.
   Xbox: hold the small pair button on top until the Xbox logo flashes fast.
 If Bluetooth is off:
-  sudo systemctl enable --now bluetooth; rfkill unblock bluetooth
+  sudo systemctl enable --now bluetooth
+  rfkill unblock bluetooth
 
 Steam: check Settings > Controller. It shows connected controllers and has a
 test screen. Adaptive triggers and haptics depend on the game.
 
-The DualSense touchpad no longer moves your mouse. Games and Steam still see it.
-Bluetooth fast connect applies to the DualSense. The Xbox pad uses Bluetooth Low
-Energy, so it doesn't benefit. To undo it, remove FastConnectable from
-/etc/bluetooth/main.conf.
+Setup leaves Bluetooth and desktop touchpad behavior unchanged.
 
 
 17. CURRENT SYSTEM STATE
@@ -1211,6 +1119,10 @@ EOF
   } > "$GUIDE_FILE"
 }
 
+if [[ $EAC != off ]]; then
+  eac_check
+  exit
+fi
 if [[ $MODE == check ]]; then
   report
   (( N_MISSING == 0 ))
@@ -1237,12 +1149,10 @@ report
 # 1. System update --------------------------------------------------------
 if $UPDATE; then
   step "Updating the system"
-  sudo pacman -Syu --noconfirm
+  sudo pacman -Syu
 fi
 
-# 2. CachyOS's own tuning (zram, sysctl, udev rules), normally there already ---
-step "Checking CachyOS's system settings"
-need_pkgs cachyos-settings
+# 2. CPU microcode
 if amd_cpu; then
   if ! pkg_ok amd-ucode; then
     need_pkgs amd-ucode
@@ -1268,6 +1178,7 @@ nvidia)
   NV_PREBUILT=()
   NV_FL=-open
   for k in "${KERNELS[@]}"; do
+    [[ ${k% *} != linux-cachyos-eac ]] || continue
     ver="${k#* }"
     nv_mod_for "$ver" || continue
     owner="$(nv_mod_owner "$ver")"
@@ -1279,6 +1190,8 @@ nvidia)
     base="${k% *}" ver="${k#* }"
     if nv_mod_for "$ver"; then
       skip "NVIDIA module for $base"
+    elif [[ $base == linux-cachyos-eac ]]; then
+      note "Use CachyOS eac-setup for signed EAC modules. Skipping DKMS."
     elif [[ -n $NV_DKMS ]]; then
       # DKMS builds the module when the kernel's headers are installed. If they
       # already are, an earlier build failed (for example during an update): retry.
@@ -1352,17 +1265,10 @@ if $DEV; then
     distrobox podman compsize lm_sensors
   # 7-Zip: the older p7zip build counts too; asking for 7zip next to it would conflict.
   if have 7z || have 7za; then skip "7-Zip"; else need_pkgs 7zip; fi
-  git lfs install >/dev/null
+  git lfs install --skip-repo >/dev/null
 
-  # Rootless Podman (Distrobox) needs a range of sub-ids for your user.
-  if subid_ok; then
-    skip "sub-ids for rootless Podman"
-  else
-    SUBID_START="$({ cat /etc/subuid /etc/subgid 2>/dev/null || true; } \
-      | awk -F: 'BEGIN { m = 100000 } { e = $2 + $3; if (e > m) m = e } END { print m }')"
-    sudo usermod --add-subuids "$SUBID_START-$((SUBID_START + 65535))" \
-      --add-subgids "$SUBID_START-$((SUBID_START + 65535))" "$USER"
-    podman system migrate >/dev/null 2>&1 || true
+  if ! subid_ok; then
+    note "Rootless Podman needs sub-IDs in /etc/subuid and /etc/subgid. See the guide."
   fi
 
   # Rust: Arch's rustup package (same tool as rustup.rs, updated by pacman)
@@ -1431,10 +1337,6 @@ if $GAMING; then
   need_app "Protontricks" com.github.Matoking.protontricks protontricks
   need_app "GPU Screen Recorder" com.dec05eba.gpu_screen_recorder gpu-screen-recorder-ui gpu-screen-recorder-gtk
 
-  # Flatpak sandboxes can't see the second Steam library unless told to.
-  if [[ -d /data/games ]] && have flatpak && flatpak info com.github.Matoking.protontricks >/dev/null 2>&1; then
-    flatpak override --user --filesystem=/data/games com.github.Matoking.protontricks
-  fi
   # Heroic's "Enable Mangohud" needs the layer built for Heroic's own runtime (Flatpak only).
   HUD_BRANCH="$(hud_layer)"
   if [[ -n "$HUD_BRANCH" ]] && ! flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$HUD_BRANCH" >/dev/null 2>&1; then
@@ -1444,75 +1346,19 @@ if $GAMING; then
   fi
 
   # Let your user use GameMode (only where the package has the group).
-  if ! getent group gamemode >/dev/null; then
-    :
-  elif id -nG "$USER" | grep -qw gamemode; then
-    skip "gamemode group"
-  else
-    sudo usermod -aG gamemode "$USER"
-  fi
-
-  # 16 GB shader cache for large libraries, up from the 1 GB default of both the
-  # NVIDIA driver and Mesa. Set for the whole session as NVIDIA's README advises:
-  # an app that sets it alone can make others wipe it.
-  mkdir -p "$HOME/.config/environment.d"
-  if in_file "^$SHADER_LINE\$" "$SHADER_CONF"; then
-    skip "shader cache"
-  else
-    printf '%s\n' "$SHADER_LINE" > "$SHADER_CONF"
-  fi
-
-  # MangoHud's defaults leave out 1% lows and temperatures. Written only once,
-  # because GOverlay and the user edit this file.
-  if [[ -e "$HOME/.config/MangoHud/MangoHud.conf" ]]; then
-    skip "MangoHud config"
-  else
-    mkdir -p "$HOME/.config/MangoHud"
-    cat > "$HOME/.config/MangoHud/MangoHud.conf" <<'EOF'
-# Written once by cachyos-setup.sh. Edit freely, or use GOverlay.
-# All options: /usr/share/doc/mangohud/MangoHud.conf.example
-fps
-fps_metrics=avg,0.01
-frametime
-frame_timing
-cpu_stats
-cpu_temp
-gpu_stats
-gpu_temp
-gpu_power
-vram
-ram
-gamemode
-EOF
-  fi
-
-  # Stop the DualSense touchpad moving the mouse. Games and Steam read the
-  # controller directly, so its touchpad still works for them.
-  if put_file /etc/udev/rules.d/71-dualsense-touchpad.rules <<'EOF'; then
-ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*Wireless Controller Touchpad", ENV{LIBINPUT_IGNORE_DEVICE}="1"
-EOF
-    sudo udevadm control --reload
-  fi
-
-  # Valve's Bluetooth setting, also in Bazzite: faster controller reconnects.
-  # Takes effect after a reboot.
-  if in_file '^#FastConnectable' /etc/bluetooth/main.conf; then
-    sudo sed -i 's/^#FastConnectable.*/FastConnectable = true/' /etc/bluetooth/main.conf
-  fi
-
-  # ntsync: Wine's fast sync driver. The CachyOS kernel has it; load it if it isn't.
-  if [[ -e /dev/ntsync ]]; then
-    skip "ntsync"
-  else
-    put_file /etc/modules-load.d/ntsync.conf <<<'ntsync' || true
-    sudo modprobe ntsync || note "this kernel has no ntsync module."
+  if getent group gamemode >/dev/null; then
+    if id -nG "$USER" | grep -qw gamemode; then
+      skip "gamemode group"
+    else
+      sudo usermod -aG gamemode "$USER"
+    fi
   fi
 
   # Per-game wrapper for the newest DLSS (NVIDIA only). Use it as: dlss-swapper %command%
   # Newer CachyOS releases ship their own; only add ours where it's missing.
   if [[ $GPU == nvidia ]]; then
-    if [[ -x $CACHY_DLSS ]]; then
-      skip "dlss-swapper (CachyOS's)"
+    if have dlss-swapper; then
+      skip "dlss-swapper"
     else
       put_file /usr/local/bin/dlss-swapper 0755 <<'EOF' || true
 #!/usr/bin/bash
@@ -1531,110 +1377,14 @@ EOF
   fi
 fi
 
-# 9. System tuning (optional) ---------------------------------------------
-# cachyos-settings already covers zram, swappiness, disk writes and I/O schedulers.
-# This adds only what it leaves out. Each one is a file or a unit, see the guide.
-if $TUNING; then
-  step "Applying system tuning"
-
-  # BBR and a file-watcher limit for VS Code + Node. Written only if the running
-  # system doesn't already have them, so CachyOS's own values aren't duplicated.
-  if sysctl_is net.ipv4.tcp_congestion_control bbr && sysctl_min net.ipv4.tcp_mtu_probing 1 \
-     && sysctl_min fs.inotify.max_user_instances 8192 && [[ ! -e $SYSCTL_CONF ]]; then
-    skip "BBR, MTU probing and file-watcher limit (CachyOS sets them)"
-  elif put_file "$SYSCTL_CONF" <<'EOF'; then
-# Written by cachyos-setup.sh. "99-g" sorts after CachyOS's 99-cachyos-settings.conf.
-# BBR congestion control, and recovery from broken-MTU paths
-net.ipv4.tcp_congestion_control = bbr
-net.ipv4.tcp_mtu_probing = 1
-# File-watcher limit (the kernel's 128 is easy to hit with VS Code + Node)
-fs.inotify.max_user_instances = 8192
-EOF
-    sudo sysctl -q -p "$SYSCTL_CONF"
-  fi
-
-  # Bazzite: keep audio devices awake, avoiding pops and clipped sound on start.
-  put_file /etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf <<'EOF' || true
-monitor.alsa.rules = [
-  {
-    matches = [
-      { node.name = "~alsa_input.*" },
-      { node.name = "~alsa_output.*" }
-    ]
-    actions = {
-      update-props = {
-        session.suspend-timeout-seconds = 0
-      }
-    }
-  }
-]
-EOF
-
-  # Nobara: a bigger audio buffer for Wine, which stops crackling in games.
-  put_file /etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf <<'EOF' || true
-pulse.rules = [
-    {
-        matches = [ { application.process.binary = "wine64-preloader" } ]
-        actions = {
-            update-props = {
-                pulse.min.quantum = 1024/48000
-            }
-        }
-    }
-]
-EOF
-
-  # Monthly checksum read of every Btrfs drive, with btrfs-progs' own timer.
-  # One timer per filesystem, so / and /home (subvolumes of one drive) share a pass.
-  mapfile -t BTRFS_MOUNTS < <(btrfs_mounts)
-  for m in "${BTRFS_MOUNTS[@]}"; do
-    unit="$(scrub_unit "$m")"
-    if systemctl -q is-enabled "$unit" 2>/dev/null; then
-      skip "$unit"
-    else
-      sudo systemctl enable --now "$unit"
-    fi
-  done
-
-  # Firewall: block incoming connections, keep what this PC uses. CachyOS turns
-  # ufw on; this sets it up only if no firewall runs or ufw lets everything in.
-  if ! firewall_on; then
-    if [[ -n ${SSH_CONNECTION:-} ]] || systemctl -q is-active sshd; then
-      echo "Configure inbound SSH access before enabling ufw, or use --no-tuning." >&2
-      exit 1
-    fi
-    need_pkgs ufw
-    sudo ufw default deny incoming >/dev/null
-    sudo ufw default allow outgoing >/dev/null
-    sudo ufw --force enable
-    sudo systemctl enable --now ufw
-  fi
-  if [[ -n $LAN ]]; then
-    if have kdeconnectd || pkg_ok kdeconnect; then fw_open 1714:1764/tcp 1714:1764/udp; fi
-    fw_open 5353/udp
-    if $GAMING; then fw_open 27031:27036/udp 27036:27037/tcp 27040/tcp; fi
-  fi
-
-  # Faster updates: pacman downloads 5 packages at a time by default.
-  if parallel_ok; then
-    skip "ParallelDownloads = $(pacman_parallel)"
-  elif grep -Eq '^#?[[:space:]]*ParallelDownloads' /etc/pacman.conf; then
-    sudo sed -i -E 's/^#?[[:space:]]*ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
-  else
-    sudo sed -i '/^\[options\]/a ParallelDownloads = 10' /etc/pacman.conf
-  fi
-
-  # pacman keeps every old package version forever; this keeps the newest 3.
-  # pacman-contrib also brings pacdiff, for merging .pacnew files (see the guide).
-  need_pkgs pacman-contrib
-  if systemctl -q is-enabled paccache.timer; then
-    skip "paccache.timer"
-  else
-    sudo systemctl enable --now paccache.timer
-  fi
+# Only add rules on a trusted subnet when explicitly requested.
+if [[ -n $LAN ]]; then
+  if have kdeconnectd || pkg_ok kdeconnect; then fw_open 1714:1764/tcp 1714:1764/udp; fi
+  fw_open 5353/udp
+  if $GAMING; then fw_open 27031:27036/udp 27036:27037/tcp 27040/tcp; fi
 fi
 
-# 10. Optional extras (after tuning, so the firewall is already on) -----------
+# 10. Optional extras
 if $SUNSHINE; then
   step "Installing Sunshine"
   need_aur "Sunshine" sunshine sunshine sunshine-bin
@@ -1688,35 +1438,6 @@ if $SNAPSHOTS && root_btrfs; then
   # After the config exists: snap-pac's hooks need it.
   need_pkgs snap-pac
   systemctl -q is-enabled snapper-cleanup.timer || sudo systemctl enable --now snapper-cleanup.timer
-
-  # List the snapshots in the boot menu, so a broken update can be booted around.
-  case "$(bootloader)" in
-    limine)
-      need_pkgs limine-snapper-sync
-      if unit_exists limine-snapper-sync.service; then
-        systemctl -q is-enabled limine-snapper-sync.service || sudo systemctl enable --now limine-snapper-sync.service
-      fi
-      ;;
-    grub)
-      GRUB_BTRFS_NEW=false
-      pkg_ok grub-btrfs || GRUB_BTRFS_NEW=true
-      need_pkgs grub-btrfs inotify-tools
-      if unit_exists grub-btrfsd.service; then
-        systemctl -q is-enabled grub-btrfsd.service || sudo systemctl enable --now grub-btrfsd.service
-      fi
-      # The snapshot submenu appears once grub.cfg is regenerated.
-      if $GRUB_BTRFS_NEW && pkg_ok grub-btrfs; then sudo grub-mkconfig -o /boot/grub/grub.cfg; fi
-      ;;
-  esac
-
-  # Keep snapshots out of the file search index.
-  if [[ -f /etc/updatedb.conf ]] && ! grep -q '\.snapshots' /etc/updatedb.conf; then
-    if grep -q '^PRUNENAMES' /etc/updatedb.conf; then
-      sudo sed -i -E 's/^(PRUNENAMES *= *"[^"]*)"/\1 .snapshots"/' /etc/updatedb.conf
-    else
-      echo 'PRUNENAMES = ".snapshots"' | sudo tee -a /etc/updatedb.conf >/dev/null
-    fi
-  fi
 fi
 
 # 12. x3d-mode helper (two-CCD X3D cache/frequency switch) ----------------
@@ -1749,6 +1470,9 @@ EOF
   SUDOERS_RULE="$(id -un) ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
   if printf '%s\n' "$SUDOERS_RULE" | sudo cmp -s - /etc/sudoers.d/x3d-mode; then
     skip "x3d-mode sudo rule"
+  elif sudo test -e /etc/sudoers.d/x3d-mode; then
+    echo "Existing X3D sudo rule differs. Review /etc/sudoers.d/x3d-mode." >&2
+    exit 1
   else
     if printf '%s\n' "$SUDOERS_RULE" | sudo visudo -cf - >/dev/null; then
       printf '%s\n' "$SUDOERS_RULE" | sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/x3d-mode
@@ -1782,44 +1506,27 @@ EOF
   # GameMode hook: cache mode while a game runs, back to frequency after.
   GM_INI="$HOME/.config/gamemode.ini"
   mkdir -p "$HOME/.config"
-  if [[ ! -f "$GM_INI" ]]; then
+  if [[ ! -e $GM_INI && ! -L $GM_INI ]]; then
     cat > "$GM_INI" <<'EOF'
 [custom]
 start=/usr/local/bin/x3d-mode game
 end=/usr/local/bin/x3d-mode dev
 script_timeout=10
-EOF
-  elif ! x3d_hooks; then
-    echo "NOTE: $GM_INI exists. Check both lines under [custom]:"
-    echo "  start=/usr/local/bin/x3d-mode game"
-    echo "  end=/usr/local/bin/x3d-mode dev"
-  fi
-  # GameMode pins by default and only auto-detects the 7900X3D/7950X3D, so turn it
-  # off outright. Limited to the 16 V-Cache threads, Helldivers 2 kept dropping GPU
-  # usage. Cache mode still favours those cores. To try it: pin_cores=0-7,16-23
-  if ! grep -q '^\[cpu\]' "$GM_INI"; then
-    cat >> "$GM_INI" <<'EOF'
 
 [cpu]
 park_cores=no
 pin_cores=no
 EOF
-  elif ! x3d_no_pinning; then
-    note "Check pin_cores=no and park_cores=no under [cpu] in $GM_INI."
-  fi
-fi
-
-# Make sure ~/.local/bin (Claude Code, Codex) is on PATH in fish, CachyOS's
-# default shell, and in bash. fish runs with a plain PATH here, because this
-# script's own PATH already contains the folder and fish would see it as done.
-if $DEV; then
-  if have fish; then
-    # shellcheck disable=SC2016  # $HOME is expanded by fish
-    env PATH=/usr/local/bin:/usr/bin fish -c 'fish_add_path -U $HOME/.local/bin' || true
-  fi
-  if ! grep -q '.local/bin' "$HOME/.bashrc" 2>/dev/null; then
-    # shellcheck disable=SC2016  # written literally, expanded by bash at login
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+  else
+    skip "existing $GM_INI"
+    if ! x3d_hooks; then
+      note "Check both lines under [custom] in $GM_INI."
+      echo "  start=/usr/local/bin/x3d-mode game"
+      echo "  end=/usr/local/bin/x3d-mode dev"
+    fi
+    if ! x3d_no_pinning; then
+      note "Check pin_cores=no and park_cores=no under [cpu] in $GM_INI."
+    fi
   fi
 fi
 

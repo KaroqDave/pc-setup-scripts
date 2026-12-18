@@ -21,7 +21,8 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -norestart  disable script-initiated restarts, still resume at sign-in
   -cancelresume  remove this folder's pending task and progress, then exit
   -nodrivers  skip the GPU, chipset and mainboard drivers
-  -noapps     skip all apps, including Armoury Crate and Samsung Magician
+  -noapps     skip all apps, including optional hardware utilities
+  -lghub      install Logitech G HUB through WinGet (separate from -all)
   -magician   run Samsung Magician setup for SSDs (separate from -all)
   -armoury    run the optional ASUS Armoury Crate installer (separate from -all)
   -utc        use UTC for the hardware clock (dual boot, independent of -tweaks)
@@ -47,6 +48,7 @@ param(
   [switch]$nodrivers,
   [switch]$noapps,
   [switch]$armoury,
+  [switch]$lghub,
   [switch]$utc,
   [switch]$tweaks,
   [switch]$notweaks,  # old flag, tweaks are off by default now; kept so old commands still run
@@ -71,7 +73,7 @@ $Mode = 'apply'
 if ($guide) { $Mode = 'guide' }
 if ($check) { $Mode = 'check' }
 $SetupOptions = ($PSBoundParameters.Keys | Where-Object {
-  $_ -in 'noupdate','norestart','nodrivers','noapps','armoury','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','riot','other','dev','all' -and $PSBoundParameters[$_]
+  $_ -in 'noupdate','norestart','nodrivers','noapps','armoury','lghub','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','riot','other','dev','all' -and $PSBoundParameters[$_]
 } | Sort-Object | ForEach-Object { "-$($_.ToLowerInvariant())" }) -join ' '
 $DoTweaks = [bool]($tweaks -and -not $notweaks)
 
@@ -147,6 +149,8 @@ $Apps = @(
 
   @{ Group = 'tuning'; Name = 'MSI Afterburner';     Id = 'Guru3D.Afterburner' }
   @{ Group = 'tuning'; Name = 'RivaTuner Statistics Server (Afterburner overlay)'; Id = 'Guru3D.RTSS' }
+  @{ Group = 'lghub';  Name = 'Logitech G HUB';      Id = 'Logitech.GHUB'
+     Path = "$env:ProgramFiles\LGHUB\lghub.exe"; Interactive = $true }
   @{ Group = 'hwinfo'; Name = 'HWiNFO';              Id = 'REALiX.HWiNFO' }
   @{ Group = 'tuning'; Name = 'CPU-Z';               Id = 'CPUID.CPU-Z' }
   @{ Group = 'tuning'; Name = 'GPU-Z';               Id = 'TechPowerUp.GPU-Z' }
@@ -187,7 +191,7 @@ $MagicianSha256 = 'D46CF61AA5B5073138E9D063E91F1861776315A14DFCA3FFD8724611C2158
 # Apps that update themselves. winget often reports an "update" for them that
 # isn't one (the launcher already updated itself), so they are only installed.
 $SelfUpdating = @(
-  'Asus.ArmouryCrate',
+  'Asus.ArmouryCrate', 'Logitech.GHUB',
   'Valve.Steam', 'Blizzard.BattleNet', 'EpicGames.EpicGamesLauncher', 'ElectronicArts.EADesktop',
   'Ubisoft.Connect', 'GOG.Galaxy', 'RiotGames.Valorant.EU', 'RiotGames.LeagueOfLegends.EUW',
   'Microsoft.VisualStudioCode', 'Anysphere.Cursor', 'Anthropic.ClaudeCode',
@@ -197,6 +201,7 @@ $SelfUpdating = @(
 $AppGroups = [ordered]@{
   base   = @{ On = $true;            Title = 'Runtimes and launchers' }
   gaming = @{ On = [bool]($gaming -or $all); Title = 'More launchers (-gaming)' }
+  lghub  = @{ On = [bool]$lghub;            Title = 'Logitech G HUB (-lghub)' }
   hwinfo = @{ On = [bool]($hwinfo -or $tuning -or $all); Title = 'HWiNFO (-hwinfo or -tuning)' }
   tuning = @{ On = [bool]($tuning -or $all); Title = 'Tuning and monitoring (-tuning)' }
   riot   = @{ On = [bool]($riot -or $all);   Title = 'Riot games (-riot)' }
@@ -1083,6 +1088,10 @@ In this order, skipping everything that is already up to date:
   - Base apps (skip all apps with -noapps)
       Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime, .NET 10,
       7-Zip, Steam and Battle.net.
+  - Logitech G HUB (-lghub only, excluded from -all and -noapps)
+      Follow the WinGet installer and update in G HUB. To remove it, use
+      Settings > Apps > Installed apps. For a manual install, visit
+      https://www.logitechg.com/en-us/innovation/g-hub.html
   - Optional ASUS software (-armoury only, excluded from -all and -noapps):
       Follow the Armoury Crate installer. Skip Aura Creator if you do not
       need it. Update in Armoury Crate. To remove it, use the uninstall tool:
@@ -1793,6 +1802,7 @@ function Install-App($app) {
       if ($InstallerOk -contains $rc) { return }
     }
   }
+  if ($app.Id -eq 'Logitech.GHUB') { $script:Manual.Add('Logitech G HUB: https://www.logitechg.com/en-us/innovation/g-hub.html') }
   if ($app.Id -eq $ArmouryApp.Id) { $script:Manual.Add("Armoury Crate: use the installer at $ArmouryPage") }
   Fail "$($app.Name) did not install (winget code $code)"
 }

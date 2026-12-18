@@ -4,3 +4,6 @@ windows/windows-setup-resume.json
 windows/windows-setup-resume.json.*.tmp
 windows/downloads/
 windows/asus-drivers.txt
+
+# Local rollback record for the optional Fedora boot changes
+fedora/fedora-eac-args.txt
