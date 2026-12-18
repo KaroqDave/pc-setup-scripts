@@ -1,9 +1,13 @@
 <#
 Windows 10/11 setup
-Installs: Windows updates, the newest NVIDIA or AMD GPU driver, the AMD chipset
+Installs: Windows updates in rounds with sign-in resume before drivers and apps,
+          the newest NVIDIA or AMD GPU driver, the AMD chipset
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
           that match this PC's hardware, game runtimes, Steam, Battle.net.
+          Checks AMD adapters separately. See the guide for BIOS settings.
           More apps and the gaming settings with the flags below.
+Save work first. Update restarts default to a 60-second timer. Press P to defer.
+Sign in again and approve UAC. Keep the setup folder in place until finished.
 It compares what is installed with the newest version first and only installs
 what is missing or outdated, so it is safe to re-run at any time.
 
@@ -12,6 +16,8 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -check      show what is installed, what has an update, change nothing (no admin needed)
   -guide      only write the instructions file (no admin needed)
   -noupdate   skip Windows Update
+  -norestart  restart manually between update rounds, still resume at sign-in
+  -cancelresume  remove this folder's pending update task and progress, then exit
   -nodrivers  skip the GPU, chipset and mainboard drivers
   -noapps     skip all apps, including Armoury Crate and Samsung Magician
   -magician   run Samsung Magician setup for SSDs (separate from -all)
@@ -33,6 +39,9 @@ param(
   [switch]$check,
   [switch]$guide,
   [switch]$noupdate,
+  [switch]$norestart,
+  [switch]$cancelresume,
+  [switch]$resume,   # set by this folder's sign-in task
   [switch]$nodrivers,
   [switch]$noapps,
   [switch]$armoury,
@@ -59,6 +68,9 @@ $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads 10
 $Mode = 'apply'
 if ($guide) { $Mode = 'guide' }
 if ($check) { $Mode = 'check' }
+$SetupOptions = ($PSBoundParameters.Keys | Where-Object {
+  $_ -in 'noupdate','norestart','nodrivers','noapps','armoury','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','riot','other','dev','all' -and $PSBoundParameters[$_]
+} | Sort-Object | ForEach-Object { "-$($_.ToLowerInvariant())" }) -join ' '
 $DoTweaks = [bool]($tweaks -and -not $notweaks)
 
 function Test-Admin {
@@ -70,7 +82,9 @@ if ($Mode -eq 'apply' -and -not (Test-Admin)) {
   Write-Host 'Asking for admin rights...'
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-elevated')
   if ($elevated) { Write-Error 'Administrator rights are required for setup.'; exit 1 }
-  foreach ($k in $PSBoundParameters.Keys) { if ($PSBoundParameters[$k]) { $argList += "-$k" } }
+  if ($resume) { $argList += '-resume' }
+  if ($cancelresume) { $argList += '-cancelresume' }
+  if ($SetupOptions) { $argList += $SetupOptions }
   try {
     $child = Start-Process powershell.exe -Verb RunAs -ArgumentList $argList -PassThru -ErrorAction Stop
     $null = $child.Handle
@@ -82,6 +96,7 @@ if ($Mode -eq 'apply' -and -not (Test-Admin)) {
 # Everything the script writes stays in its own folder: the guide, the log of the
 # last run, the list of handled ASUS packages, and a private subfolder for each run.
 $ScriptDir     = Split-Path -Parent $PSCommandPath
+$ResumeFile    = Join-Path $ScriptDir 'windows-setup-resume.json'
 $GuideFile     = Join-Path $ScriptDir 'windows-setup-guide.txt'
 $LogFile       = Join-Path $ScriptDir 'windows-setup.log'
 $AsusStateFile = Join-Path $ScriptDir 'asus-drivers.txt'
@@ -231,7 +246,9 @@ function Get-BoardSupportUrl {
 # Real GPUs only (PCI devices). A GPU without a driver shows up as
 # "Microsoft Basic Display Adapter", so the vendor comes from the PCI id.
 function Get-Gpus {
-  Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\*' } | ForEach-Object {
+  Get-CimInstance Win32_VideoController | Where-Object {
+    $_.PNPDeviceID -like 'PCI\*' -and $_.ConfigManagerErrorCode -notin 22, 45
+  } | ForEach-Object {
     $vendor = 'Other'
     if ($_.PNPDeviceID -match 'VEN_10DE') { $vendor = 'NVIDIA' }
     elseif ($_.PNPDeviceID -match 'VEN_1002') { $vendor = 'AMD' }
@@ -304,9 +321,44 @@ function Get-AmdChipsetPage {
   }
   return $AmdSupport
 }
-function Get-MissingAmdDrivers {
-  Get-Gpus | Where-Object { $_.Vendor -eq 'AMD' -and -not $_.HasDriver }
+function Get-AmdRole($device) {
+  # The 9950X3D and 9070 series are distinguishable before any driver is loaded.
+  if ($device.Id -match 'VEN_1002&DEV_(13C0|164E)\b') { return 'integrated' }
+  if ($device.Id -match 'VEN_1002&DEV_7550\b' -or $device.Name -match 'Radeon.*\bRX\s*\d') { return 'dedicated' }
+  if ($device.Name -match '^AMD Radeon(\(TM\))? Graphics$') { return 'integrated' }
+  return 'unknown'
 }
+
+function Get-AmdDisplays {
+  $devices = @(Get-Gpus | Where-Object { $_.Vendor -eq 'AMD' })
+  $dedicated = @($devices | Where-Object { (Get-AmdRole $_) -eq 'dedicated' }).Count -gt 0
+  foreach ($device in $devices) {
+    $role = Get-AmdRole $device
+    [pscustomobject]@{
+      Role = $role
+      Device = $device
+      Secondary = ($dedicated -and $role -eq 'integrated')
+    }
+  }
+}
+
+function Test-AmdSetupNeeded($displays, $installed, $have, $new) {
+  if (-not $displays) { return $false }
+  if (-not $installed -or ($have -and $new -and $have -lt $new.Version)) { return $true }
+  return @($displays | Where-Object { -not $_.Secondary -and -not $_.Device.HasDriver }).Count -gt 0
+}
+
+function Show-AmdDisplays {
+  foreach ($display in Get-AmdDisplays) {
+    $g = $display.Device
+    $label = "AMD $($display.Role) graphics - $($g.Name)"
+    if ($g.HasDriver) { Pass "$label ($($g.DriverVersion))" }
+    elseif ($display.Secondary) {
+      Unverified "$label ($($g.Id)). Check Device Manager after reboot. See section 5."
+    } else { Absent "$label ($($g.Id))" }
+  }
+}
+
 
 function Find-AmdLink($page, $pattern) {
   try {
@@ -540,26 +592,28 @@ function ConvertTo-Version($v) {
 }
 
 # Windows Update -----------------------------------------------------------
-# Everything Windows Update offers, including optional driver updates (often
-# few or none for mainboards; the ASUS step covers those).
+# Defer feature upgrades, preview software and firmware-class drivers.
 # GPU drivers of the main GPU are left out: the GPU step installs the newer
 # vendor driver and Windows Update would otherwise offer an older one.
 function Get-WindowsUpdates {
+  $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+  $result = $session.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
+  if ($result.ResultCode -ne 2) { throw "Incomplete Windows Update scan (result $($result.ResultCode))." }
+  Select-WindowsUpdates $result.Updates
+}
+
+function Select-WindowsUpdates($offers) {
   # Anchored: a bare 'ATI' would also match "Corporation" (Intel, NVIDIA).
   $gpuMaker = switch (Get-MainGpuVendor) { 'NVIDIA' { '^NVIDIA\b' } 'AMD' { '^(Advanced Micro Devices|AMD|ATI)\b' } default { '^$' } }
-  $session = New-Object -ComObject Microsoft.Update.Session
-  $result = $session.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
-  $list = @()
-  foreach ($u in $result.Updates) {
-    if ($u.Type -eq 2 -and $nodrivers) { continue }
+  foreach ($u in $offers) {
+    if ($u.Type -eq 2 -and ($nodrivers -or $u.DriverClass -eq 'Firmware')) { continue }
     if ($u.Type -eq 2 -and $u.DriverClass -eq 'Display' -and $u.DriverManufacturer -match $gpuMaker) { continue }
     if ($u.Type -eq 1 -and $u.BrowseOnly) { continue }   # optional preview updates
     # Feature upgrades (new Windows version) are left to Settings > Windows Update.
     # Matched by category id, because category names are translated.
     if (@($u.Categories | Where-Object { $_.CategoryID -eq '3689bdc8-b205-4af4-8d4a-a63924c5e9d5' }).Count) { continue }
-    $list += $u
+    $u
   }
-  return $list
 }
 $script:WuPending = $null
 function Get-WuPendingCached {
@@ -769,7 +823,7 @@ function Report([switch]$BeforeSetup) {
       }
       'AMD' {
         $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
-        foreach ($device in Get-MissingAmdDrivers) { Absent "AMD display driver: $($device.Id)" }
+        Show-AmdDisplays
         if ((Test-AmdSoftware) -and -not (Get-AmdSoftwareInstalled)) {
           Unverified "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
         } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
@@ -847,6 +901,8 @@ function Report([switch]$BeforeSetup) {
   }
   Note "RAM: $(Get-RamInfo) (if your kit is rated higher, enable EXPO/XMP)"
   $rebar = if ((Get-MainGpuVendor) -eq 'NVIDIA') { Get-ReBarState }
+  if ((Get-MainGpuVendor) -eq 'AMD') { Note 'Verify Smart Access Memory in AMD Software. See BIOS checklist.' }
+  if (Test-X3D) { Note 'Verify CPPC Auto, SMT enabled and X3D Turbo off in BIOS.' }
   if ($rebar) { Note "Resizable BAR: $rebar" }
   foreach ($g in Get-Gpus) { if ($g.Hz) { Note "$($g.Name): display at $($g.Hz) Hz" } }
   Note "Board drivers and BIOS: $(Get-BoardSupportUrl)"
@@ -856,6 +912,32 @@ function Report([switch]$BeforeSetup) {
 }
 
 # Instructions file --------------------------------------------------------------
+function Get-BiosChecklist {
+  'Use UEFI for a fresh install. Keep CSM off, TPM 2.0 and Secure Boot on.'
+  'Before firmware changes, save your BitLocker recovery key if encrypted.'
+  'Do not clear the TPM. Setup never changes BIOS settings.'
+  'Enable Above 4G Decoding and Re-Size BAR (Enabled or Auto).'
+  if (Test-AmdCpu) {
+    'Use AMD fTPM. For supported memory, try EXPO after testing at defaults.'
+    'Check stability before keeping the profile. Leave voltages on Auto.'
+  } else { 'Use XMP only if the memory kit supports it and runs stably.' }
+  if (Test-X3D) {
+    'Keep CPPC and preferred cores on Auto. Keep SMT enabled and PBO on Auto.'
+    'Leave X3D Turbo / Gaming Mode off to retain both CCDs and all threads.'
+  }
+  if (Test-AsusBoard) {
+    'ASUS UEFI: press F7 for Advanced Mode. Check Ai Tweaker for memory,'
+    'Advanced > PCI Subsystem Settings for BAR and Boot for Secure Boot.'
+    'Names vary by BIOS version. Use Windows UEFI mode for Secure Boot.'
+  }
+  if (@(Get-AmdDisplays | Where-Object { $_.Role -eq 'dedicated' }).Count) {
+    'Use PCIe / PEG as primary and connect monitors to the Radeon card.'
+    'Leave the iGPU on Auto for backup video or disable it if unused.'
+    'Check Smart Access Memory in AMD Software after setup.'
+  }
+}
+
+
 function Write-GuideFile([switch]$ReuseReport) {
   $b = Get-Board
   $g = @"
@@ -877,17 +959,28 @@ CONTENTS
 1. WHAT THE SCRIPT DOES
 -----------------------
 In this order, skipping everything that is already up to date:
-  - Windows Update: all pending system updates plus any optional driver updates.
-    GPU drivers from Windows Update are skipped because the script installs
-    the newer one from NVIDIA/AMD. With -nodrivers all driver updates are
-    skipped, including those from Windows Update.
+  - Finish Windows system updates first. Check again after each round.
+    Windows Update drivers follow, excluding the main GPU vendor's display
+    drivers and firmware. Skip all driver steps with -nodrivers. Feature
+    upgrades and optional software previews stay in Settings. -noupdate
+    skips this stage.
+    Save work. Press P during the 60-second countdown to postpone a restart.
+    -norestart leaves update restarts to you. Sign back in with the same
+    administrator account and approve UAC. Keep this folder in place.
+    Setup uses a temporary sign-in task and windows-setup-resume.json.
+    After a restart it removes both before continuing with the same flags.
+    Run windows-setup.cmd -cancelresume here to cancel a pending resume.
+    If you moved the folder, remove PC-Setup-Resume-* for the original
+    script path in Task Scheduler and delete its resume file. Tasks expire
+    after seven days. A failed scan or repeated update stops setup. Check
+    Windows Update in Settings, then run your original command again.
+  - Chipset: AMD Chipset Software on Ryzen (includes the X3D driver),
+    Intel Driver & Support Assistant on Intel.
   - GPU driver:
       NVIDIA  newest Game Ready driver straight from nvidia.com, silent install.
               The NVIDIA App comes with it.
       AMD     AMD's auto-detect installer (picks the right Adrenalin driver).
       Intel   Intel Driver & Support Assistant.
-  - Chipset: AMD Chipset Software on Ryzen (includes the X3D driver),
-    Intel Driver & Support Assistant on Intel.
   - Mainboard drivers (ASUS boards): LAN, Wi-Fi, Bluetooth, audio, USB and
     the rest from the ASUS support page, see section 3.
   - Base apps (skip all apps with -noapps)
@@ -915,7 +1008,7 @@ In this order, skipping everything that is already up to date:
 
 The app list sits at the top of windows-setup.ps1. Add or remove lines
 there; find package ids with:  winget search <name>
-Run it again after the reboot: Windows Update often has a second round.
+After driver setup, restart when prompted. Verify with -check and your flags.
 
 
 2. KEEPING DRIVERS UP TO DATE
@@ -975,15 +1068,7 @@ the V-Cache scheduling work properly.
 
 4. BIOS CHECKLIST
 -----------------
-  EXPO / XMP          on. Without it RAM runs at its slow default speed.
-                      The report shows the speed the RAM runs at now.
-  Resizable BAR       on (often "Above 4G Decoding" + "Re-Size BAR Support").
-                      The report shows it for NVIDIA cards.
-  Secure Boot + TPM   on. Required by some anti-cheats (section 7).
-  CSM                 off (needed for Secure Boot and Resizable BAR).
-  X3D CPUs            "CPPC" and "CPPC Preferred Cores" = Auto/Enabled.
-                      Leave X3D Gaming Mode / core parking settings on Auto.
-
+$(Get-BiosChecklist | Out-String)
 
 5. NVIDIA / AMD SETTINGS
 ------------------------
@@ -996,6 +1081,11 @@ NVIDIA (NVIDIA App and NVIDIA Control Panel):
     Frame Generation) for games that ship an old DLSS.
   - Instant replay / recording: NVIDIA App overlay (Alt+Z).
 AMD (AMD Software):
+  - Setup runs AMD auto-detect once when needed. Disabled or absent graphics
+    are skipped. A missing secondary iGPU alone never triggers reinstallation.
+    Check each active adapter under Device Manager > Display adapters after
+    reboot. If only the iGPU is unresolved, check AMD support for compatible
+    drivers. Avoid installing a second full Adrenalin package over the first.
   - FreeSync on (Display tab), Radeon Anti-Lag on, Radeon Chill off for testing.
   - HYPR-RX profile for a quick "everything on" setup, or set per game.
 Both: Settings > Display > Advanced display: pick the highest refresh rate.
@@ -1117,7 +1207,233 @@ if ($Mode -eq 'check') { Report; exit (Get-SetupExitCode) }
 if ($Mode -eq 'guide') { Write-GuideFile; Write-Host "Wrote $GuideFile"; exit }
 
 # --- Apply ----------------------------------------------------------------------
-try { Start-Transcript -Path $LogFile -Force | Out-Null } catch {}
+# Windows Update can offer more packages after any successful install or boot.
+# Keep the counters across boots. No commands or installer paths come from JSON.
+function New-UpdateProgress {
+  [pscustomobject]@{ Rounds = 0; Restarts = 0; Tried = @(); Boot = ''; Owner = ''; Options = '' }
+}
+
+function Get-UpdateBatch($updates) {
+  $batch = @($updates | Where-Object { $_.Type -eq 1 })
+  if (-not $batch.Count -and -not $nodrivers) {
+    $batch = @($updates | Where-Object { $_.Type -eq 2 })
+  }
+  # WUA refuses an exclusive update in a collection with other updates.
+  $exclusive = $batch | Where-Object { $_.InstallationBehavior.Impact -eq 2 } | Select-Object -First 1
+  if ($exclusive) { return $exclusive }
+  return $batch
+}
+
+function Install-UpdateBatch($batch) {
+  $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+  $coll = New-Object -ComObject Microsoft.Update.UpdateColl -ErrorAction Stop
+  foreach ($u in $batch) {
+    Info $u.Title
+    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+    [void]$coll.Add($u)
+  }
+  $dl = $session.CreateUpdateDownloader()
+  $dl.Updates = $coll
+  $download = $dl.Download()
+  if ($download.ResultCode -ne 2) { throw "Windows Update download failed (result $($download.ResultCode))." }
+  $installer = $session.CreateUpdateInstaller()
+  $installer.Updates = $coll
+  if ($installer.RebootRequiredBeforeInstallation) { return $true }
+  $result = $installer.Install()
+  for ($i = 0; $i -lt $coll.Count; $i++) {
+    $item = $result.GetUpdateResult($i)
+    if ($item.ResultCode -ne 2) {
+      throw ('Windows Update failed for {0} (0x{1:X8}).' -f $coll.Item($i).Title, $item.HResult)
+    }
+  }
+  if ($result.ResultCode -ne 2) { throw "Windows Update returned $($result.ResultCode)." }
+  return [bool]$result.RebootRequired
+}
+
+function Test-NetworkReady { [Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable() }
+
+function Test-UpdateBusy {
+  $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+  return $session.CreateUpdateInstaller().IsBusy
+}
+
+function Invoke-UpdateRounds($progress) {
+  $ErrorActionPreference = 'Stop'
+  $waits = 0
+  while ($true) {
+    if (Test-RebootPending) { return 'restart' }
+    # A fresh desktop may already be installing updates in Settings.
+    if (Test-UpdateBusy) {
+      if (++$waits -gt 30) { throw 'Another Windows Update installation is still running.' }
+      Info 'Waiting for an existing Windows Update installation.'
+      Start-Sleep -Seconds 30
+      continue
+    }
+    # The network and update service can take time to start after signing in.
+    for ($retry = 0; ; $retry++) {
+      try {
+        if (-not (Test-NetworkReady)) { throw 'No network connection.' }
+        $updates = @(Get-WindowsUpdates)
+        break
+      } catch {
+        if ($retry -ge 3) { throw }
+        Warn "Windows Update scan failed. Retrying in 20 seconds. $($_.Exception.Message)"
+        Start-Sleep -Seconds 20
+      }
+    }
+    if (Test-RebootPending) { return 'restart' }
+    if (Test-UpdateBusy) {
+      if (++$waits -gt 30) { throw 'Windows Update remained busy. Try again later.' }
+      Start-Sleep -Seconds 30
+      continue
+    }
+    $batch = @(Get-UpdateBatch $updates)
+    if (-not $batch.Count) { return 'ready' }
+    if ($progress.Rounds -ge 12) { throw 'Stopped after 12 Windows Update rounds. Check Windows Update in Settings.' }
+    foreach ($u in $batch) {
+      $key = "$($u.Identity.UpdateID)/$($u.Identity.RevisionNumber)"
+      if (@($progress.Tried -eq $key).Count -ge 2) {
+        throw "Windows repeatedly offered $($u.Title). Check Windows Update in Settings."
+      }
+      $progress.Tried = @($progress.Tried) + $key
+    }
+    $progress.Rounds++
+    $kind = if ($batch[0].Type -eq 1) { 'system' } else { 'driver' }
+    Info "Round $($progress.Rounds) with $($batch.Count) $kind update(s)"
+    if (Install-UpdateBatch $batch) { return 'restart' }
+  }
+}
+
+function Get-BootStamp {
+  (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToFileTimeUtc().ToString()
+}
+
+function Get-ResumeTaskName {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes("$ResumeOwner|$($PSCommandPath.ToLowerInvariant())")
+    'PC-Setup-Resume-' + ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').Substring(0, 20)
+  } finally { $sha.Dispose() }
+}
+
+function Remove-UpdateResume {
+  $task = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq $ResumeTask }
+  if ($task) {
+    if ($task.Description -ne $ResumeDescription) { throw "Unrelated task named $ResumeTask. Check Task Scheduler." }
+    Unregister-ScheduledTask -TaskName $ResumeTask -TaskPath '\' -Confirm:$false -ErrorAction Stop
+  }
+  if (Test-Path -LiteralPath $ResumeFile -PathType Leaf) {
+    Remove-Item -LiteralPath $ResumeFile -Force -ErrorAction Stop
+  }
+}
+
+function Register-UpdateResume($progress) {
+  $ErrorActionPreference = 'Stop'
+  if (-not (Test-DesktopOwner)) { throw 'Run setup from your own signed-in administrator account to resume.' }
+  if ($progress.Restarts -ge 6) { throw 'Stopped after six restarts. Check Windows Update in Settings.' }
+  $progress.Restarts++
+  $progress.Boot = Get-BootStamp
+  $progress.Owner = $ResumeOwner
+  $progress.Options = $SetupOptions
+  # Use normal interactive rights. Never auto-elevate code in a writable folder.
+  $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -resume {1}' -f $PSCommandPath, $SetupOptions)
+  $principal = New-ScheduledTaskPrincipal -UserId $ResumeOwner -LogonType Interactive -RunLevel Limited
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $ResumeOwner
+  $trigger.Delay = 'PT30S'
+  $trigger.EndBoundary = (Get-Date).AddDays(7).ToString('s')
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 5)
+  # CreateNew protects a pending run from a second setup window.
+  $file = [IO.File]::Open($ResumeFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+  try {
+    try {
+      $data = [Text.Encoding]::UTF8.GetBytes(($progress | ConvertTo-Json -Compress))
+      $file.Write($data, 0, $data.Length)
+    } finally { $file.Dispose() }
+    Register-ScheduledTask -TaskName $ResumeTask -TaskPath '\' -Description $ResumeDescription -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null
+  } catch {
+    Remove-Item -LiteralPath $ResumeFile -Force -ErrorAction SilentlyContinue
+    throw
+  }
+}
+
+function Read-UpdateProgress {
+  $saved = Get-Content -LiteralPath $ResumeFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+  if ($saved.Owner -ne $ResumeOwner -or $saved.Options -ne $SetupOptions -or
+      "$($saved.Restarts)" -notmatch '^[1-6]$' -or "$($saved.Rounds)" -notmatch '^([0-9]|1[012])$' -or
+      -not $saved.Boot -or $null -eq $saved.Tried) {
+    throw 'Resume details differ. Use the same account and flags or run -cancelresume.'
+  }
+  if ($saved.Boot -eq (Get-BootStamp)) { throw 'Still waiting for a restart. Restart Windows and sign in again.' }
+  return $saved
+}
+
+function Confirm-UpdateRestart {
+  & "$env:SystemRoot\System32\choice.exe" /C PR /T 60 /D R /M 'P = postpone, R = restart now' | Out-Host
+  return ($LASTEXITCODE -eq 2)
+}
+
+function Restart-AfterUpdates {
+  # A nonzero shutdown timeout would force-close applications.
+  & "$env:SystemRoot\System32\shutdown.exe" /r /t 0
+  if ($LASTEXITCODE -ne 0) { Warn 'Restart Windows manually to continue.' }
+}
+
+function Request-UpdateRestart {
+  Info 'Restart and sign in to the same account. Accept the setup prompt to continue.'
+  if ($norestart) { Info 'Automatic restart disabled. Restart Windows when ready.'; return }
+  Warn 'Save your work. Windows will restart in 60 seconds. Press P to postpone.'
+  if (Confirm-UpdateRestart) { Restart-AfterUpdates }
+  else { Info 'Restart postponed.' }
+}
+
+# Finish servicing Windows before querying vendor catalogs or installing apps.
+$ResumeOwner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$ResumeTask = Get-ResumeTaskName
+$ResumeDescription = "Resume Windows updates for $PSCommandPath"
+$pendingResume = Test-Path -LiteralPath $ResumeFile -PathType Leaf
+if ($cancelresume) {
+  try {
+    if ($pendingResume) {
+      $record = Get-Content -LiteralPath $ResumeFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+      if ($record.Owner -ne $ResumeOwner) { throw 'Cancel from the account that started setup.' }
+    }
+    Remove-UpdateResume
+    Info 'Resume cancelled. Installed updates are unchanged.'
+    exit 0
+  } catch { Write-Error $_; exit 1 }
+}
+if ($resume -and -not $pendingResume) {
+  try { Remove-UpdateResume } catch { Write-Error $_ }
+  Write-Error 'Resume file missing. Start setup manually.'
+  exit 1
+}
+try { Start-Transcript -Path $LogFile -Append:$pendingResume -Force | Out-Null } catch {}
+try {
+  if ($pendingResume) {
+    $progress = Read-UpdateProgress
+    Remove-UpdateResume
+    Info "Continuing after restart $($progress.Restarts)."
+  } else { $progress = New-UpdateProgress }
+  if (-not $noupdate) {
+    Step 'Windows Update'
+    $stage = Invoke-UpdateRounds $progress
+    if ($stage -eq 'restart') {
+      Register-UpdateResume $progress
+      Request-UpdateRestart
+      try { Stop-Transcript | Out-Null } catch {}
+      exit 0
+    }
+    if ($stage -ne 'ready') { throw 'Windows Update did not finish.' }
+    Info 'Windows Update complete.'
+  }
+} catch {
+  Fail "Setup paused before vendor drivers and apps. $($_.Exception.Message)"
+  Warn 'Check Settings > Windows Update and run the same command again.'
+  try { Stop-Transcript | Out-Null } catch {}
+  if ($elevated) { Read-Host ' Press Enter to close' | Out-Null }
+  exit 1
+}
+
 $createdRoot = -not (Test-Path -LiteralPath $DownloadRoot)
 New-Item -ItemType Directory -Path $Downloads -ErrorAction Stop | Out-Null
 
@@ -1263,39 +1579,43 @@ if (-not $noapps -or (-not $nodrivers -and ((Get-MainGpuVendor) -in 'NVIDIA','In
   Step 'Preparing winget'
   if (Ensure-Winget) {
     & winget source update --name winget --disable-interactivity | Out-Null
-    if ($LASTEXITCODE -eq 0) { Info 'winget ready' }
+    if ($LASTEXITCODE -eq 0) {
+      Info 'winget ready'
+      if (-not $noupdate -and -not $noapps) {
+        & winget upgrade --id Microsoft.AppInstaller --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($WingetReboot -contains $LASTEXITCODE) { $script:NeedReboot = $true }
+        elseif ($WingetOk -notcontains $LASTEXITCODE -and $LASTEXITCODE -ne 0x8A150014) {
+          Warn 'Check App Installer updates in Microsoft Store > Library.'
+        }
+      }
+    }
     else { Warn 'Could not refresh the winget catalog. Versions may be outdated.' }
   }
   else { Fail 'winget is missing: update "App Installer" in the Microsoft Store, then run again' }
 }
 
-if (-not $noupdate) {
-  Step 'Windows Update'
-  $list = @(Get-WuPendingCached)   # found by the report above
-  if ($script:WuError) { Fail $script:WuError }
-  elseif ($list.Count -eq 0) { Skip 'nothing pending' }
-  else {
-    try {
-      $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
-      $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-      foreach ($u in $list) { Info $u.Title; if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u) }
-      Info "downloading $($coll.Count) update(s)"
-      $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
-      Info 'installing (this can take a while)'
-      $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
-      $r = $inst.Install()
-      if ($r.RebootRequired) { $script:NeedReboot = $true }
-      for ($i = 0; $i -lt $coll.Count; $i++) {
-        # Only ResultCode 2 is a clean success.
-        if ($r.GetUpdateResult($i).ResultCode -ne 2) { Fail "Windows Update: $($coll.Item($i).Title)" }
-      }
-    } catch { Fail "Windows Update install failed: $($_.Exception.Message)" }
-    $script:WuPending = $null   # let the final report ask again
-  }
-}
-
 if (-not $nodrivers) {
   $script:DevInv = $null; $script:AsusStatus = $null  # Windows Update may have installed drivers
+  Step 'Chipset driver'
+  if (Test-AmdCpu) {
+    $have = Get-AmdChipsetInstalled; $new = Get-AmdChipsetLatest
+    if ($have -and -not $new) { Warn "Could not check AMD chipset $have for updates. See $(Get-AmdChipsetPage)" }
+    elseif ($have -and $have -ge $new.Version) { Skip "AMD chipset driver $have" }
+    else {
+      $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
+      if ($exe) {
+        Info "starting the AMD chipset installer $($new.Version): follow its window"
+        Invoke-AmdInstaller $exe 'AMD chipset'
+      } else {
+        Start-Process (Get-AmdChipsetPage)
+        $script:Manual.Add('AMD chipset driver: download "AMD Chipset Drivers" on the AMD page that opened and run it')
+      }
+    }
+  } else {
+    Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' }
+    $script:Manual.Add('Intel: open "Intel Driver & Support Assistant" from the Start menu and install what it finds')
+  }
+
   $gpu = Get-MainGpuVendor
   Step "GPU driver ($gpu)"
   switch ($gpu) {
@@ -1327,7 +1647,8 @@ if (-not $nodrivers) {
     }
     'AMD' {
       $have = Get-AmdSoftwareInstalled; $new = Get-AmdSoftwareLatest
-      if ((Test-AmdSoftware) -and -not (Get-MissingAmdDrivers) -and (-not $new -or -not $have -or $have -ge $new.Version)) {
+      $displays = @(Get-AmdDisplays)
+      if (-not (Test-AmdSetupNeeded $displays (Test-AmdSoftware) $have $new)) {
         if ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
         else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
       } else {
@@ -1344,26 +1665,6 @@ if (-not $nodrivers) {
     }
     'Intel' { Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } }
     default { Skip 'no graphics card found' }
-  }
-
-  Step 'Chipset driver'
-  if (Test-AmdCpu) {
-    $have = Get-AmdChipsetInstalled; $new = Get-AmdChipsetLatest
-    if ($have -and -not $new) { Warn "Could not check AMD chipset $have for updates. See $(Get-AmdChipsetPage)" }
-    elseif ($have -and $have -ge $new.Version) { Skip "AMD chipset driver $have" }
-    else {
-      $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
-      if ($exe) {
-        Info "starting the AMD chipset installer $($new.Version): follow its window"
-        Invoke-AmdInstaller $exe 'AMD chipset'
-      } else {
-        Start-Process (Get-AmdChipsetPage)
-        $script:Manual.Add('AMD chipset driver: download "AMD Chipset Drivers" on the AMD page that opened and run it')
-      }
-    }
-  } else {
-    Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' }
-    $script:Manual.Add('Intel: open "Intel Driver & Support Assistant" from the Start menu and install what it finds')
   }
 
   if (Test-AsusBoard) {
@@ -1538,7 +1839,7 @@ if ($script:Manual.Count) {
 Write-Host " Board drivers and BIOS: $(Get-BoardSupportUrl)"
 Write-Host " Guide: $GuideFile"
 if ($script:NeedReboot -or (Test-RebootPending)) {
-  Write-Host ' Reboot now, then run the script again: Windows Update often has a second round.' -ForegroundColor Yellow
+  Write-Host ' Restart now, then run -check with your original flags to verify setup.' -ForegroundColor Yellow
 }
 try { Stop-Transcript | Out-Null } catch {}
 if ($elevated) { Read-Host ' Press Enter to close' | Out-Null }

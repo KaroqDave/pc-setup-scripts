@@ -1,15 +1,52 @@
 WINDOWS SETUP
 
-1. Copy this folder to the Windows PC (USB stick is fine).
-2. Double-click windows-setup.cmd and confirm the admin prompt.
-3. Reboot when it says so, then run it once more.
+Before installing Windows on a Ryzen X3D / ASUS X870 desktop
+  - Use UEFI, CSM off, Secure Boot on and AMD fTPM on. Never clear the TPM.
+    Save your BitLocker recovery key before changing existing boot settings.
+  - Enable Above 4G Decoding and set Re-Size BAR to Enabled or Auto.
+  - Set PCIe / PEG as primary. Plug your monitor into the RX 9070 XT.
+    Keep the iGPU on Auto for backup video or disable it if unused.
+  - Leave CPPC, preferred cores and PBO on Auto. Enable SMT. Leave X3D Turbo
+    or Gaming Mode off to keep both CCDs and all threads on the 9950X3D.
+  - Test memory at defaults first. Try EXPO only on a supported, stable kit.
+    Leave voltages on Auto. Setup never changes BIOS settings.
+
+Fresh Windows 11 setup
+1. Connect to the internet. Extract to a local folder and keep it there.
+2. Save your work. Double-click windows-setup.cmd or run from PowerShell
+   in that folder, for example
+   .\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
+3. Approve UAC. Setup runs Windows Update until a fresh scan is clear.
+   System updates come first, then eligible Windows Update drivers. It
+   skips feature upgrades, preview software, firmware-class drivers and
+   the primary AMD or NVIDIA vendor's display drivers.
+4. Update restarts have a 60-second countdown. Press P to postpone or R
+   to restart now. Add -norestart to restart manually throughout.
+   Sign in with the same administrator account. Allow about 30 seconds
+   for the temporary sign-in task and approve UAC again. No password is
+   saved. Options carry over. Follow the vendor installers when prompted.
+5. After setup, restart if requested and verify with your original flags
+   plus -check. Driver and app restarts are manual.
+
+Recovery
+  - If a scan or installation fails, check Settings > Windows Update and
+    run the same command again. Setup stops at 12 update rounds, six
+    restarts or two attempts at the same update revision.
+  - To cancel a pending resume, run windows-setup.cmd -cancelresume in
+    the original folder. This removes its task and progress file.
+  - If the folder moved, find PC-Setup-Resume-* in Task Scheduler by the
+    original script path, remove that task and delete its resume file.
+    Tasks expire after seven days. No changes are rolled back.
 
 Default setup: Windows updates, GPU driver (NVIDIA/AMD), AMD chipset driver,
 ASUS mainboard drivers (only those for your hardware), game runtimes, 7-Zip,
 Steam, Battle.net. The script checks installed versions before updating.
 The default .NET Desktop Runtime is 10. Install 8 only for apps that need it.
 
-For a Ryzen 9 9950X3D and Radeon RX 9070 XT, check both display adapters,
+Setup checks active Radeon adapters separately. AMD auto-detect runs once
+when needed. A missing secondary iGPU alone does not trigger a reinstall.
+Check unresolved devices after reboot before installing any other package.
+For a Ryzen 9 9950X3D and Radeon RX 9070 XT, check active display adapters,
 the AMD 3D V-Cache optimizer and Xbox Game Bar after reboot. Use -tweaks for
 Game Mode and the Balanced power plan. The report lists Samsung 990 PRO
 firmware versions. The script does not flash firmware.
@@ -51,6 +88,7 @@ including updates and manual tasks. A reboot notice alone is fine.
 Check again after reboot. Old ASUS outcomes are ignored. Setup compares
 every matching device using metadata from verified archives.
 Skip parts:                  -noupdate  -nodrivers  -noapps
+-noupdate skips update rounds and automatic restarts.
 -nodrivers also skips Windows Update drivers.
 -noapps skips all apps, including Armoury Crate and Samsung Magician.
 The app list is at the top of windows-setup.ps1 and easy to edit.
@@ -60,7 +98,8 @@ Files the script writes, all in this folder:
                             changed and how to undo them, and at the end the
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide
-  windows-setup.log         everything the last run printed
+  windows-setup.log         setup log across update restarts
+  windows-setup-resume.json progress until the next resume or cancellation
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
                             Only this run's subfolder is removed.

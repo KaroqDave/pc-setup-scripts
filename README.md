@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, opt-in LAN sharing, Btrfs snapshots |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, opt-in LAN sharing, Btrfs snapshots in the boot menu |
-| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in resume, BIOS checklist, NVIDIA/AMD driver and per-adapter Radeon checks, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -120,8 +120,30 @@ written on the first run.
 
 ## Windows
 
-Copy the `windows` folder to the PC and double-click `windows-setup.cmd`, or run
-it from a terminal in that folder with flags:
+On a fresh Windows 11 desktop, connect to the internet and extract the ZIP
+to a local folder. Save your work. Double-click `windows-setup.cmd` or run
+this example in PowerShell from the extracted folder.
+
+```powershell
+.\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
+```
+
+**Windows Update can restart the PC automatically.** Press **P** during the
+60-second countdown to postpone. Keep the folder in place. Sign back in with
+the same administrator account and accept UAC after about 30 seconds. Setup
+resumes with your flags. It uses a temporary sign-in task with normal user
+rights and saves no password. Vendor installers may need confirmation.
+
+Setup installs system updates in rounds, then eligible Windows Update drivers.
+It skips feature upgrades, optional software previews, firmware-class drivers
+and display updates for the main AMD or NVIDIA vendor. A clean scan and no
+pending restart are required before chipset, GPU, ASUS and application setup.
+If an update fails or keeps returning, check Settings > Windows Update and run
+the same command again. Limits are 12 rounds, six restarts and two attempts per
+update revision. Restart manually after driver setup if prompted and add
+`-check` to your original command to verify.
+
+Other examples
 
 ```bat
 windows-setup.cmd -check              :: look only
@@ -135,7 +157,9 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 |---|---|
 | `-check` | Show what is installed, what has a newer version, change nothing (no admin needed) |
 | `-guide` | Only write the guide (no admin needed) |
-| `-noupdate` | Skip Windows Update |
+| `-noupdate` | Skip Windows Update rounds and their automatic restarts |
+| `-norestart` | Restart manually between update rounds. Resume still runs at sign-in |
+| `-cancelresume` | Cancel this folder's pending sign-in task and remove its progress file, then exit |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers |
 | `-noapps` | Skip all apps, including Armoury Crate and Samsung Magician |
 | `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
@@ -160,6 +184,18 @@ firmware alone. Use Samsung Magician itself for app updates.
 `-dev` is roughly the Windows side of the Fedora dev setup; WSL is left out on
 purpose (see the guide). Details: `windows/README.txt`; the full guide
 (`windows-setup-guide.txt`) is written on the first run.
+
+### Ryzen X3D and Radeon
+
+The [Windows README](windows/README.txt) has a short pre-install BIOS checklist
+for ASUS X870, including UEFI, fTPM, Secure Boot, Resizable BAR, memory and
+X3D settings. The generated guide adapts the checklist to the PC. Setup leaves
+firmware settings alone.
+
+Setup skips disabled adapters and runs AMD auto-detect once when needed.
+It checks active adapters separately. A missing Ryzen iGPU alongside a
+working RX 9070 XT does not by itself trigger another Adrenalin installation.
+Check unresolved devices after restarting before trying another driver.
 
 ### ASUS mainboard drivers
 
@@ -190,13 +226,17 @@ script links to the board's support page instead.
 
 ## Files the scripts create
 
-Each script writes its own files only into its own folder:
+The scripts keep their files in their own folders. Windows also uses a temporary
+`PC-Setup-Resume-*` task in Task Scheduler during update restarts. Setup removes
+the task and progress file on resume or cancellation. The task expires after
+seven days. If the folder moved, remove the task whose description shows the
+old path and delete that folder's `windows-setup-resume.json`.
 
 | Script | Files |
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: the guide with per-game GPU selection on Navi 48 and the `--check` report |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Setup removes only this run's subfolder |
+| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: temporary update progress<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Setup removes only this run's subfolder |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 
@@ -205,8 +245,8 @@ settings, installed apps and drivers. CachyOS gives paru or yay a temporary cach
 the script folder for each AUR install. Cleanup removes only that directory.
 
 The Windows script needs about 3 GB free in its folder during a run (the NVIDIA
-driver package is unpacked there). If you run it from a USB stick, those
-downloads go to the stick.
+driver package is unpacked there). Use a local folder so the same path will be
+available at sign-in.
 The guides are refreshed at the end of every run, or on demand with `--guide`
 (Fedora, CachyOS) and `-guide` (Windows).
 

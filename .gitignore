@@ -1,4 +1,5 @@
 # Written by the Windows script on each run
 windows/windows-setup.log
+windows/windows-setup-resume.json
 windows/downloads/
 windows/asus-drivers.txt
