@@ -19,21 +19,31 @@ Fresh Windows 11 setup
 3. Approve UAC. Setup runs Windows Update until a fresh scan is clear.
    System updates come first, then eligible Windows Update drivers. It
    skips feature upgrades, preview software, firmware-class drivers and
-   the primary AMD or NVIDIA vendor's display drivers.
-4. Update restarts have a 60-second countdown. Press P to postpone or R
-   to restart now. Add -norestart to restart manually throughout.
+   primary AMD and NVIDIA display drivers. Setup waits up to one hour
+   while servicing is busy and retries failed scans for five minutes.
+   Partial failures are rescanned after any required restart.
+4. Update and driver restarts have a 60-second countdown. Press P to
+   postpone or R to restart now. Add -norestart for manual restarts.
+   Vendor installers may initiate their own restart.
    Sign in with the same administrator account. Allow about 30 seconds
    for the temporary sign-in task and approve UAC again. No password is
    saved. Options carry over. Follow the vendor installers when prompted.
 5. After setup, restart if requested and verify with your original flags
-   plus -check. Driver and app restarts are manual.
+   plus -check. The final report includes a fresh Windows Update scan.
+   For GPU scheduling, windowed optimizations and VRR, verify actual
+   support in Graphics settings. Setup checks the saved preferences.
 
 Recovery
   - If a scan or installation fails, check Settings > Windows Update and
     run the same command again. Setup stops at 12 update rounds, six
-    restarts or two attempts at the same update revision.
+    restarts or two attempts at the same update revision. Checkpoints
+    survive failed runs. Resolve the cause before resetting the counters.
+  - If AMD setup times out or cannot be verified, inspect Device Manager
+    and wait for any active installer before you restart or try again.
   - To cancel a pending resume, run windows-setup.cmd -cancelresume in
-    the original folder. This removes its task and progress file.
+    the original folder. This removes the task and progress file. During
+    a countdown, setup rechecks both and Windows Update before restarting.
+    Cancelling cannot stop an installer or a restart already in progress.
   - If the folder moved, find PC-Setup-Resume-* in Task Scheduler by the
     original script path, remove that task and delete its resume file.
     Tasks expire after seven days. No changes are rolled back.
@@ -43,8 +53,10 @@ ASUS mainboard drivers (only those for your hardware), game runtimes, 7-Zip,
 Steam, Battle.net. The script checks installed versions before updating.
 The default .NET Desktop Runtime is 10. Install 8 only for apps that need it.
 
-Setup checks active Radeon adapters separately. AMD auto-detect runs once
-when needed. A missing secondary iGPU alone does not trigger a reinstall.
+Setup checks the signed provider and driver version per Radeon adapter.
+Driver-only installs are supported. A missing secondary iGPU alone never
+triggers another Adrenalin installation. Windows Update can fill that gap
+only for a unique hardware ID match alongside a working dedicated GPU.
 Check unresolved devices after reboot before installing any other package.
 For a Ryzen 9 9950X3D and Radeon RX 9070 XT, check active display adapters,
 the AMD 3D V-Cache optimizer and Xbox Game Bar after reboot. Use -tweaks for
@@ -99,8 +111,9 @@ Files the script writes, all in this folder:
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide
   windows-setup.log         setup log across update restarts
-  windows-setup-resume.json progress until the next resume or cancellation
+  windows-setup-resume.json progress through driver setup or cancellation
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
-                            Only this run's subfolder is removed.
+                            Setup removes its own subfolder on exit. Keep
+                            files for timed-out installers until they finish.
                             (needs about 3 GB free while running)

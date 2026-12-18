@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, opt-in LAN sharing, Btrfs snapshots |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, opt-in LAN sharing, Btrfs snapshots in the boot menu |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in resume, BIOS checklist, NVIDIA/AMD driver and per-adapter Radeon checks, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update and driver recovery at sign-in, BIOS checklist, signed Radeon driver checks, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -128,7 +128,7 @@ this example in PowerShell from the extracted folder.
 .\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
 ```
 
-**Windows Update can restart the PC automatically.** Press **P** during the
+**Windows Update and driver setup can restart the PC automatically.** Press **P** during the
 60-second countdown to postpone. Keep the folder in place. Sign back in with
 the same administrator account and accept UAC after about 30 seconds. Setup
 resumes with your flags. It uses a temporary sign-in task with normal user
@@ -136,12 +136,14 @@ rights and saves no password. Vendor installers may need confirmation.
 
 Setup installs system updates in rounds, then eligible Windows Update drivers.
 It skips feature upgrades, optional software previews, firmware-class drivers
-and display updates for the main AMD or NVIDIA vendor. A clean scan and no
+and primary AMD or NVIDIA display updates. A clean scan and no
 pending restart are required before chipset, GPU, ASUS and application setup.
-If an update fails or keeps returning, check Settings > Windows Update and run
-the same command again. Limits are 12 rounds, six restarts and two attempts per
-update revision. Restart manually after driver setup if prompted and add
-`-check` to your original command to verify.
+Setup waits up to one hour per busy period, retries failed scans for five
+minutes and rescans after partial results. The final report scans again.
+Limits are 12 rounds, six restarts and two attempts per update revision.
+After an interruption run the same command. Resolve persistent failures in
+Settings before using `-cancelresume` to reset recovery. Restart when prompted
+and add `-check` to the original command to verify.
 
 Other examples
 
@@ -157,9 +159,9 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 |---|---|
 | `-check` | Show what is installed, what has a newer version, change nothing (no admin needed) |
 | `-guide` | Only write the guide (no admin needed) |
-| `-noupdate` | Skip Windows Update rounds and their automatic restarts |
-| `-norestart` | Restart manually between update rounds. Resume still runs at sign-in |
-| `-cancelresume` | Cancel this folder's pending sign-in task and remove its progress file, then exit |
+| `-noupdate` | Skip Windows Update and script-initiated restarts |
+| `-norestart` | Disable scripted update and driver restarts. Resume still runs at sign-in. Vendor installers may initiate their own restarts |
+| `-cancelresume` | Remove the pending sign-in task and progress. Setup rechecks cancellation and servicing activity after the countdown |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers |
 | `-noapps` | Skip all apps, including Armoury Crate and Samsung Magician |
 | `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
@@ -192,10 +194,17 @@ for ASUS X870, including UEFI, fTPM, Secure Boot, Resizable BAR, memory and
 X3D settings. The generated guide adapts the checklist to the PC. Setup leaves
 firmware settings alone.
 
-Setup skips disabled adapters and runs AMD auto-detect once when needed.
-It checks active adapters separately. A missing Ryzen iGPU alongside a
-working RX 9070 XT does not by itself trigger another Adrenalin installation.
-Check unresolved devices after restarting before trying another driver.
+Setup checks signed driver records and loaded versions by device ID. It
+supports driver-only installs and compares recognized Radeon versions with
+AMD release notes when available. It skips disabled adapters. With a working
+dedicated Radeon, only a Windows Update offer that uniquely matches a missing
+secondary iGPU can supply its driver. Setup avoids a second full Adrenalin
+install for that device. Check unresolved devices in Device Manager.
+
+AMD setup waits for installer workers and verifies the result before moving
+on. If a restart is required, it resumes verification after sign-in. The
+gaming report distinguishes saved preferences from Windows defaults. Check
+GPU and monitor support in Windows Graphics settings.
 
 ### ASUS mainboard drivers
 
@@ -227,8 +236,8 @@ script links to the board's support page instead.
 ## Files the scripts create
 
 The scripts keep their files in their own folders. Windows also uses a temporary
-`PC-Setup-Resume-*` task in Task Scheduler during update restarts. Setup removes
-the task and progress file on resume or cancellation. The task expires after
+`PC-Setup-Resume-*` task in Task Scheduler through update and driver restarts. Setup removes
+the task and progress after driver setup or on cancellation. The task expires after
 seven days. If the folder moved, remove the task whose description shows the
 old path and delete that folder's `windows-setup-resume.json`.
 
@@ -236,7 +245,7 @@ old path and delete that folder's `windows-setup-resume.json`.
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: the guide with per-game GPU selection on Navi 48 and the `--check` report |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: temporary update progress<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Setup removes only this run's subfolder |
+| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: update and driver checkpoints<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 
