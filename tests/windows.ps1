@@ -10,7 +10,9 @@ $names = 'Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get
     'Get-DriverStatus', 'Get-AsusStatus', 'Get-AsusPending', 'Test-AsusOverlap', 'Find-Devices', 'Test-WingetList',
     'Test-App', 'Test-AppUpdate', 'Get-SetupExitCode', 'Install-App', 'Test-DesktopOwner',
     'Get-SelectedApps', 'Install-SelectedApps', 'Test-Magician', 'Install-Magician',
-    'Get-Gpus', 'Get-AmdRole', 'Get-AmdDisplays', 'Test-AmdSetupNeeded', 'Get-BiosChecklist',
+    'Get-CorsairAura', 'Test-CorsairMemory', 'Install-CorsairAura',
+    'Find-AmdLink','Get-AmdGpuPage','Get-AmdSoftwareLatest','Get-AmdSoftwareInstalled','Test-AmdSoftware',
+    'Invoke-RadeonSetup','Wait-AmdVerification','Get-Gpus', 'Get-AmdRole', 'Get-AmdDisplays', 'Test-AmdSetupNeeded', 'Get-BiosChecklist',
     'New-UpdateProgress', 'Get-UpdateBatch', 'Select-WindowsUpdates', 'Invoke-UpdateRounds', 'Get-ResumeTaskName',
     'Wait-UpdateIdle', 'Get-ResumeTask', 'Test-ResumeReady', 'Save-UpdateProgress',
     'Get-GraphicsPreference','Test-SecondaryDisplayOffer','Test-AmdCompletion','Complete-AmdStage',
@@ -123,11 +125,11 @@ if ($failure -notlike '*exit 5*') { throw 'Unexpected WinGet errors must stop in
 
 # Use the actual app list and switches, with no downloads or installer processes.
 function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tuning,
-                              [switch]$firefox, [switch]$chrome,
+                              [switch]$firefox, [switch]$chrome, [switch]$armoury,
                               [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
     foreach ($stmt in $ast.EndBlock.Statements) {
         if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-            $stmt.Left.Extent.Text -in '$Apps', '$AppGroups') {
+            $stmt.Left.Extent.Text -in '$Apps', '$AppGroups', '$ArmouryApp') {
             . ([scriptblock]::Create($stmt.Extent.Text))
         }
     }
@@ -135,6 +137,7 @@ function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tunin
     function Test-Winget { -not $offline }
     function Install-App($app) { if ($app.Group -ne 'base') { $app.Id } }
     function Install-Magician { 'Magician' }
+    function Install-CorsairAura { 'CorsairAura' }
     Install-SelectedApps
 }
 Assert-Equal (@(Get-OptionalInstalls -gaming) -contains 'Logitech.GHUB') $false
@@ -165,6 +168,87 @@ foreach ($id in 'Mozilla.Firefox','Google.Chrome') {
 }
 Assert-Equal ($allIds -contains 'Logitech.GHUB') $false
 Assert-Equal ($allIds -contains 'Magician') $false
+
+Assert-Equal ($allIds -contains 'CorsairAura') $false
+Assert-Equal ((Get-OptionalInstalls -armoury) -join ',') 'Asus.ArmouryCrate,CorsairAura'
+Assert-Equal ((Get-OptionalInstalls -armoury -noapps) -join ',') ''
+
+function Test-CorsairInstall {
+    foreach ($stmt in $ast.EndBlock.Statements) {
+        if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $stmt.Left.Extent.Text -in '$CorsairAura', '$ArmouryApp') {
+            . ([scriptblock]::Create($stmt.Extent.Text))
+        }
+    }
+    $InstallerOk = @(0, 3010, 1641)
+    $Downloads = $PSScriptRoot
+    $state = @{ Downloads=0; Extracts=0; Runs=0; Version=$null }
+    function Get-CimInstance { $memory }
+    function Get-ItemProperty {
+        @{ DisplayName='CORSAIR iCUE'; DisplayVersion='5.1' }
+        if ($state.Version) {
+            @{ DisplayName='CORSAIR RGB Memory Plugin for ASUS AURA SYNC'; DisplayVersion=$state.Version }
+        }
+    }
+    function Skip { 'skipped' }
+    function Warn { 'warning' }
+    function Info {}
+    function Fail($msg) { $msg }
+    function Test-App($app) { $app.Id -eq 'Asus.ArmouryCrate' -and $installed }
+    function Invoke-VendorRequest($url, $destination) { $state.Downloads++ }
+    function Get-FileHash { @{ Hash=$hash } }
+    function Expand-Archive { $state.Extracts++ }
+    function Get-AuthenticodeSignature { @{ Status=$status; SignerCertificate=@{ Subject=$subject } } }
+    function Invoke-Installer($file, $arguments) {
+        Assert-Equal (Split-Path -Leaf $file) "CorsairPluginForAuraSync-$($CorsairAura.Version).exe"
+        Assert-Equal ($arguments -join ' ') '/norestart'
+        $state.Runs++
+        if ($register) { $state.Version = $CorsairAura.Version.ToString() }
+        return $code
+    }
+
+    $memory = @{ Manufacturer='Other'; PartNumber='ABC' }
+    $installed = $true
+    Assert-Equal (Install-CorsairAura) $null
+    Assert-Equal $state.Downloads 0
+    $memory = @($memory, @{ Manufacturer='Unknown'; PartNumber=' CMH64GX5M2B6000Z30 ' })
+    Assert-Equal (Test-CorsairMemory) $true
+    $memory = @{ Manufacturer='Corsair' }
+    $installed = $false
+    Assert-Equal ((Install-CorsairAura) -like '*Finish Armoury Crate*') $true
+    $installed = $true
+    $state.Version = 'unknown'
+    Assert-Equal (Install-CorsairAura) 'warning'
+    $state.Version = '9.0.0'
+    Assert-Equal (Install-CorsairAura) 'skipped'
+    Assert-Equal $state.Downloads 0
+
+    $state.Version = '1.0.0'
+    $hash = 'bad'
+    Assert-Equal ((Install-CorsairAura) -like '*checksum mismatch*') $true
+    Assert-Equal $state.Extracts 0
+    $hash = $CorsairAura.Sha256
+    $subject = 'CN=Other Publisher'
+    $status = 'Valid'
+    Assert-Equal ((Install-CorsairAura) -like '*Invalid Corsair*') $true
+    $subject = 'CN="Corsair Memory, Inc.", O="Corsair Memory, Inc.", C=US'
+    $status = 'NotTrusted'
+    Assert-Equal ((Install-CorsairAura) -like '*Invalid Corsair*') $true
+    Assert-Equal $state.Runs 0
+    $status = 'Valid'
+    $code = 1602
+    Assert-Equal ((Install-CorsairAura) -like '*returned 1602') $true
+    $code = 0
+    Assert-Equal ((Install-CorsairAura) -like '*Could not verify*') $true
+    $register = $true
+    Assert-Equal (Install-CorsairAura) $null
+    Assert-Equal (Install-CorsairAura) 'skipped'
+    $state.Version = $null
+    $code = 3010
+    Assert-Equal (Install-CorsairAura) $null
+    Assert-Equal $state.Runs 4
+}
+Test-CorsairInstall
 
 function Test-MagicianInstall {
     function Get-ItemProperty { @{ DisplayName = $displayName } }
@@ -229,7 +313,11 @@ function Test-DisplaySelection {
     Assert-Equal $pair[0].Secondary $true
     Assert-Equal $pair[1].Role 'dedicated'
     Assert-Equal (Test-AmdSetupNeeded $pair $true $v $latest) $false
+    Assert-Equal (Test-AmdSetupNeeded $pair $false $null $latest) $true
+    $noapps = $true
     Assert-Equal (Test-AmdSetupNeeded $pair $false $null $latest) $false
+    $noapps = $false
+    Assert-Equal (Test-AmdSetupNeeded @($pair[0]) $false $null $latest) $false
     $offer = @{ DriverHardwareID='PCI\VEN_1002&DEV_13C0'; DriverManufacturer=$provider }
     Assert-Equal (Test-SecondaryDisplayOffer $offer $pair) $true
     function Get-MainGpuVendor { 'AMD' }
@@ -521,20 +609,155 @@ function Test-PartialUpdates {
     Assert-Equal @($warnings -like '*Bad install*').Count 1
 }
 
+# Reproduce the signed Windows driver and missing Adrenalin app on a 9070 XT.
+# Run discovery, selection, the real checkpoint logic and verification together.
+function Test-RadeonSetup {
+    $AmdSupport = 'https://www.amd.com/en/support/download/drivers.html'
+    $AmdProducts = 'https://www.amd.com/en/support/downloads/drivers.html'
+    $full = 'https://drivers.amd.com/drivers/whql-amd-software-adrenalin-edition-26.12.1-win11-b.exe'
+    $web = 'https://drivers.amd.com/drivers/installer/26.20/whql/amd-software-adrenalin-edition-26.12.1-minimalsetup-261214_web.exe'
+    $OsBuild = 26100
+    $InstallerOk = @(0,3010,1641)
+    $id = 'PCI\VEN_1002&DEV_7550&SUBSYS_1234'
+    $device = @{ Name='AMD Radeon RX 9070 XT'; PNPDeviceID=$id; ConfigManagerErrorCode=0; DriverVersion='32.0.31044.16' }
+    $fixture = @{ App=$false; Version='26.12.1'; Downloads=@(); Launches=0 }
+    $script:Manual = [Collections.Generic.List[string]]::new()
+    function Info {}
+    function Skip {}
+    function Warn {}
+    function Start-Sleep {}
+    function Start-Process { throw 'Unexpected manual fallback' }
+    function Test-RebootPending { $false }
+    function Request-UpdateRestart {}
+    function Register-UpdateResume {}
+    function Test-Path($LiteralPath) { $fixture.App -and $LiteralPath -like '*\CNext\CNext\RadeonSoftware.exe' }
+    function Get-Reg { $fixture.Version }
+    function Get-CimInstance($class) {
+        if ($class -eq 'Win32_VideoController') { return $device }
+        if ($class -eq 'Win32_PnPSignedDriver') {
+            return @{ DeviceID=$id; IsSigned=$true; DriverProviderName='Advanced Micro Devices, Inc.'; DriverVersion=$device.DriverVersion }
+        }
+        throw "Unexpected class $class"
+    }
+    function Invoke-VendorRequest($url) {
+        if ($url -like '*RN-RAD-WIN-26-12-1.html') {
+            return 'Windows Driver Store Version 32.0.21045.35002, Windows Driver Store Version 32.0.32031.5009'
+        }
+        if ($url -like '*/amd-radeon-rx-9070-xt.html') { return "$web $full" }
+        throw "Unexpected lookup $url"
+    }
+    function Get-Installer($url,$signer) {
+        Assert-Equal $signer 'Advanced Micro Devices'
+        $fixture.Downloads += $url
+        if ($failFull -and $url -eq $full) { return $null }
+        return 'verified.exe'
+    }
+    function Invoke-Installer($file,[switch]$Driver) {
+        Assert-Equal $file 'verified.exe'
+        Assert-Equal $Driver.IsPresent $true
+        $fixture.Launches++
+        return 3010
+    }
+
+    $script:AmdSwLatest = $null
+    $release = Get-AmdSoftwareLatest
+    Assert-Equal $release.Url $full
+    Assert-Equal $release.FallbackUrl $web
+    Assert-Equal (Get-AmdDisplays $release).State 'unlisted'
+    $state = New-UpdateProgress
+    Assert-Equal (Invoke-RadeonSetup $state) $true
+    Assert-Equal ($fixture.Downloads -join ',') $full
+    Assert-Equal $state.PreviousDisplays[0].Version '32.0.31044.16'
+    $state = $state | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+    $device.DriverVersion = '32.0.32031.5009'
+    Assert-Equal (Test-AmdCompletion $state) $false
+    Assert-Throws { Complete-AmdStage $state } '*Adrenalin is missing*'
+    $noapps = $true
+    Assert-Equal (Test-AmdCompletion $state) $true
+    $noapps = $false
+    $fixture.App = $true
+    $fixture.Version = '26.11.1'
+    Assert-Equal (Test-AmdCompletion $state) $false
+    $fixture.Version = '26.12.1'
+    Complete-AmdStage $state
+    Assert-Equal $state.Driver ''
+    Assert-Equal (Invoke-RadeonSetup $state) $false
+    Assert-Equal $fixture.Launches 1
+
+    # A release-matching driver alone still needs the app. Simulate a
+    # failed full download and an app-only install via AMD Auto-Detect.
+    $fixture.App = $false
+    $failFull = $true
+    $fixture.Downloads = @()
+    Assert-Equal (Invoke-RadeonSetup $state) $true
+    Assert-Equal ($fixture.Downloads -join ',') "$full,$web"
+    Assert-Equal $fixture.Launches 2
+    $fixture.App = $true
+    Assert-Equal (Test-AmdCompletion $state) $true
+    $state.TargetVersions = @()
+    Assert-Equal (Test-AmdCompletion $state) $true
+    $device.DriverVersion = '32.0.31044.16'
+    Assert-Equal (Test-AmdCompletion $state) $false
+
+    $fixture.App = $false
+    $device.DriverVersion = '32.0.33000.1'
+    Assert-Equal (Invoke-RadeonSetup (New-UpdateProgress)) $false
+    Assert-Equal $fixture.Launches 2
+    Assert-Equal $script:Manual.Count 1
+    $script:Manual.Clear()
+    $script:AmdSwLatest = $null
+    $OsBuild = 19045
+    Assert-Equal (Get-AmdSoftwareLatest).Url $web
+    $script:AmdSwLatest = $null
+    $OsBuild = 26100
+    $device.Name = 'Microsoft Basic Display Adapter'
+    Assert-Equal (Get-AmdSoftwareLatest).Url $web
+    $script:AmdSwLatest = $null
+}
+Test-RadeonSetup
+
 function Test-DriverStages {
     function Register-UpdateResume($progress, [switch]$Checkpoint) {
         $script:steps += "save-$($progress.Driver)-$Checkpoint"
     }
     function Request-UpdateRestart { $script:steps += 'restart' }
     function Invoke-Installer { $script:steps += 'launch'; return $rc }
-    function Test-RebootPending { $false }
+    function Test-RebootPending { $pending }
     function Start-Sleep {}
     function Info {}
     function Get-AmdChipsetInstalled { $actual }
     function Get-AmdSoftwareLatest { @{StoreVersions=@([version]'32.0.1.1')} }
-    function Get-AmdSoftwareInstalled { $null }
+    function Test-AmdSoftware { $true }
+    function Get-AmdSoftwareInstalled { [version]'26.1.1' }
     function Get-AmdDisplays { @{Secondary=$false;State=$driverStatus;Device=@{Id=$gpu};Version=[version]'32.0.1.1'} }
     $InstallerOk = @(0,3010,1641)
+    $state = New-UpdateProgress
+    $script:steps = @()
+    $pending = $false
+    $actual = [version]'8.11.26.148'
+    $rc = 2
+    Assert-Equal (Invoke-AmdInstaller 'stub' 'chipset' $actual $state) $true
+    Assert-Equal ($steps -join ',') 'save-chipset-True,launch,save-chipset-False,restart'
+    $state = $state | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+    Assert-Equal $state.Driver 'chipset'
+    $actual = [version]'8.0'
+    Assert-Throws { Complete-AmdStage $state } '*could not be verified*'
+    $actual = [version]'8.11.26.148'
+    Complete-AmdStage $state
+    Assert-Equal $state.Driver ''
+    $script:steps = @()
+    $actual = $null
+    Assert-Throws { Invoke-AmdInstaller 'stub' 'chipset' '8.11.26.148' $state } '*code 2*unconfirmed*'
+    Assert-Equal ($steps -join ',') 'save-chipset-True,launch'
+    $pending = $true
+    Assert-Equal (Invoke-AmdInstaller 'stub' 'chipset' '8.11.26.148' $state) $true
+    Assert-Equal $state.Driver 'chipset'
+    $pending = $false
+    $actual = [version]'8.11.26.148'
+    Complete-AmdStage $state
+    $driverStatus = 'listed'
+    $gpu = 'RX'
+    Assert-Throws { Invoke-AmdInstaller 'stub' 'graphics' '26.1.1' $state } '*installer failed (code 2)*'
     $state = New-UpdateProgress
     $script:steps = @()
     $actual = [version]'8.0'

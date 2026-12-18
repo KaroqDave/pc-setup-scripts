@@ -1,7 +1,7 @@
 <#
 Windows 10/11 setup
 Installs: Windows updates in rounds with recovery through driver setup,
-          the newest NVIDIA or AMD GPU driver, the AMD chipset
+          NVIDIA drivers or AMD Software Adrenalin Edition, the AMD chipset
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
           that match this PC's hardware, game runtimes, Steam, Battle.net.
           Checks task recovery, device health and Radeon driver changes.
@@ -22,12 +22,13 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -norestart  disable script-initiated restarts, still resume at sign-in
   -cancelresume  remove this folder's pending task and progress, then exit
   -nodrivers  skip the GPU, chipset and mainboard drivers
-  -noapps     skip all apps, including optional hardware utilities
+  -noapps     skip apps and allow a driver-only Radeon installation
   -firefox    install Mozilla Firefox through WinGet (separate from -all)
   -chrome     install Google Chrome through WinGet (separate from -all)
   -lghub      install Logitech G HUB through WinGet (separate from -all)
   -magician   run Samsung Magician setup for SSDs (separate from -all)
-  -armoury    run the optional ASUS Armoury Crate installer (separate from -all)
+  -armoury    ASUS Armoury Crate and Aura Sync plugin for detected Corsair RAM
+              (separate from -all)
   -utc        use UTC for the hardware clock (dual boot, independent of -tweaks)
   -tweaks     also apply the gaming settings (off by default, see the guide)
   App flags (combine as you like, -all for all groups):
@@ -196,6 +197,13 @@ $Apps = @(
 )
 $ArmouryApp = @{ Name = 'ASUS Armoury Crate'; Id = 'Asus.ArmouryCrate'; Interactive = $true }
 $ArmouryPage = 'https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/'
+$CorsairAura = @{
+  Name = 'CORSAIR RGB Memory Plugin for ASUS AURA SYNC'
+  Version = [version]'2.2.115'
+  Url = 'https://assets.corsair.com/raw/upload/v1792451350/exe-files/CorsairPluginForAuraSync-2.2.115.zip'
+  Sha256 = 'B389D083F16BF1D05EEEAFFCADCB226C28EB17AFE74F83EA5F0EEB459B7ECC1F'
+  Page = 'https://www.corsair.com/de/de/s/downloads#more-downloads'
+}
 $MagicianPage = 'https://semiconductor.samsung.com/consumer-storage/support/tools/'
 $MagicianUrl = 'https://download.semiconductor.samsung.com/resources/software-resources/Samsung_Magician_Installer_Official_9.0.1.950.exe'
 $MagicianSha256 = 'D46CF61AA5B5073138E9D063E91F1861776315A14DFCA3FFD8724611C21588D8'
@@ -435,7 +443,9 @@ function Test-AmdSetupNeeded($displays, $installed, $have, $new) {
   $primary = @($displays | Where-Object { -not $_.Secondary })
   if (-not $primary.Count) { return $false }
   if (@($primary | Where-Object { $_.State -in 'missing','older' }).Count) { return $true }
-  # A signed driver-only installation does not require the Adrenalin UI.
+  # Windows can supply a signed driver without installing the control panel.
+  # Check for the app separately, regardless of the driver source or version.
+  if (-not $installed -and -not $noapps) { return $true }
   return [bool]($installed -and $have -and $new -and $have -lt $new.Version)
 }
 
@@ -498,7 +508,9 @@ function Get-AmdChipsetLatest {
   } | Where-Object { $_.Version } | Sort-Object Version | Select-Object -Last 1
   return $script:ChipLatest
 }
-function Test-AmdSoftware { Test-Path "$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe" }
+function Test-AmdSoftware {
+  Test-Path -LiteralPath "$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe" -PathType Leaf
+}
 # Adrenalin version as AMD names it (26.10.2), not the Windows driver number
 # (32.0.x), which can't be compared with the download.
 function Get-AmdSoftwareInstalled {
@@ -516,22 +528,36 @@ function Get-AmdSoftwareInstalled {
 $script:AmdSwLatest = $null
 function Get-AmdSoftwareLatest {
   if ($script:AmdSwLatest) { return $script:AmdSwLatest }
-  $links = Find-AmdLink (Get-AmdGpuPage) 'https://drivers\.amd\.com/drivers/installer/[^"''<> ]+minimalsetup[^"''<> ]+\.exe'
-  $script:AmdSwLatest = $links | ForEach-Object {
-    if ($_ -match 'adrenalin-edition-(\d+\.\d+\.\d+)') { [pscustomobject]@{ Version = (ConvertTo-Version $Matches[1]); Url = $_ } }
-  } | Where-Object { $_.Version } | Sort-Object Version | Select-Object -Last 1
-  if ($script:AmdSwLatest) {
-    $v = $script:AmdSwLatest.Version.ToString().Replace('.', '-')
-    $notes = "https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-$v.html"
-    $versions = @()
-    try {
-      $html = Invoke-VendorRequest $notes
-      $plain = [Net.WebUtility]::HtmlDecode(($html -replace '<[^>]+>', ' '))
-      $versions = @([regex]::Matches($plain, '(?i)Windows\s+Driver\s+Store\s+Version\s*:?\s*(\d+\.\d+\.\d+\.\d+)') |
-        ForEach-Object { ConvertTo-Version $_.Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique)
-    } catch { Warn 'AMD driver versions unavailable. Checking locally installed drivers only.' }
-    $script:AmdSwLatest | Add-Member -NotePropertyName StoreVersions -NotePropertyValue $versions
+  $page = Get-AmdGpuPage
+  # The RX product page lists both the full package and Auto-Detect. Use
+  # the full WHQL package only for a named 9070 XT on Windows 11. A PCI ID
+  # alone can identify several models before the first driver is loaded.
+  $pattern = 'https://drivers\.amd\.com/drivers/installer/[^"''<> ]+minimalsetup[^"''<> ]+\.exe'
+  if ($OsBuild -ge 22000 -and $page -ne $AmdSupport -and
+      @(Get-Gpus | Where-Object { $_.Name -match '\bRX 9070 XT\b' }).Count) {
+    $pattern += '|https://drivers\.amd\.com/drivers/whql-amd-software-adrenalin-edition-\d+\.\d+\.\d+-win11[-\w]*\.exe'
   }
+  $packages = @(Find-AmdLink $page $pattern | ForEach-Object {
+    if ($_ -match 'adrenalin-edition-(\d+\.\d+\.\d+)') {
+      [pscustomobject]@{ Version = (ConvertTo-Version $Matches[1]); Url = $_; Full = ($_ -notmatch '/installer/') }
+    }
+  } | Where-Object { $_.Version } | Sort-Object Version, Full -Descending)
+  if (-not $packages.Count) { return $null }
+  $script:AmdSwLatest = $packages[0]
+  $fallback = $packages | Where-Object {
+    $script:AmdSwLatest.Full -and -not $_.Full -and $_.Version -eq $script:AmdSwLatest.Version
+  } | Select-Object -First 1
+  $script:AmdSwLatest | Add-Member -NotePropertyName FallbackUrl -NotePropertyValue $fallback.Url
+  $v = $script:AmdSwLatest.Version.ToString().Replace('.', '-')
+  $notes = "https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-$v.html"
+  $versions = @()
+  try {
+    $html = Invoke-VendorRequest $notes
+    $plain = [Net.WebUtility]::HtmlDecode(($html -replace '<[^>]+>', ' '))
+    $versions = @([regex]::Matches($plain, '(?i)Windows\s+Driver\s+Store\s+Version\s*:?\s*(\d+\.\d+\.\d+\.\d+)') |
+      ForEach-Object { ConvertTo-Version $_.Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique)
+  } catch { Warn 'AMD driver versions unavailable. Checking locally installed drivers only.' }
+  $script:AmdSwLatest | Add-Member -NotePropertyName StoreVersions -NotePropertyValue $versions
   return $script:AmdSwLatest
 }
 
@@ -835,6 +861,21 @@ function Test-RebootPending {
 }
 
 # Apps ---------------------------------------------------------------------
+function Test-CorsairMemory {
+  # Some boards expose a vendor code instead of the name, but keep the kit number.
+  foreach ($stick in (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)) {
+    if ($stick.Manufacturer -match '^\s*Corsair\b' -or
+        $stick.PartNumber -match '^\s*CM[A-Z0-9]{1,5}\d+GX[345]') { return $true }
+  }
+  return $false
+}
+
+function Get-CorsairAura {
+  Get-ItemProperty $UninstallKeys -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -eq $CorsairAura.Name } |
+    Sort-Object { ConvertTo-Version $_.DisplayVersion } -Descending | Select-Object -First 1
+}
+
 function Test-Magician {
   # Both 32-bit and 64-bit uninstall entries include custom install locations.
   $entry = Get-ItemProperty $UninstallKeys -ErrorAction SilentlyContinue |
@@ -1029,7 +1070,10 @@ function Report([switch]$BeforeSetup) {
       'AMD' {
         $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
         Show-AmdDisplays $new
-        if (-not (Test-AmdSoftware)) { Note 'Adrenalin UI absent. Driver-only installations are supported.' }
+        if (-not (Test-AmdSoftware)) {
+          if ($noapps) { Note 'Driver-only Radeon installation allowed by -noapps.' }
+          else { Absent 'AMD Software: Adrenalin Edition (select Default in the AMD installer)' }
+        }
         elseif (-not (Get-AmdSoftwareInstalled)) {
           Unverified "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
         } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
@@ -1076,6 +1120,14 @@ function Report([switch]$BeforeSetup) {
     if ($armoury -or (Test-AsusBoard)) {
       Section 'ASUS software (-armoury)'
       AppRow $ArmouryApp $armoury
+      if ($armoury) {
+        if (Test-CorsairMemory) {
+          $plugin = Get-CorsairAura
+          $version = ConvertTo-Version $plugin.DisplayVersion
+          if ($plugin -and -not $version) { Unverified "$($CorsairAura.Name) version unknown" }
+          else { Compare-Version $CorsairAura.Name $version $CorsairAura.Version }
+        } else { Note 'No Corsair RAM detected. Skipping the Aura Sync memory plugin.' }
+      }
     }
     if ($magician -or -not $BeforeSetup) {
       Section 'SSD tools (-magician)'
@@ -1196,10 +1248,13 @@ In this order, skipping everything that is already up to date:
     installer finishes.
   - Chipset: AMD Chipset Software on Ryzen (includes the X3D driver),
     Intel Driver & Support Assistant on Intel.
+    AMD chipset code 2 after Close triggers a version check. Sign back in
+    after restarting so setup can verify the target before continuing.
   - GPU driver:
       NVIDIA  newest Game Ready driver straight from nvidia.com, silent install.
               The NVIDIA App comes with it.
-      AMD     AMD's auto-detect installer (picks the right Adrenalin driver).
+      AMD     Adrenalin even if Windows already installed a display driver.
+              Choose Default in the installer. Leave Factory Reset off.
       Intel   Intel Driver & Support Assistant.
   - Mainboard drivers (ASUS boards): LAN, Wi-Fi, Bluetooth, audio, USB and
     the rest from the ASUS support page, see section 3.
@@ -1220,6 +1275,12 @@ In this order, skipping everything that is already up to date:
       Follow the Armoury Crate installer. Skip Aura Creator if you do not
       need it. Update in Armoury Crate. To remove it, use the uninstall tool:
       $ArmouryPage
+      With Corsair RAM, follow the separate RGB Memory Plugin installer,
+      even if Armoury Crate was already installed. Setup checks the ZIP hash
+      and Corsair's signature. It does not install iCUE. After restarting,
+      check Armoury Crate > Aura Sync for your memory. Remove the plugin in
+      Settings > Apps > Installed apps. If RAM detection failed, see
+      $($CorsairAura.Page)
   - App groups (combine them, or -all for all groups):
       -gaming   Epic Games, EA app, Ubisoft Connect, GOG Galaxy
       -hwinfo   HWiNFO without the other tuning tools
@@ -1313,9 +1374,9 @@ NVIDIA (NVIDIA App and NVIDIA Control Panel):
   - Instant replay / recording: NVIDIA App overlay (Alt+Z).
 AMD (AMD Software):
   - Setup checks the provider, signature and loaded version per adapter.
-    A driver-only install can work without the Adrenalin app. On supported
-    Radeon devices, setup compares versions with AMD release notes when
-    available. Setup verifies the same primary adapter after installation.
+    Setup verifies the Adrenalin app and the same primary adapter after
+    installation. Use -noapps to allow a driver-only setup. Compare loaded
+    driver versions with AMD release notes when available.
     Check unlisted versions in AMD Software and Device Manager.
     A missing secondary iGPU alone never triggers another full install.
     Setup considers a Windows Update display driver only for an exact,
@@ -1449,6 +1510,7 @@ function New-UpdateProgress {
     Rounds = 0; Restarts = 0; Tried = @(); Boot = ''; Owner = ''; Options = ''
     RunId = [guid]::NewGuid().ToString('N'); Waiting = $false
     Driver = ''; Target = ''; PreviousDisplays = @(); TargetVersions = @()
+    HadAdrenalin = $false
     DownloadFailures = @()
   }
 }
@@ -1605,6 +1667,10 @@ function Read-UpdateProgress([switch]$Inspect) {
   }
   if (-not $Inspect -and $saved.Waiting -and $saved.Boot -eq (Get-BootStamp)) {
     throw 'Still waiting for a restart. Restart Windows and sign in again.'
+  }
+  if (-not $saved.PSObject.Properties['HadAdrenalin']) {
+    # Old checkpoints cannot prove a new app installation.
+    $saved | Add-Member -NotePropertyName HadAdrenalin -NotePropertyValue $true
   }
   foreach ($field in 'DownloadFailures','PreviousDisplays','TargetVersions') {
     if (-not $saved.PSObject.Properties[$field]) {
@@ -1866,6 +1932,13 @@ function Test-AmdCompletion($progress) {
     $chip = Get-AmdChipsetInstalled
     return [bool]($chip -and $chip -ge [version]$progress.Target)
   }
+  $appPresent = Test-AmdSoftware
+  if (-not $noapps -and -not $appPresent) { return $false }
+  $software = Get-AmdSoftwareInstalled
+  if ($software -and $software -lt [version]$progress.Target) { return $false }
+  # The driver may already be current when the installer adds only the app.
+  $addedApp = $appPresent -and $progress.HadAdrenalin -eq $false -and $software -and
+              $software -ge [version]$progress.Target
   # Compare the same physical adapters against the release requested before
   # launch. A catalog update between boots must not change the target.
   $release = @{ StoreVersions = @($progress.TargetVersions | Where-Object { $_ } | ForEach-Object { [version]$_ }) }
@@ -1876,26 +1949,33 @@ function Test-AmdCompletion($progress) {
     if ($now.Count -ne 1 -or $now[0].State -notin 'signed','listed') { return $false }
     if ($release.StoreVersions.Count -and $now[0].State -ne 'listed') { return $false }
     if ($old.Version -and $old.State -ne 'missing' -and $now[0].Version -lt [version]$old.Version) { return $false }
-    if ($now[0].State -eq 'signed' -and $old.State -ne 'missing' -and
+    if (-not $addedApp -and $now[0].State -eq 'signed' -and $old.State -ne 'missing' -and
         "$($now[0].Version)" -eq "$($old.Version)") { return $false }
   }
-  $software = Get-AmdSoftwareInstalled
-  return (-not $software -or $software -ge [version]$progress.Target)
+  return $true
+}
+
+function Wait-AmdVerification($progress) {
+  # Installer workers can finish before Windows publishes the new version.
+  for ($i = 0; $i -lt 12; $i++) {
+    if (Test-AmdCompletion $progress) { return $true }
+    Start-Sleep -Seconds 5
+  }
+  return $false
 }
 
 function Complete-AmdStage($progress) {
   if (-not $progress.Driver) { return }
-  for ($i = 0; $i -lt 12; $i++) {
-    if (Test-AmdCompletion $progress) {
-      Info "Verified AMD $($progress.Driver) installation."
-      $progress.Driver = ''
-      $progress.Target = ''
-      Register-UpdateResume $progress -Checkpoint
-      return
+  if (-not (Wait-AmdVerification $progress)) {
+    if ($progress.Driver -eq 'graphics' -and -not $noapps -and -not (Test-AmdSoftware)) {
+      throw 'Adrenalin is missing. Finish the AMD Default installation, then restart. Use -cancelresume before a fresh attempt.'
     }
-    Start-Sleep -Seconds 5
+    throw "AMD $($progress.Driver) could not be verified. Check the installer and restart. Use -cancelresume before a fresh attempt."
   }
-  throw "AMD $($progress.Driver) could not be verified. Check the installer and restart. Use -cancelresume before a fresh attempt."
+  Info "Verified AMD $($progress.Driver) installation."
+  $progress.Driver = ''
+  $progress.Target = ''
+  Register-UpdateResume $progress -Checkpoint
 }
 
 function Invoke-AmdInstaller($file, $label, $target, $progress) {
@@ -1903,6 +1983,7 @@ function Invoke-AmdInstaller($file, $label, $target, $progress) {
   $progress.Driver = $label
   $progress.Target = "$target"
   if ($label -eq 'graphics') {
+    $progress.HadAdrenalin = [bool](Test-AmdSoftware)
     $release = Get-AmdSoftwareLatest
     $progress.TargetVersions = @($release.StoreVersions | Where-Object { $_ } | ForEach-Object { "$_" })
     $progress.PreviousDisplays = @(Get-AmdDisplays $release | Where-Object { -not $_.Secondary } | ForEach-Object {
@@ -1912,6 +1993,18 @@ function Invoke-AmdInstaller($file, $label, $target, $progress) {
   }
   Register-UpdateResume $progress -Checkpoint
   $rc = Invoke-Installer $file -Driver
+  # Closing a successful chipset install instead of restarting in AMD's
+  # window can return 2. Never treat it as a generic success code.
+  if ($label -eq 'chipset' -and $rc -eq 2) {
+    Info 'AMD chipset setup returned code 2. Checking the installed version.'
+    if (-not (Wait-AmdVerification $progress) -and -not (Test-RebootPending)) {
+      throw "AMD chipset setup returned code 2 and version $target is unconfirmed. Restart Windows once to resume verification."
+    }
+    # Keep the stage pending. The next sign-in must verify the target again,
+    # even if Windows reports a reboot before the version is visible.
+    Info 'Restart needed to finish verifying the AMD chipset installation.'
+    $rc = 3010
+  }
   if ($null -eq $rc -or $InstallerOk -notcontains $rc) {
     throw "AMD $label installer failed (code $rc). Check the installer. Use -cancelresume before retrying."
   }
@@ -1929,6 +2022,81 @@ function Invoke-AmdInstaller($file, $label, $target, $progress) {
   Complete-AmdStage $progress
   $script:KeepDownloads = $false
   return $false
+}
+
+function Invoke-RadeonSetup($progress) {
+  $installed = Test-AmdSoftware
+  $have = Get-AmdSoftwareInstalled
+  $new = Get-AmdSoftwareLatest
+  $displays = @(Get-AmdDisplays $new)
+  if (-not (Test-AmdSetupNeeded $displays $installed $have $new)) {
+    if (@($displays | Where-Object { -not $_.Secondary -and $_.State -ne 'listed' }).Count) {
+      Warn 'Primary Radeon version unverified. Check AMD Software before replacing a signed driver.'
+    } elseif ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
+    elseif ($noapps -and -not $installed) { Skip 'Radeon driver present (-noapps)' }
+    else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
+    return $false
+  }
+  # Avoid launching an older package when every advertised branch is older.
+  foreach ($display in $displays) {
+    if ($display.Secondary -or $display.State -eq 'missing' -or -not $display.Version) { continue }
+    if ($new.StoreVersions -and -not @($new.StoreVersions | Where-Object { $_ -ge $display.Version }).Count) {
+      $script:Manual.Add("Radeon $($display.Version) is newer than all listed drivers. Review $(Get-AmdGpuPage) before replacing it.")
+      return $false
+    }
+  }
+  $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' }
+  if (-not $exe -and $new.FallbackUrl) {
+    Warn 'Full package unavailable. Trying the same Adrenalin release through AMD Auto-Detect.'
+    $exe = Get-Installer $new.FallbackUrl 'Advanced Micro Devices'
+  }
+  if (-not $exe) {
+    Start-Process (Get-AmdGpuPage)
+    $script:Manual.Add('AMD graphics: download AMD Software from the support page and run its installer.')
+    return $false
+  }
+  Info "Starting AMD Software: Adrenalin Edition $($new.Version)."
+  if ($noapps) { Info 'Follow the installer. Driver Only is allowed with -noapps.' }
+  else { Info 'Choose Default installation to include Adrenalin. Leave Factory Reset unchecked.' }
+  return Invoke-AmdInstaller $exe 'graphics' $new.Version $progress
+}
+
+function Install-CorsairAura {
+  if (-not (Test-CorsairMemory)) {
+    Info "No Corsair RAM detected. For manual setup see $($CorsairAura.Page)"
+    return
+  }
+  $name = $CorsairAura.Name
+  $plugin = Get-CorsairAura
+  $have = ConvertTo-Version $plugin.DisplayVersion
+  if ($plugin -and -not $have) { Warn "$name version unknown. Check Installed apps before updating."; return }
+  if ($have -ge $CorsairAura.Version) { Skip "$name $have"; return }
+
+  try {
+    if (-not (Test-App $ArmouryApp)) { throw 'Finish Armoury Crate setup first, then rerun with -armoury.' }
+    $zip = Join-Path $Downloads 'CorsairAura.zip'
+    $dir = Join-Path $Downloads 'CorsairAura'
+    Invoke-VendorRequest $CorsairAura.Url $zip
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash -ne $CorsairAura.Sha256) {
+      throw 'ZIP checksum mismatch.'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath $dir -ErrorAction Stop
+    $file = Join-Path $dir "CorsairPluginForAuraSync-$($CorsairAura.Version).exe"
+    $sig = Get-AuthenticodeSignature -LiteralPath $file -ErrorAction Stop
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN="?Corsair Memory, Inc\."?(,|$)') {
+      throw 'Invalid Corsair installer signature.'
+    }
+  } catch {
+    Fail "$name - $($_.Exception.Message) See $($CorsairAura.Page)"
+    return
+  }
+  Info "Follow the $name installer."
+  $rc = Invoke-Installer $file @('/norestart')
+  if ($null -eq $rc) { Fail "$name installer did not finish" }
+  elseif ($InstallerOk -notcontains $rc) { Fail "$name installer returned $rc" }
+  elseif ((ConvertTo-Version (Get-CorsairAura).DisplayVersion) -lt $CorsairAura.Version) {
+    Fail "Could not verify $name in Installed apps. Check again after restarting."
+  }
 }
 
 function Install-Magician {
@@ -2091,24 +2259,7 @@ if (-not $nodrivers) {
       }
     }
     'AMD' {
-      $have = Get-AmdSoftwareInstalled; $new = Get-AmdSoftwareLatest
-      $displays = @(Get-AmdDisplays $new)
-      if (-not (Test-AmdSetupNeeded $displays (Test-AmdSoftware) $have $new)) {
-        if (@($displays | Where-Object { -not $_.Secondary -and $_.State -ne 'listed' }).Count) {
-          Warn 'Primary Radeon version unverified. Check AMD Software before replacing a signed driver.'
-        } elseif ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
-        else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
-      } else {
-        if ($have -and $new) { Info "running AMD Software $have to $($new.Version)" }
-        $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
-        if ($exe) {
-          Info 'starting the AMD installer: it finds the right driver, follow its window'
-          if (Invoke-AmdInstaller $exe 'graphics' $new.Version $progress) { exit 0 }
-        } else {
-          Start-Process (Get-AmdGpuPage)
-          $script:Manual.Add('AMD GPU driver: click "Download Windows Drivers" on the AMD page that opened and run it')
-        }
-      }
+      if (Invoke-RadeonSetup $progress) { exit 0 }
     }
     'Intel' { Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } }
     default { Skip 'no graphics card found' }
@@ -2246,6 +2397,7 @@ function Install-SelectedApps {
     foreach ($a in Get-SelectedApps) { Install-App $a }
     if ($armoury) { Install-App $ArmouryApp }
   }
+  if ($armoury) { Install-CorsairAura }
   if ($magician) { Install-Magician }
 }
 Install-SelectedApps

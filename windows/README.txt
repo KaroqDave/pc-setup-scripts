@@ -41,6 +41,10 @@ Recovery
     revision. Resolve the cause before resetting the counters. Setup
     checks the sign-in task, trigger, account, script and flags before
     automatic restarts. Keep the original setup folder in place.
+  - Closing AMD Chipset Software after installation can return code 2.
+    Setup checks the target version, requests a restart if verified or
+    Windows has one pending, and verifies again at sign-in. If the version
+    is still unconfirmed, follow the message and check Installed apps.
   - If AMD setup times out or cannot be verified, inspect Device Manager
     and wait for any active installer before you restart or try again.
   - To cancel a pending resume, run windows-setup.cmd -cancelresume in
@@ -56,9 +60,12 @@ ASUS mainboard drivers (only those for your hardware), game runtimes, 7-Zip,
 Steam, Battle.net. The script checks installed versions before updating.
 The default .NET Desktop Runtime is 10. Install 8 only for apps that need it.
 
-Setup checks the signed provider and driver version per Radeon adapter.
-After an install, setup checks the same adapter again. Confirm unlisted
-versions in AMD Software. Driver-only installs are supported.
+On a Radeon PC, setup starts AMD Software Adrenalin Edition even when
+Windows has already installed a signed display driver. Choose Default
+in the installer and leave Factory Reset off. Setup checks the app and
+the same primary GPU after installation. On Windows 11 with an identified
+RX 9070 XT, setup prefers the full WHQL package for the selected release.
+AMD Auto-Detect is the fallback. Review unlisted drivers in AMD Software.
 A missing secondary iGPU alone never triggers another Adrenalin install.
 Windows Update can fill that gap only for a unique hardware ID match
 alongside a working dedicated GPU.
@@ -96,6 +103,12 @@ More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -armoury   ASUS Armoury Crate, separate from -all.
                                Follow the installer. To remove it, use the
                                ASUS uninstall tool linked in the guide.
+                               For detected Corsair RAM, follow the separate
+                               Aura Sync memory plugin installer. This works
+                               with an existing Armoury Crate install too.
+                               Setup does not install iCUE. After a restart,
+                               check your RAM in Armoury Crate > Aura Sync.
+                               Remove the plugin under Settings > Apps.
 For the default setup plus hardware and SSD monitoring, run
   windows-setup.cmd -hwinfo -magician
 
@@ -113,7 +126,8 @@ every matching device using metadata from verified archives.
 Skip parts:                  -noupdate  -nodrivers  -noapps
 -noupdate skips update rounds and automatic restarts.
 -nodrivers also skips Windows Update drivers.
--noapps skips all apps, including both browsers and hardware utilities.
+-noapps skips both browsers and hardware utilities. It allows a driver-only
+Radeon setup. Use -nodrivers to skip the AMD installer entirely.
 Use -firefox and -chrome together for both. Browsers update themselves.
 Choose your default browser in Settings > Apps > Default apps.
 On NVIDIA, setup can use an existing 7-Zip or open the vendor installer.
@@ -125,9 +139,10 @@ Files the script writes, all in this folder:
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide
   windows-setup.log         setup log across update restarts
-  windows-setup-resume.json progress through driver setup or cancellation
+  windows-setup-resume.json progress, driver targets and prior Adrenalin state
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
+                            and the Corsair Aura Sync plugin
                             Setup removes its own subfolder on exit. Keep
                             files for timed-out installers until they finish.
                             (needs about 3 GB free while running)
