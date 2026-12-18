@@ -16,6 +16,7 @@
 #   --no-gaming     skip gaming packages and the GameMode/X3D/shader/DLSS setup
 #   --no-tuning     skip sysctl, zram, audio, firewall, disk check and cleanup steps
 #   --no-snapshots  skip snapper and the pre-dnf snapshots
+#   --lan=CIDR      allow sharing from a private IPv4 subnet (default: none)
 #   --sunshine      also install Sunshine (stream games to Moonlight clients)
 #   --lact          also install LACT (GPU fan curves, power limit, clocks)
 set -euo pipefail
@@ -25,12 +26,21 @@ if [[ $EUID -eq 0 ]]; then
   exit 1
 fi
 
+# shellcheck source=/dev/null
+OS_ID="$(. /etc/os-release && printf '%s' "${ID:-}")"
+if [[ $OS_ID != fedora ]] || ! command -v dnf >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; then
+  echo "This script requires Fedora with dnf and rpm." >&2
+  exit 1
+fi
+
 MODE=apply
+MANUAL=false
 UPDATE=true
 DEV=true
 GAMING=true
 TUNING=true
 SNAPSHOTS=true
+LAN=""
 SUNSHINE=false
 LACT=false
 for arg in "$@"; do
@@ -42,11 +52,29 @@ for arg in "$@"; do
     --no-gaming)    GAMING=false ;;
     --no-tuning)    TUNING=false ;;
     --no-snapshots) SNAPSHOTS=false ;;
+    --lan=*)        LAN="${arg#*=}"; [[ -n $LAN ]] || { echo "Missing LAN subnet" >&2; exit 1; } ;;
     --sunshine)     SUNSHINE=true ;;
     --lact)         LACT=true ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
+
+if [[ -n $LAN ]]; then
+  if ! $TUNING; then echo "--lan requires firewall tuning" >&2; exit 1; fi
+  # Only accept a single private subnet, never a public or catch-all rule.
+  LAN="$(python3 -I - "$LAN" <<'PYLAN'
+from ipaddress import IPv4Network
+import sys
+try:
+    net = IPv4Network(sys.argv[1])
+    if not any(net.subnet_of(IPv4Network(r)) for r in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError
+except ValueError:
+    sys.exit("Use a private IPv4 network, for example --lan=192.168.1.0/24")
+print(net)
+PYLAN
+)"
+fi
 
 # Installers put their tools here; check them even in a shell that predates them.
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
@@ -86,6 +114,21 @@ need_flatpaks() {
   fi
 }
 
+# Verify the entire vendor bootstrap before executing any of it. A changed
+# bootstrap needs a new reviewed hash. Keep the temporary file private.
+verified_installer() (
+  local url="$1" digest="$2" file
+  shift 2
+  file="$(mktemp "$(dirname "$SCRIPT_PATH")/.installer-XXXXXXXX")" || exit 1
+  trap 'rm -f -- "$file"' EXIT
+  curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$file" || exit 1
+  if [[ $(sha256sum < "$file") != "$digest  -" ]]; then
+    echo "Installer checksum changed at $url. Skipped. Check for a newer setup release." >&2
+    exit 1
+  fi
+  "$1" "$file" "${@:2}"
+)
+
 # Writes stdin to a root-owned file. Returns 0 if the file changed, 1 if it was
 # already correct, so callers can reload a service only when needed:
 #   if put_file /etc/x.conf <<'EOF'; then reload; fi
@@ -93,13 +136,16 @@ need_flatpaks() {
 put_file() {
   local path="$1" mode="${2:-0644}" content
   content="$(cat; printf x)"
-  if [[ -r "$path" ]] && [[ "$(cat "$path"; printf x)" == "$content" ]]; then
+  if [[ -r $path && ! -L $path && $(stat -c '%u:%g:%a' "$path") == "0:0:${mode#0}" ]] &&
+     [[ "$(cat "$path"; printf x)" == "$content" ]]; then
     skip "$path"
     return 1
   fi
-  sudo install -d -m 0755 "$(dirname "$path")"
-  printf '%s' "${content%x}" | sudo tee "$path" >/dev/null
-  sudo chmod "$mode" "$path"
+  # Callers use this function in conditionals, where Bash ignores errexit.
+  if ! printf '%s' "${content%x}" | sudo install -D -m "$mode" -o root -g root /dev/stdin "$path"; then
+    echo "Could not install $path" >&2
+    exit 1
+  fi
   return 0
 }
 
@@ -170,10 +216,21 @@ gl_flatpak()       { local v; v="$(driver_rpm)"; flatpak info "org.freedesktop.P
 x3d_active()       { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
 x3d_gaming()       { $GAMING && x3d_cpu; }
 sysctl_is()        { [[ "$(sysctl -n "$1" 2>/dev/null)" == "$2" ]]; }
+x3d_hooks() {
+  local file="$HOME/.config/gamemode.ini"
+  grep -Eq '^start[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode game[[:space:]]*$' "$file" &&
+    grep -Eq '^end[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode dev[[:space:]]*$' "$file"
+}
+x3d_no_pinning() {
+  local file="$HOME/.config/gamemode.ini"
+  grep -Eq '^pin_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file" &&
+    grep -Eq '^park_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file"
+}
 in_file()          { grep -q "$1" "$2" 2>/dev/null; }
 hud_layer()        { local rt; rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)"; printf '%s' "${rt##*/}"; }
 firewall_up()      { [[ "$(firewall-cmd --state 2>/dev/null)" == running ]]; }
 firewall_tight()   { firewall_up && ! firewall-cmd -q --query-port=1025-65535/tcp && ! firewall-cmd -q --query-port=1025-65535/udp; }
+root_btrfs()       { [[ "$(findmnt -no FSTYPE /)" == btrfs ]]; }
 scrub_on()         { systemctl -q is-enabled btrfs-scrub.timer && in_file '^BTRFS_SCRUB_MOUNTPOINTS="auto"' /etc/sysconfig/btrfsmaintenance; }
 powerd_off()       { ! systemctl -q is-enabled nvidia-powerd; }
 # True when each named login autostart is absent or hidden by a user override.
@@ -182,6 +239,26 @@ autostart_off() {
   for n in "$@"; do
     [[ ! -e "/etc/xdg/autostart/$n.desktop" ]] || in_file '^Hidden=true' "$HOME/.config/autostart/$n.desktop" || return 1
   done
+}
+
+# Source-bound exceptions only. --lan has already validated the network.
+fw_open() {
+  local p port proto rule changed=false
+  [[ -n $LAN ]] || return 0
+  if firewall_up; then
+    for p in "$@"; do
+      port="${p%/*}"; proto="${p#*/}"
+      rule="rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=$proto accept"
+      if ! sudo firewall-cmd -q --permanent --query-rich-rule="$rule"; then
+        sudo firewall-cmd -q --permanent --add-rich-rule="$rule"
+        changed=true
+      fi
+    done
+    if $changed; then sudo firewall-cmd -q --reload; else skip "sharing with $LAN ($*)"; fi
+  else
+    echo "Cannot allow sharing with $LAN without an active firewall." >&2
+    exit 1
+  fi
 }
 
 # Status report -----------------------------------------------------------
@@ -299,8 +376,8 @@ report() {
     item "Bluetooth fast connect" in_file '^FastConnectable = true' /etc/bluetooth/main.conf
     item "16 GB shader cache" in_file "^$SHADER_LINE\$" "$SHADER_CONF"
     if x3d_gaming; then
-      item "GameMode switches X3D mode" in_file 'x3d-mode game' "$HOME/.config/gamemode.ini"
-      item "GameMode leaves all cores available" in_file '^pin_cores=no' "$HOME/.config/gamemode.ini"
+      item "GameMode switches X3D mode on start and exit" x3d_hooks
+      item "GameMode leaves all cores available" x3d_no_pinning
     fi
   fi
 
@@ -322,22 +399,30 @@ report() {
     item "Monthly Btrfs check of every drive" scrub_on
     if systemctl -q is-active fstrim.timer; then row INFO "Periodic SSD TRIM active"
     else row INFO "Check discard mount options or fstrim.timer for SSD TRIM"; fi
-    item "Firewall opens only the ports in use" firewall_tight
+    item "Firewall active without the broad desktop port ranges" firewall_tight
     item "10 parallel dnf downloads" test -e /etc/dnf/libdnf5.conf.d/90-parallel-downloads.conf
     if [[ $GPU == nvidia ]]; then item "Laptop-only nvidia-powerd turned off" powerd_off; fi
     item "Failing login autostarts turned off" autostart_off "${AUTOSTARTS_OFF[@]}"
   fi
 
-  if $SNAPSHOTS; then
+  if $SNAPSHOTS && root_btrfs; then
     group "Snapshots"
-    item "snapper root config" test -d /.snapshots
+    item "snapper root config" test -e /etc/snapper/configs/root
     item "Snapshot before each dnf transaction" test -e /etc/dnf/libdnf5-plugins/actions.d/snapper.actions
     item "Btrfs Assistant" rpm -q btrfs-assistant
+  elif $SNAPSHOTS; then
+    row INFO "Root is not Btrfs. Snapshot setup is skipped."
   fi
 
   group "Optional"
-  extra "Sunshine game streaming" "add with --sunshine" rpm -q Sunshine
-  extra "LACT GPU control" "add with --lact" rpm -q lact
+  if $SUNSHINE; then item "Sunshine game streaming" rpm -q Sunshine
+  else extra "Sunshine game streaming" "add with --sunshine" rpm -q Sunshine; fi
+  if $LACT; then
+    item "LACT GPU control" rpm -q lact
+    item "LACT service running" systemctl -q is-active lactd
+  else
+    extra "LACT GPU control" "add with --lact" rpm -q lact
+  fi
 
   printf '\n Summary: %d OK, %d missing, %d waiting for a reboot\n' "$N_OK" "$N_MISSING" "$N_REBOOT"
 }
@@ -630,14 +715,15 @@ EOF
 Streams your desktop and games to Moonlight on another device.
   1. Open https://localhost:47990 straight away and create the admin login.
   2. In Moonlight, add this PC and enter the PIN into the web page.
-The script opens the streaming ports in the firewall. The admin page stays
-available only on this PC.
+Use --lan with your trusted subnet for streaming ports. Keep the admin page
+local. Setup leaves Linux capabilities unchanged. Follow Sunshine's guide
+for KMS capture if needed.
 
 
 11. SNAPSHOTS AND DISK CHECKS
 -----------------------------
-A snapshot of the system (not /home) is taken before every dnf transaction, and
-the last 10 are kept.
+With snapshots enabled on a Btrfs root, snapper takes a system snapshot
+before each dnf transaction. It keeps the last 10 and excludes /home.
 
   sudo snapper -c root list                     list snapshots
   sudo snapper -c root status <pre>..<post>     see what changed
@@ -755,9 +841,11 @@ EOF
     cat <<'EOF'
 
 These are undone with a command instead:
-  Firewall (see below):
-      sudo rm /etc/firewalld/zones/FedoraWorkstation.xml
+  Firewall (firewalld):
+      sudo firewall-cmd --permanent --list-rich-rules
+      sudo firewall-cmd --permanent --remove-rich-rule='<exact rule>'
       sudo firewall-cmd --reload
+      Restore any previous port ranges from your own firewall configuration.
   Monthly disk check:
       sudo systemctl disable --now btrfs-scrub.timer
 EOF
@@ -768,17 +856,9 @@ EOF
     fi
     cat <<'EOF'
 
-Firewall: Fedora's desktop zone allows every port from 1025 upwards. The script
-closes that range and keeps KDE Connect, local device discovery (mDNS), and
-Steam's local streaming and game transfers. Connections you start, such as
-joining an online game, aren't affected, and neither is anything you open on
-this PC.
-
-Other devices can no longer reach a server on this PC, so open the port if you
-need that, for example a dev server or a game you host:
-  sudo firewall-cmd --permanent --add-port=3000/tcp
-  sudo firewall-cmd --reload
-If a game has trouble hosting or with voice chat, open the ports it lists.
+Firewall tuning closes the desktop zone's broad 1025-65535 port ranges
+when present. Existing individual exceptions stay in place. If older setup
+versions opened sharing services, review them with firewall-cmd --list-all.
 
 Left at Fedora's defaults on purpose:
   - NVMe scheduler stays on "none". Bazzite and CachyOS use kyber, Nobara uses
@@ -788,8 +868,14 @@ Left at Fedora's defaults on purpose:
     if you play it, add vm.max_map_count = 16777216 to the sysctl file above.
 
 
+To allow KDE Connect, local discovery and selected
+gaming or Sunshine ports, specify a trusted subnet like --lan=192.168.1.0/24.
+Existing exceptions are unchanged. Review those separately on public Wi-Fi.
+
 15. DEV TOOLS AND DISTROBOX
 ---------------------------
+Vendor installer scripts are checked against pinned SHA-256 hashes. If one
+changes, use an updated setup release or install that tool independently.
 Skip all of this with --no-dev. It covers the compilers, Rust, VS Code, Cursor,
 Claude Code, OpenCode, Codex CLI and Distrobox.
 
@@ -840,6 +926,8 @@ Energy, so it doesn't benefit. To undo it, remove FastConnectable from
 
 17. CURRENT SYSTEM STATE
 ------------------------
+Setup and check return nonzero for missing or failed steps. Reboot alone
+does not count as a failure. Guide mode only reports file creation.
 OK = working   MISSING = not set up   REBOOT = takes effect after a reboot
 off = optional and not installed
 
@@ -979,10 +1067,11 @@ if $DEV; then
   if have rustup; then
     skip "rustup"
   else
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    verified_installer https://sh.rustup.rs \
+      ebecdaf415e016c8f33721c5f8fddcd6bfb50e35a571113ff581baa9de4283a1 sh -y --default-toolchain stable
   fi
   # shellcheck disable=SC1091
-  source "$HOME/.cargo/env"
+  if [[ -f $HOME/.cargo/env ]]; then source "$HOME/.cargo/env"; fi
   RUST_HAVE="$(rustup component list --installed)"
   for c in rust-analyzer clippy rustfmt; do
     [[ "$RUST_HAVE" == *"$c"* ]] || rustup component add "$c"
@@ -1029,7 +1118,8 @@ EOF
     skip "Claude Code"
   else
     step "Installing Claude Code"
-    curl -fsSL https://claude.ai/install.sh | bash
+    verified_installer https://claude.ai/install.sh \
+      2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44 bash || MANUAL=true
   fi
 
   # 8. OpenCode --------------------------------------------------------------
@@ -1037,7 +1127,8 @@ EOF
     skip "OpenCode"
   else
     step "Installing OpenCode"
-    curl -fsSL https://opencode.ai/install | bash
+    verified_installer https://opencode.ai/install \
+      d29b6c2dd5b05c554f9fdf30641f94f5ecdd595ceaafa91b74fa5b352800004a bash || MANUAL=true
   fi
 
   # 8b. Codex CLI (OpenAI, terminal) -----------------------------------------
@@ -1045,7 +1136,8 @@ EOF
     skip "Codex CLI"
   else
     step "Installing Codex CLI"
-    curl -fsSL https://chatgpt.com/codex/install.sh | sh
+    verified_installer https://chatgpt.com/codex/install.sh \
+      a1b306ce2341477eb7d1394055936020e2e1e2889ef02381b2265b57b37b991d sh || MANUAL=true
   fi
 fi
 
@@ -1182,17 +1274,8 @@ if $SUNSHINE; then
     sudo dnf copr enable -y lizardbyte/stable
     sudo dnf install -y Sunshine
   fi
-  # Needed for KMS capture on a Wayland desktop (Sunshine's own docs).
-  if [[ "$(getcap "$(readlink -f /usr/bin/sunshine)" 2>/dev/null)" != *cap_sys_admin* ]]; then
-    sudo setcap cap_sys_admin+p "$(readlink -f /usr/bin/sunshine)"
-  fi
-  systemctl --user enable app-dev.lizardbyte.app.Sunshine.service \
-    || echo "NOTE: enable Sunshine yourself: systemctl --user enable app-dev.lizardbyte.app.Sunshine.service"
-  # Moonlight's ports, from Sunshine's docs. The admin page (47990) stays local.
-  if firewall_up && ! firewall-cmd -q --permanent --query-port=47989/tcp; then
-    sudo firewall-cmd -q --permanent --add-port={47984,47989,48010}/tcp --add-port=47998-48000/udp
-    sudo firewall-cmd -q --reload
-  fi
+  echo "For KMS capture, check Sunshine's instructions. Setup leaves capabilities unchanged."
+  systemctl --user enable app-dev.lizardbyte.app.Sunshine.service
 fi
 
 if $LACT; then
@@ -1274,20 +1357,21 @@ EOF
   fi
   sudo systemctl enable --now btrfs-scrub.timer
 
-  # Fedora's desktop zone opens every port above 1024 to the network. Close that
-  # and keep only what this PC uses. This never runs twice, so ports opened by
-  # hand later stay open.
-  if ! firewall_up; then
-    echo "NOTE: firewalld isn't running, so the firewall was left unchanged."
-  elif firewall_tight; then
-    skip "firewall ports"
-  else
-    sudo firewall-cmd -q --permanent --add-service=kdeconnect --add-service=mdns
-    if $GAMING; then
-      sudo firewall-cmd -q --permanent --add-service=steam-streaming --add-service=steam-lan-transfer
-    fi
-    sudo firewall-cmd -q --permanent --remove-port=1025-65535/tcp --remove-port=1025-65535/udp
-    sudo firewall-cmd -q --reload
+  # Close Fedora Workstation's broad ranges without adding public exceptions.
+  if firewall_up; then
+    changed=false
+    for proto in tcp udp; do
+      if sudo firewall-cmd -q --permanent --query-port="1025-65535/$proto"; then
+        sudo firewall-cmd -q --permanent --remove-port="1025-65535/$proto"
+        changed=true
+      fi
+    done
+    if $changed; then sudo firewall-cmd -q --reload; fi
+  fi
+  if [[ -n $LAN ]]; then
+    fw_open 1714:1764/tcp 1714:1764/udp 5353/udp
+    if $GAMING; then fw_open 27031:27036/udp 27036:27037/tcp 27040/tcp; fi
+    if $SUNSHINE; then fw_open 47984/tcp 47989/tcp 48010/tcp 47998:48000/udp; fi
   fi
 
   # dnf downloads 3 packages at a time by default.
@@ -1317,7 +1401,7 @@ fi
 # 11. Snapshots before every dnf transaction (optional) --------------------
 # Bazzite gets rollback from its image updates; this is the closest fit for a
 # normal Fedora install. Root only: /home holds games and models, not system state.
-if $SNAPSHOTS && [[ "$(findmnt -no FSTYPE /)" == btrfs ]]; then
+if $SNAPSHOTS && root_btrfs; then
   step "Setting up system snapshots"
   need_pkgs snapper btrfs-assistant libdnf5-plugin-actions
 
@@ -1343,12 +1427,14 @@ fi
 
 # 12. x3d-mode helper (two-CCD X3D cache/frequency switch) ----------------
 # Needs BIOS: CPPC Dynamic Preferred Cores = Driver. Skipped on every other CPU.
-if x3d_gaming; then
+if x3d_gaming && ! x3d_active >/dev/null; then
+  note "X3D driver inactive. Set CPPC Dynamic Preferred Cores to Driver in the BIOS, reboot and rerun setup."
+elif x3d_gaming; then
   step "Installing x3d-mode helper"
 
   # Root-only setter: accepts exactly "cache" or "frequency", nothing else.
   put_file /usr/local/libexec/x3d-mode-set 0755 <<'EOF' || true
-#!/usr/bin/env bash
+#!/usr/bin/bash
 set -euo pipefail
 mode="${1:-}"
 case "$mode" in
@@ -1365,7 +1451,7 @@ for f in "${files[@]}"; do echo "$mode" > "$f"; done
 EOF
 
   # Allow your user to run only that setter, only with those two values, without a password.
-  # sudo -l can succeed with a cached password even without a NOPASSWD rule.
+  # A cached sudo password does not prove that GameMode can switch unattended.
   SUDOERS_RULE="$(id -un) ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
   if printf '%s\n' "$SUDOERS_RULE" | sudo cmp -s - /etc/sudoers.d/x3d-mode; then
     skip "x3d-mode sudo rule"
@@ -1373,7 +1459,8 @@ EOF
     if printf '%s\n' "$SUDOERS_RULE" | sudo visudo -cf - >/dev/null; then
       printf '%s\n' "$SUDOERS_RULE" | sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/x3d-mode
     else
-      echo "WARNING: sudoers rule failed validation; x3d-mode will ask for your password." >&2
+      echo "X3D sudo rule failed validation. GameMode hooks were not installed." >&2
+      exit 1
     fi
   fi
 
@@ -1408,8 +1495,8 @@ start=/usr/local/bin/x3d-mode game
 end=/usr/local/bin/x3d-mode dev
 script_timeout=10
 EOF
-  elif ! grep -q 'x3d-mode game' "$GM_INI"; then
-    echo "NOTE: $GM_INI exists; add these lines under [custom] yourself:"
+  elif ! x3d_hooks; then
+    echo "NOTE: $GM_INI exists. Check both lines under [custom]:"
     echo "  start=/usr/local/bin/x3d-mode game"
     echo "  end=/usr/local/bin/x3d-mode dev"
   fi
@@ -1423,6 +1510,8 @@ EOF
 park_cores=no
 pin_cores=no
 EOF
+  elif ! x3d_no_pinning; then
+    note "Check pin_cores=no and park_cores=no under [cpu] in $GM_INI."
   fi
 fi
 
@@ -1443,4 +1532,8 @@ if $MOK_PENDING; then
   echo " Next: reboot. At the blue MOK screen: Enroll MOK > Continue > Yes > enter your password."
 elif (( N_REBOOT > 0 )); then
   echo " Next: reboot to finish the items marked REBOOT above."
+fi
+if (( N_MISSING > 0 )) || $MANUAL; then
+  echo " Setup incomplete. Check the report and any manual steps above." >&2
+  exit 1
 fi

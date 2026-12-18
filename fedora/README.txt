@@ -37,11 +37,24 @@ Optional extras with flags (combine freely):
   bash fedora-setup.sh --lact       LACT: GPU fan curves, power limit, clocks
   bash fedora-setup.sh --sunshine --lact
 
+Sharing ports stay closed by setup unless you specify a trusted private LAN.
+Example for a home network (use your own subnet, requires Python 3 and tuning):
+  bash fedora-setup.sh --lan=192.168.1.0/24 --sunshine
+This scopes KDE Connect, discovery, Steam and Sunshine rules to the LAN.
+Review any older rules separately. Sunshine KMS capture may need manual setup.
+Setup leaves Linux capabilities unchanged.
+
+Downloaded installer scripts must match pinned SHA-256 hashes. If one
+changes, install the tool separately or use an updated release.
+Setup and check return nonzero for errors or incomplete work. A reboot
+notice alone is fine. After reboot, check again with the same flags.
+
 Only look, change nothing:   bash fedora-setup.sh --check
 Skip parts:                  --no-update  --no-dev  --no-gaming
                              --no-tuning  --no-snapshots
 
 Files the script writes, all in this folder:
+  .installer-*               temporary download, removed after use
   fedora-setup-guide.txt    the guide: Steam launch options, GameMode and X3D,
                             MangoHud, DLSS or FSR, Proton, snapshots, driver
                             updates, settings changed and how to undo them,

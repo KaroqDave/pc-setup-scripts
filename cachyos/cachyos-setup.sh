@@ -3,10 +3,11 @@
 # CachyOS already brings a tuned kernel, zram, its own Proton and most gaming
 # packages. This script checks that, then adds what a fresh install leaves out:
 #   the graphics stack for the card it finds (NVIDIA: module for every installed
-#   kernel, CUDA/OpenCL, VA-API; AMD: Mesa + ROCm), codecs, dev tools, Rust,
+#   kernel, CUDA/OpenCL, VA-API; AMD: firmware, Mesa and RADV), codecs, dev tools, Rust,
 #   VS Code, Cursor, Claude Code, OpenCode, Codex CLI, gaming apps, BBR, a firewall,
 #   monthly Btrfs checks, and a snapshot before and after every pacman run.
-#   On a two-CCD Ryzen X3D it also sets up the x3d-mode cache/frequency switch.
+#   AMD CPUs get microcode. Gaming adds X3D switching on supported two-CCD
+#   Ryzen CPUs. AMD graphics get ROCm with the dev tools.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
@@ -14,10 +15,11 @@
 #   --check         show what is installed/active and change nothing (no sudo needed)
 #   --guide         only write the instructions file (no sudo needed)
 #   --no-update     skip the full "pacman -Syu" at the start
-#   --no-dev        skip dev tools, Rust, VS Code, Cursor and the AI coding CLIs
-#   --no-gaming     skip gaming packages and the GameMode/shader/DLSS setup
+#   --no-dev        skip dev tools, AMD ROCm and the AI coding CLIs
+#   --no-gaming     skip gaming, 32-bit drivers, X3D hooks and shader cache
 #   --no-tuning     skip sysctl, audio, firewall, disk check and pacman settings
 #   --no-snapshots  skip snapper and the pre/post pacman snapshots
+#   --lan=CIDR      allow sharing from a private IPv4 subnet (default: none)
 #   --sunshine      also install Sunshine (stream games to Moonlight clients)
 #   --lact          also install LACT (GPU fan curves, power limit, clocks)
 set -euo pipefail
@@ -40,11 +42,13 @@ if [[ $OS_ID != cachyos ]] || ! command -v pacman >/dev/null 2>&1; then
 fi
 
 MODE=apply
+MANUAL=false
 UPDATE=true
 DEV=true
 GAMING=true
 TUNING=true
 SNAPSHOTS=true
+LAN=""
 SUNSHINE=false
 LACT=false
 for arg in "$@"; do
@@ -56,11 +60,29 @@ for arg in "$@"; do
     --no-gaming)    GAMING=false ;;
     --no-tuning)    TUNING=false ;;
     --no-snapshots) SNAPSHOTS=false ;;
+    --lan=*)        LAN="${arg#*=}"; [[ -n $LAN ]] || { echo "Missing LAN subnet" >&2; exit 1; } ;;
     --sunshine)     SUNSHINE=true ;;
     --lact)         LACT=true ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
+
+if [[ -n $LAN ]]; then
+  if ! $TUNING; then echo "--lan requires firewall tuning" >&2; exit 1; fi
+  # Only accept a single private subnet, never a public or catch-all rule.
+  LAN="$(python3 -I - "$LAN" <<'PYLAN'
+from ipaddress import IPv4Network
+import sys
+try:
+    net = IPv4Network(sys.argv[1])
+    if not any(net.subnet_of(IPv4Network(r)) for r in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError
+except ValueError:
+    sys.exit("Use a private IPv4 network, for example --lan=192.168.1.0/24")
+print(net)
+PYLAN
+)"
+fi
 
 # Installers put their tools here; check them even in a shell that predates them.
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
@@ -89,7 +111,15 @@ pkg_ver()   { pacman -Q "$1" 2>/dev/null | awk '{print $2}' | sed 's/^[0-9]*://;
 # --check then still shows the thing as MISSING.
 need_pkgs() {
   local missing=() install=() p
-  mapfile -t missing < <(pacman -T "$@")
+  # pacman -T returns 127 for unsatisfied dependencies. Other errors must
+  # not look like an empty list of missing packages.
+  local result rc=0
+  result="$(pacman -T "$@")" || rc=$?
+  if (( rc != 0 && rc != 127 )) || { (( rc == 127 )) && [[ -z $result ]]; }; then
+    echo "pacman could not check dependencies (exit $rc)." >&2
+    return 1
+  fi
+  if [[ -n $result ]]; then mapfile -t missing <<< "$result"; fi
   if (( ${#missing[@]} == 0 )); then
     skip "packages ($*)"
     return 0
@@ -157,44 +187,30 @@ need_aur() {
   fi
 }
 
-# paru and yay keep every package they build (the download and the built
-# package) in ~/.cache/paru or ~/.cache/yay. Remove what this run added there,
-# dependencies included, so nothing is left outside the script's folder. Build
-# folders that were there before are left alone, and the helper downloads again
-# when the package updates.
-AUR_LEFTOVERS=()
-aur_cleanup() {
-  local d
-  for d in "${AUR_LEFTOVERS[@]}"; do
-    if [[ -n $d ]]; then rm -rf -- "$d" 2>/dev/null || true; fi
-  done
-  AUR_LEFTOVERS=()
-}
-trap aur_cleanup EXIT   # also when the run is stopped during a build
+# Isolate builds so concurrent paru or yay sessions keep their own files.
+aur_install() (
+  local cache
+  cache="$(mktemp -d "$(dirname "$SCRIPT_PATH")/.aur-XXXXXXXX")" || return 1
+  trap 'rm -rf -- "$cache"' EXIT
+  export XDG_CACHE_HOME="$cache"
+  # Keep the helper interactive so the user can inspect the build recipe.
+  "$AUR_HELPER" -S --needed "$1"
+)
 
-aur_install() {
-  local pkg="$1" cache builds d existed=false rc=0
-  local -A had=()
-  cache="${XDG_CACHE_HOME:-$HOME/.cache}/$AUR_HELPER"
-  builds="$cache"; if [[ $AUR_HELPER == paru ]]; then builds="$cache/clone"; fi
-  if [[ -e $cache ]]; then
-    existed=true
-    for d in "$builds"/*; do had[$d]=1; done
-  else
-    AUR_LEFTOVERS+=("$cache")
+# Verify the entire vendor bootstrap before executing any of it. A changed
+# bootstrap needs a new reviewed hash. Keep the temporary file private.
+verified_installer() (
+  local url="$1" digest="$2" file
+  shift 2
+  file="$(mktemp "$(dirname "$SCRIPT_PATH")/.installer-XXXXXXXX")" || exit 1
+  trap 'rm -f -- "$file"' EXIT
+  curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$file" || exit 1
+  if [[ $(sha256sum < "$file") != "$digest  -" ]]; then
+    echo "Installer checksum changed at $url. Skipped. Check for a newer setup release." >&2
+    exit 1
   fi
-  case $AUR_HELPER in
-    paru) paru -S --needed --noconfirm --skipreview "$pkg" || rc=$? ;;
-    yay)  yay -S --needed --noconfirm --answerdiff None --answerclean None "$pkg" || rc=$? ;;
-  esac
-  if $existed; then
-    for d in "$builds"/*; do
-      if [[ -e $d && -z ${had[$d]:-} ]]; then AUR_LEFTOVERS+=("$d"); fi
-    done
-  fi
-  aur_cleanup
-  return "$rc"
-}
+  "$1" "$file" "${@:2}"
+)
 
 # Writes stdin to a root-owned file. Returns 0 if the file changed, 1 if it was
 # already correct, so callers can reload a service only when needed:
@@ -203,13 +219,16 @@ aur_install() {
 put_file() {
   local path="$1" mode="${2:-0644}" content
   content="$(cat; printf x)"
-  if [[ -r "$path" ]] && [[ "$(cat "$path"; printf x)" == "$content" ]]; then
+  if [[ -r $path && ! -L $path && $(stat -c '%u:%g:%a' "$path") == "0:0:${mode#0}" ]] &&
+     [[ "$(cat "$path"; printf x)" == "$content" ]]; then
     skip "$path"
     return 1
   fi
-  sudo install -d -m 0755 "$(dirname "$path")"
-  printf '%s' "${content%x}" | sudo tee "$path" >/dev/null
-  sudo chmod "$mode" "$path"
+  # Callers use this function in conditionals, where Bash ignores errexit.
+  if ! printf '%s' "${content%x}" | sudo install -D -m "$mode" -o root -g root /dev/stdin "$path"; then
+    echo "Could not install $path" >&2
+    exit 1
+  fi
   return 0
 }
 
@@ -218,29 +237,39 @@ put_file() {
 # Windows and Fedora scripts do it. NVIDIA wins, so a Ryzen or Intel iGPU next to a
 # GeForce card does not count. AMD next to Intel is either a Ryzen iGPU with an
 # Arc card or an Intel iGPU with a Radeon: there the card the firmware starts the
-# screen on (boot_vga) decides, and AMD if that's unknown.
+# screen on (boot_vga) decides, except for a detected discrete Navi 48.
 detect_gpu() {
   local d v ids="" boot=""
   for d in /sys/bus/pci/devices/*; do
-    [[ "$(cat "$d/class" 2>/dev/null)" == 0x03* ]] || continue
-    v="$(cat "$d/vendor")"
+    [[ -r $d/class && $(<"$d/class") == 0x03* ]] || continue
+    v="$(<"$d/vendor")"
     ids+=" $v"
-    if [[ "$(cat "$d/boot_vga" 2>/dev/null)" == 1 ]]; then boot="$v"; fi
+    if [[ -r $d/boot_vga && $(<"$d/boot_vga") == 1 ]]; then boot="$v"; fi
+    if [[ $v == 0x1002 && $(<"$d/device") == 0x7550 ]]; then
+      RADEON_PCI="${d##*/}"
+    fi
   done
-  if [[ $ids == *0x10de* ]]; then echo nvidia
+  if [[ $ids == *0x10de* ]]; then GPU=nvidia
+  elif [[ -n $RADEON_PCI ]]; then GPU=amd
   elif [[ $ids == *0x1002* && $ids == *0x8086* ]]; then
-    if [[ $boot == 0x8086 ]]; then echo intel; else echo amd; fi
-  elif [[ $ids == *0x1002* ]]; then echo amd
-  elif [[ $ids == *0x8086* ]]; then echo intel
-  else echo other; fi
+    if [[ $boot == 0x8086 ]]; then GPU=intel; else GPU=amd; fi
+  elif [[ $ids == *0x1002* ]]; then GPU=amd
+  elif [[ $ids == *0x8086* ]]; then GPU=intel
+  else GPU=other; fi
 }
-GPU="$(detect_gpu)"
+RADEON_PCI=""
+detect_gpu
 # STEAM_GPU: the graphics libraries Steam needs, installed before it so pacman
 # never has to pick a Vulkan driver by itself. Without a known card (a VM, a
 # server GPU) that's Mesa's software Vulkan, not some other vendor's driver.
 case $GPU in
   nvidia) GPU_LABEL="NVIDIA";  STEAM_GPU=(lib32-nvidia-utils) ;;
-  amd)    GPU_LABEL="AMD";     STEAM_GPU=(lib32-mesa lib32-vulkan-radeon) ;;
+  amd)
+    GPU_LABEL="AMD"
+    if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
+    STEAM_GPU=(lib32-mesa lib32-vulkan-radeon)
+    ROCM_PACKAGES=(rocm-hip-runtime rocm-opencl-runtime rocminfo)
+    ;;
   intel)  GPU_LABEL="Intel";   STEAM_GPU=(lib32-mesa lib32-vulkan-intel) ;;
   *)      GPU_LABEL="no NVIDIA, AMD or Intel graphics found"
           STEAM_GPU=(vulkan-swrast lib32-mesa lib32-vulkan-swrast) ;;
@@ -262,7 +291,18 @@ CACHY_DLSS=/usr/bin/dlss-swapper
 x3d_cpu()      { [[ "$(grep -m1 '^model name' /proc/cpuinfo)" =~ [79]9[05]0X3D([^0-9A-Z]|$) ]]; }
 cpu_name()     { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
 x3d_active()   { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
-x3d_nopasswd() { sudo -n -l /usr/local/libexec/x3d-mode-set cache; }
+amd_cpu()      { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
+x3d_gaming()   { $GAMING && x3d_cpu; }
+x3d_hooks() {
+  local file="$HOME/.config/gamemode.ini"
+  grep -Eq '^start[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode game[[:space:]]*$' "$file" &&
+    grep -Eq '^end[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode dev[[:space:]]*$' "$file"
+}
+x3d_no_pinning() {
+  local file="$HOME/.config/gamemode.ini"
+  grep -Eq '^pin_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file" &&
+    grep -Eq '^park_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file"
+}
 in_file()      { grep -q "$1" "$2" 2>/dev/null; }
 sysctl_is()    { [[ "$(sysctl -n "$1" 2>/dev/null)" == "$2" ]]; }
 sysctl_min()   { local v; v="$(sysctl -n "$1" 2>/dev/null)"; [[ $v =~ ^[0-9]+$ ]] && (( v >= $2 )); }
@@ -374,27 +414,27 @@ zram_info() {
 subid_ok()      { grep -q "^$USER:" /etc/subuid 2>/dev/null && grep -q "^$USER:" /etc/subgid 2>/dev/null; }
 distrobox_ok()  { have distrobox && have podman && subid_ok; }
 
-# Firewall ports: firewalld or ufw, whichever runs. Under ufw each set of rules
-# carries LABEL as its comment and is added only once, so ports you close by hand
-# stay closed.  fw_open LABEL PORT/PROTO...   (ranges as 1714:1764/tcp)
+# Source-bound exceptions only. --lan has already validated the network.
 fw_open() {
-  local label="$1" p changed=false; shift
+  local p port proto rule changed=false
+  [[ -n $LAN ]] || return 0
   if firewalld_on; then
     for p in "$@"; do
-      if ! sudo firewall-cmd -q --permanent --query-port="${p/:/-}"; then
-        sudo firewall-cmd -q --permanent --add-port="${p/:/-}"
+      port="${p%/*}"; proto="${p#*/}"
+      rule="rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=$proto accept"
+      if ! sudo firewall-cmd -q --permanent --query-rich-rule="$rule"; then
+        sudo firewall-cmd -q --permanent --add-rich-rule="$rule"
         changed=true
       fi
     done
-    if $changed; then sudo firewall-cmd -q --reload; else skip "firewall: $label"; fi
+    if $changed; then sudo firewall-cmd -q --reload; else skip "sharing with $LAN ($*)"; fi
   elif ufw_on; then
-    if sudo env LC_ALL=C ufw status | grep -qF "# $label"; then
-      skip "firewall: $label"
-    else
-      for p in "$@"; do sudo ufw allow "$p" comment "$label" >/dev/null; done
-    fi
+    for p in "$@"; do
+      sudo ufw allow from "$LAN" to any port "${p%/*}" proto "${p#*/}" comment "PC setup LAN"
+    done
   else
-    note "no firewall is running, so nothing to open for $label."
+    echo "Cannot allow sharing with $LAN without an active firewall." >&2
+    exit 1
   fi
 }
 
@@ -431,6 +471,12 @@ report() {
 
   group "Base system"
   item "CachyOS system settings (cachyos-settings)" pkg_ok cachyos-settings
+  if amd_cpu; then
+    item "AMD CPU microcode package" pkg_ok amd-ucode
+    if [[ -r /sys/devices/system/cpu/amd_pstate/status ]]; then
+      row INFO "AMD P-State: $(</sys/devices/system/cpu/amd_pstate/status)"
+    fi
+  fi
   if running_kernel_ok; then pass "Running an installed kernel"
   else wait_reboot "Running an installed kernel (it was updated)"; fi
   row INFO "Packages: $(repo_level)"
@@ -455,11 +501,24 @@ report() {
       ;;
     amd)
       group "AMD graphics (Mesa $(pkg_ver mesa))"
-      item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
+      # The Ryzen iGPU can load amdgpu even when the discrete GPU is unbound.
+      if [[ -n $RADEON_PCI ]]; then
+        item "Navi 48 bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
+      else
+        item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
+      fi
+      item "AMD GPU firmware" pkg_ok linux-firmware-amdgpu
+      item "Mesa OpenGL" pkg_ok mesa
+      item "Vulkan diagnostic tools" pkg_ok vulkan-tools
       item "Vulkan driver (RADV)" pkg_ok vulkan-radeon
       if $GAMING; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
       item "Video acceleration (VA-API)" pkg_ok libva-mesa-driver
-      item "ROCm runtime (HIP, OpenCL)" pkg_ok rocm-hip-runtime rocm-opencl-runtime rocminfo rocm-smi-lib
+      if $DEV; then
+        item "ROCm runtime (HIP, OpenCL)" pkg_ok "${ROCM_PACKAGES[@]}"
+        if [[ ! -r /dev/kfd || ! -w /dev/kfd ]]; then
+          row INFO "ROCm needs access to /dev/kfd. Check rocminfo after reboot."
+        fi
+      fi
       ;;
     intel)
       group "Intel graphics (Mesa $(pkg_ver mesa))"
@@ -512,18 +571,20 @@ report() {
     if [[ $GPU == nvidia ]]; then item "dlss-swapper" have dlss-swapper; fi
     item "ntsync" test -e /dev/ntsync
     item "DualSense touchpad ignored on the desktop" test -e /etc/udev/rules.d/71-dualsense-touchpad.rules
-    item "Bluetooth fast connect" in_file '^FastConnectable = true' /etc/bluetooth/main.conf
+    if [[ -f /etc/bluetooth/main.conf ]]; then
+      item "Bluetooth fast connect" in_file '^FastConnectable = true' /etc/bluetooth/main.conf
+    fi
     item "16 GB shader cache" in_file "^$SHADER_LINE\$" "$SHADER_CONF"
-    if x3d_cpu; then
-      item "GameMode switches X3D mode" in_file 'x3d-mode game' "$HOME/.config/gamemode.ini"
-      item "GameMode leaves all cores available" in_file '^pin_cores=no' "$HOME/.config/gamemode.ini"
+    if x3d_gaming; then
+      item "GameMode switches X3D mode on start and exit" x3d_hooks
+      item "GameMode leaves all cores available" x3d_no_pinning
     fi
   fi
 
-  if x3d_cpu; then
+  if x3d_gaming; then
     group "Ryzen X3D"
     item "x3d-mode helper" have x3d-mode
-    item "x3d-mode runs without a password" x3d_nopasswd
+    item "x3d-mode setter" test -x /usr/local/libexec/x3d-mode-set
     item "X3D driver active (BIOS CPPC = Driver)" x3d_active
   fi
 
@@ -531,6 +592,8 @@ report() {
     group "System tuning"
     live "BBR congestion control" "$SYSCTL_CONF" sysctl_is net.ipv4.tcp_congestion_control bbr
     live "File-watcher limit" "$SYSCTL_CONF" sysctl_min fs.inotify.max_user_instances 8192
+    if systemctl -q is-active fstrim.timer; then row INFO "Periodic SSD TRIM active"
+    else row INFO "Check discard mount options or fstrim.timer for SSD TRIM"; fi
     row INFO "zram swap: $(zram_info) (set by CachyOS)"
     item "Audio devices stay awake" test -e /etc/wireplumber/wireplumber.conf.d/51-disable-suspension.conf
     item "Wine audio crackle fix" test -e /etc/pipewire/pipewire-pulse.conf.d/wine_gaming.conf
@@ -558,8 +621,14 @@ report() {
   fi
 
   group "Optional"
-  extra "Sunshine game streaming" "add with --sunshine" have sunshine
-  extra "LACT GPU control" "add with --lact" have lact
+  if $SUNSHINE; then item "Sunshine game streaming" have sunshine
+  else extra "Sunshine game streaming" "add with --sunshine" have sunshine; fi
+  if $LACT; then
+    item "LACT GPU control" have lact
+    item "LACT service running" systemctl -q is-active lactd
+  else
+    extra "LACT GPU control" "add with --lact" have lact
+  fi
 
   printf '\n Summary: %d OK, %d missing, %d waiting for a reboot\n' "$N_OK" "$N_MISSING" "$N_REBOOT"
 }
@@ -577,7 +646,7 @@ write_guide() {
     printf 'Check the system:   bash %s --check\n' "$SCRIPT_PATH"
     printf 'Written for: %s\nGraphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
     local s2="GameMode" s5="Upscaling"
-    if x3d_cpu; then s2="GameMode and X3D"; fi
+    if x3d_gaming; then s2="GameMode and X3D"; fi
     case $GPU in
       nvidia) s5="DLSS and Smooth Motion" ;;
       amd)    s5="FSR upscaling" ;;
@@ -620,7 +689,12 @@ EOF
 
 EOF
       ;;
-      amd) cat <<'EOF'
+      amd)
+        if [[ -n $RADEON_PCI ]]; then
+          printf '  If a Vulkan game uses the Ryzen iGPU, select the Radeon for that game:\n'
+          printf '    DRI_PRIME=pci-%s! gamemoderun mangohud %%command%%\n\n' "${RADEON_PCI//[:.]/_}"
+        fi
+        cat <<'EOF'
   Games with FSR 3.1, upgraded to FSR 4 (section 5):
     PROTON_FSR4_UPGRADE=1 gamemoderun mangohud %command%
 
@@ -641,14 +715,15 @@ Put your monitor's resolution and refresh rate in for 3840, 2160 and 240.
 
 
 EOF
-    if x3d_cpu; then cat <<'EOF'
+    if x3d_gaming; then cat <<'EOF'
 2. GAMEMODE AND X3D
 -------------------
 "gamemoderun" does the following while a game runs, then undoes it on exit:
   - switches the X3D CPU to cache mode (x3d-mode game)
   - sets the CPU governor to performance
 
-Check that it works, while a game is running:
+Set CPPC Dynamic Preferred Cores to Driver in the BIOS. If the driver is
+inactive, reboot and rerun setup. While a game is running:
   gamemoded -s      should say "gamemode is active"
   x3d-mode          should say "x3d-mode: cache"
 
@@ -871,8 +946,9 @@ EOF
 Streams your desktop and games to Moonlight on another device.
   1. Open https://localhost:47990 straight away and create the admin login.
   2. In Moonlight, add this PC and enter the PIN into the web page.
-The script opens the streaming ports in the firewall. The admin page stays
-available only on this PC.
+Use --lan with your trusted subnet for streaming ports. Keep the admin
+page local. For KMS capture, follow Sunshine's instructions if needed.
+Setup does not grant system administrator capabilities to Sunshine.
 
 
 11. SNAPSHOTS AND DISK CHECKS
@@ -964,6 +1040,15 @@ If --check still shows it as MISSING, Flathub hasn't published it yet.
 EOF
       fi
     ;;
+    amd) cat <<'EOF'
+
+AMD: update the kernel, firmware, Mesa and RADV together with pacman -Syu.
+Reboot after kernel or microcode changes. Verify the Vulkan devices with
+vulkaninfo --summary. Use vainfo to check hardware video acceleration.
+For local AI, run rocminfo after installing the dev tools. Look for a GPU
+agent (gfx1201 on an RX 9070 XT). A CPU agent alone does not confirm GPU use.
+EOF
+    ;;
     *) cat <<'EOF'
 
 The graphics driver is part of the kernel and of Mesa, so it updates with the
@@ -997,12 +1082,12 @@ EOF
       [[ -e ${f%%:*} ]] && printf '  %s\n      %s\n' "${f%%:*}" "${f#*:}"
     done
     printf '  %s\n      16 GB shader cache, up from the 1 GB default\n' "${SHADER_CONF/#$HOME/\~}"
-    if x3d_cpu; then
+    if x3d_gaming; then
       printf '  ~/.config/gamemode.ini\n      X3D switching ([custom]) and core pinning, which is off ([cpu])\n'
     fi
     printf '  ~/.config/MangoHud/MangoHud.conf\n      what the MangoHud overlay shows\n'
     # Listed without checking: /etc/sudoers.d can't be read without sudo.
-    if x3d_cpu; then cat <<'EOF'
+    if x3d_gaming; then cat <<'EOF'
   /etc/sudoers.d/x3d-mode
       lets x3d-mode switch the X3D mode without asking for your password
   /usr/local/bin/x3d-mode and /usr/local/libexec/x3d-mode-set
@@ -1012,12 +1097,12 @@ EOF
     printf '\nThese are undone with a command instead:\n'
     if firewalld_on; then cat <<'EOF'
   Firewall ports the script opened (firewalld):
-      sudo firewall-cmd --permanent --list-ports
-      sudo firewall-cmd --permanent --remove-port=<port/proto>
+      sudo firewall-cmd --permanent --list-rich-rules
+      sudo firewall-cmd --permanent --remove-rich-rule='<exact rule>'
       sudo firewall-cmd --reload
 EOF
     else cat <<'EOF'
-  Firewall rules the script added (each has a comment saying what it's for):
+  Firewall rules the script added (look for the selected LAN subnet):
       sudo ufw status numbered
       sudo ufw delete <number>
 EOF
@@ -1040,34 +1125,29 @@ EOF
       sudo systemctl disable --now paccache.timer
   10 parallel downloads: set ParallelDownloads back in /etc/pacman.conf
 
-Firewall: incoming connections are blocked, except KDE Connect, local device
-discovery (mDNS), and Steam's local streaming and game transfers. Connections
-you start, such as joining an online game, aren't affected, and neither is
-anything you open on this PC. To let other devices reach a server on this PC,
-for example a dev server or a game you host, open its port:
-EOF
-    if firewalld_on; then
-      printf '  sudo firewall-cmd --permanent --add-port=3000/tcp\n  sudo firewall-cmd --reload\n'
-    else
-      printf '  sudo ufw allow 3000/tcp\n'
-    fi
-    cat <<'EOF'
+Firewall tuning enables inbound blocking when needed. Review any older
+allow rules in ufw or firewalld. Existing rules remain in place.
 
 Left as CachyOS sets them (cachyos-settings and its kernel): zram, swappiness,
 disk write flushing, I/O schedulers, the CPU scheduler, and vm.max_map_count.
 
 
+To allow KDE Connect, local discovery and selected
+gaming or Sunshine ports, specify a trusted subnet like --lan=192.168.1.0/24.
+Existing exceptions are unchanged. Review those separately on public Wi-Fi.
+
 15. DEV TOOLS, AUR AND DISTROBOX
 --------------------------------
+Vendor installer scripts are checked against pinned SHA-256 hashes. If one
+changes, use an updated setup release or install that tool independently.
 Skip all of this with --no-dev. It covers the compilers, Python with uv, Rust,
 Node.js, GitHub CLI, VS Code, Cursor, Claude Code, OpenCode, Codex CLI and
 Distrobox.
 
 VS Code and Cursor come from CachyOS's repos when they have them, otherwise
 from the AUR (built by paru). AUR packages are written by users, not checked by
-Arch or CachyOS; "paru" updates them together with the system. After each AUR
-install the script removes the build files it added to ~/.cache/paru (the
-download and the built package); paru downloads again when a package updates.
+Arch or CachyOS. Run paru to update them with the system. The script gives
+each AUR install a temporary cache next to the script and removes it on exit.
 
 Python: pip refuses to install into the system Python (Arch protects it). Use
 uv instead:
@@ -1076,8 +1156,8 @@ uv instead:
 
 Distrobox runs another Linux distro in a container that feels like part of your
 desktop. It shares your home folder, GUI, audio and USB devices, so it is useful
-when a tool only supports Ubuntu or Fedora. Nothing inside the box touches the
-host system.
+when a tool only supports Ubuntu or Fedora. Programs inside the box can edit
+shared files, including your home folder.
 
 EOF
     if [[ $GPU == nvidia ]]; then
@@ -1121,6 +1201,8 @@ Energy, so it doesn't benefit. To undo it, remove FastConnectable from
 
 17. CURRENT SYSTEM STATE
 ------------------------
+Setup and check return nonzero for missing or failed steps. Reboot alone
+does not count as a failure. Guide mode only reports file creation.
 OK = working   MISSING = not set up   REBOOT = takes effect after a reboot
 off = optional and not installed   INFO = what CachyOS has, for reference
 
@@ -1155,16 +1237,20 @@ report
 # 1. System update --------------------------------------------------------
 if $UPDATE; then
   step "Updating the system"
-  # The keyrings first, so packages signed with new keys don't fail the update.
-  KEYRINGS=(archlinux-keyring)
-  if pkg_ok cachyos-keyring; then KEYRINGS+=(cachyos-keyring); fi
-  sudo pacman -Sy --needed --noconfirm "${KEYRINGS[@]}"
-  sudo pacman -Su --noconfirm
+  sudo pacman -Syu --noconfirm
 fi
 
 # 2. CachyOS's own tuning (zram, sysctl, udev rules), normally there already ---
 step "Checking CachyOS's system settings"
 need_pkgs cachyos-settings
+if amd_cpu; then
+  if ! pkg_ok amd-ucode; then
+    need_pkgs amd-ucode
+    if pkg_ok amd-ucode; then note "Reboot to load the AMD CPU microcode."; fi
+  else
+    skip "AMD CPU microcode"
+  fi
+fi
 
 # 3. Graphics stack for the card found ---------------------------------------
 case $GPU in
@@ -1233,10 +1319,13 @@ nvidia)
   fi
   ;;
 amd)
-  # ROCm is AMD's CUDA counterpart for local AI tools.
-  step "Checking the AMD graphics stack and installing the ROCm runtime"
-  need_pkgs mesa vulkan-radeon libva-mesa-driver \
-    rocm-hip-runtime rocm-opencl-runtime rocminfo rocm-smi-lib nvtop
+  step "Checking Radeon firmware, Mesa and RADV"
+  # Mesa provides libva-mesa-driver on current CachyOS.
+  need_pkgs linux-firmware-amdgpu mesa vulkan-radeon vulkan-tools nvtop
+  if $DEV; then
+    step "Installing ROCm for local AI"
+    need_pkgs "${ROCM_PACKAGES[@]}"
+  fi
   ;;
 intel)
   step "Checking the Intel graphics stack"
@@ -1303,19 +1392,26 @@ if $DEV; then
     skip "Claude Code"
   else
     step "Installing Claude Code"
-    curl -fsSL https://claude.ai/install.sh | bash
+    if pkg_avail claude-code; then need_pkgs claude-code
+    else verified_installer https://claude.ai/install.sh \
+      2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44 bash || MANUAL=true
+    fi
   fi
   if have opencode; then
     skip "OpenCode"
   else
     step "Installing OpenCode"
-    curl -fsSL https://opencode.ai/install | bash
+    if pkg_avail opencode; then need_pkgs opencode
+    else verified_installer https://opencode.ai/install \
+      d29b6c2dd5b05c554f9fdf30641f94f5ecdd595ceaafa91b74fa5b352800004a bash || MANUAL=true
+    fi
   fi
   if have codex; then
     skip "Codex CLI"
   else
     step "Installing Codex CLI"
-    curl -fsSL https://chatgpt.com/codex/install.sh | sh
+    verified_installer https://chatgpt.com/codex/install.sh \
+      a1b306ce2341477eb7d1394055936020e2e1e2889ef02381b2265b57b37b991d sh || MANUAL=true
   fi
 fi
 
@@ -1360,7 +1456,11 @@ if $GAMING; then
   # NVIDIA driver and Mesa. Set for the whole session as NVIDIA's README advises:
   # an app that sets it alone can make others wipe it.
   mkdir -p "$HOME/.config/environment.d"
-  printf '%s\n' "$SHADER_LINE" > "$SHADER_CONF"
+  if in_file "^$SHADER_LINE\$" "$SHADER_CONF"; then
+    skip "shader cache"
+  else
+    printf '%s\n' "$SHADER_LINE" > "$SHADER_CONF"
+  fi
 
   # MangoHud's defaults leave out 1% lows and temperatures. Written only once,
   # because GOverlay and the user edit this file.
@@ -1499,22 +1599,20 @@ EOF
   # Firewall: block incoming connections, keep what this PC uses. CachyOS turns
   # ufw on; this sets it up only if no firewall runs or ufw lets everything in.
   if ! firewall_on; then
+    if [[ -n ${SSH_CONNECTION:-} ]] || systemctl -q is-active sshd; then
+      echo "Configure inbound SSH access before enabling ufw, or use --no-tuning." >&2
+      exit 1
+    fi
     need_pkgs ufw
     sudo ufw default deny incoming >/dev/null
     sudo ufw default allow outgoing >/dev/null
-    if systemctl -q is-enabled sshd 2>/dev/null; then
-      sudo ufw allow 22/tcp comment "SSH" >/dev/null
-    fi
     sudo ufw --force enable
     sudo systemctl enable --now ufw
   fi
-  if have kdeconnectd || pkg_ok kdeconnect; then
-    fw_open "KDE Connect" 1714:1764/tcp 1714:1764/udp
-  fi
-  fw_open "mDNS device discovery" 5353/udp
-  if $GAMING; then
-    fw_open "Steam Remote Play" 27031:27036/udp 27036:27037/tcp
-    fw_open "Steam LAN game transfers" 27040/tcp
+  if [[ -n $LAN ]]; then
+    if have kdeconnectd || pkg_ok kdeconnect; then fw_open 1714:1764/tcp 1714:1764/udp; fi
+    fw_open 5353/udp
+    if $GAMING; then fw_open 27031:27036/udp 27036:27037/tcp 27040/tcp; fi
   fi
 
   # Faster updates: pacman downloads 5 packages at a time by default.
@@ -1541,10 +1639,9 @@ if $SUNSHINE; then
   step "Installing Sunshine"
   need_aur "Sunshine" sunshine sunshine sunshine-bin
   if have sunshine; then
-    # Needed for KMS capture on a Wayland desktop (Sunshine's own docs).
-    if [[ "$(getcap "$(readlink -f "$(command -v sunshine)")" 2>/dev/null)" != *cap_sys_admin* ]]; then
-      sudo setcap cap_sys_admin+p "$(readlink -f "$(command -v sunshine)")"
-    fi
+    # Sunshine may be a user-controlled command on PATH. Never grant that
+    # executable CAP_SYS_ADMIN automatically.
+    note "For KMS capture, check Sunshine's setup instructions."
     # The user service was renamed in newer Sunshine releases; enable whichever exists.
     SUNSHINE_UNIT=""
     for u in app-dev.lizardbyte.app.Sunshine.service sunshine.service; do
@@ -1553,17 +1650,24 @@ if $SUNSHINE; then
     if [[ -n $SUNSHINE_UNIT ]]; then
       systemctl --user enable "$SUNSHINE_UNIT"
     else
-      note "enable Sunshine's user service yourself (systemctl --user list-unit-files | grep -i sunshine)."
+      note "Sunshine user service not found. Check the package instructions."
+      MANUAL=true
     fi
     # Moonlight's ports, from Sunshine's docs. The admin page (47990) stays local.
-    fw_open "Sunshine" 47984/tcp 47989/tcp 48010/tcp 47998:48000/udp
+    if [[ -n $LAN ]]; then fw_open 47984/tcp 47989/tcp 48010/tcp 47998:48000/udp; fi
   fi
 fi
 
 if $LACT; then
   step "Installing LACT"
   need_aur "LACT" lact lact lact
-  if have lact && ! systemctl -q is-enabled lactd 2>/dev/null; then sudo systemctl enable --now lactd; fi
+  if have lact; then
+    if systemctl -q is-enabled lactd && systemctl -q is-active lactd; then
+      skip "LACT service"
+    else
+      sudo systemctl enable --now lactd
+    fi
+  fi
 fi
 
 # 11. Snapshots before and after every pacman run (optional) -----------------
@@ -1578,7 +1682,8 @@ if $SNAPSHOTS && root_btrfs; then
     sudo snapper -c root set-config \
       TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=20 NUMBER_LIMIT_IMPORTANT=10
   else
-    note "snapper couldn't set up /. Set it up in Btrfs Assistant > Snapper > Settings."
+    echo "Snapper could not configure /. Check Btrfs Assistant > Snapper > Settings, then rerun setup." >&2
+    exit 1
   fi
   # After the config exists: snap-pac's hooks need it.
   need_pkgs snap-pac
@@ -1616,12 +1721,14 @@ fi
 
 # 12. x3d-mode helper (two-CCD X3D cache/frequency switch) ----------------
 # Needs BIOS: CPPC Dynamic Preferred Cores = Driver. Skipped on every other CPU.
-if x3d_cpu; then
+if x3d_gaming && ! x3d_active >/dev/null; then
+  note "X3D driver inactive. Set CPPC Dynamic Preferred Cores to Driver in the BIOS, reboot and rerun setup."
+elif x3d_gaming; then
   step "Installing x3d-mode helper"
 
   # Root-only setter: accepts exactly "cache" or "frequency", nothing else.
   put_file /usr/local/libexec/x3d-mode-set 0755 <<'EOF' || true
-#!/usr/bin/env bash
+#!/usr/bin/bash
 set -euo pipefail
 mode="${1:-}"
 case "$mode" in
@@ -1638,15 +1745,16 @@ for f in "${files[@]}"; do echo "$mode" > "$f"; done
 EOF
 
   # Allow your user to run only that setter, only with those two values, without a password.
-  if x3d_nopasswd >/dev/null 2>&1; then
+  # A cached sudo password does not prove that GameMode can switch unattended.
+  SUDOERS_RULE="$(id -un) ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
+  if printf '%s\n' "$SUDOERS_RULE" | sudo cmp -s - /etc/sudoers.d/x3d-mode; then
     skip "x3d-mode sudo rule"
   else
-    # Checked and written straight from memory: no temp file anywhere.
-    SUDOERS_RULE="$USER ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
     if printf '%s\n' "$SUDOERS_RULE" | sudo visudo -cf - >/dev/null; then
       printf '%s\n' "$SUDOERS_RULE" | sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/x3d-mode
     else
-      echo "WARNING: sudoers rule failed validation; x3d-mode will ask for your password." >&2
+      echo "X3D sudo rule failed validation. GameMode hooks were not installed." >&2
+      exit 1
     fi
   fi
 
@@ -1672,32 +1780,32 @@ echo "x3d-mode: $(cat "${files[0]}")"
 EOF
 
   # GameMode hook: cache mode while a game runs, back to frequency after.
-  if $GAMING; then
-    GM_INI="$HOME/.config/gamemode.ini"
-    mkdir -p "$HOME/.config"
-    if [[ ! -f "$GM_INI" ]]; then
-      cat > "$GM_INI" <<'EOF'
+  GM_INI="$HOME/.config/gamemode.ini"
+  mkdir -p "$HOME/.config"
+  if [[ ! -f "$GM_INI" ]]; then
+    cat > "$GM_INI" <<'EOF'
 [custom]
 start=/usr/local/bin/x3d-mode game
 end=/usr/local/bin/x3d-mode dev
 script_timeout=10
 EOF
-    elif ! grep -q 'x3d-mode game' "$GM_INI"; then
-      echo "NOTE: $GM_INI exists; add these lines under [custom] yourself:"
-      echo "  start=/usr/local/bin/x3d-mode game"
-      echo "  end=/usr/local/bin/x3d-mode dev"
-    fi
-    # GameMode pins by default and only auto-detects the 7900X3D/7950X3D, so turn it
-    # off outright. Limited to the 16 V-Cache threads, Helldivers 2 kept dropping GPU
-    # usage. Cache mode still favours those cores. To try it: pin_cores=0-7,16-23
-    if ! grep -q '^\[cpu\]' "$GM_INI"; then
-      cat >> "$GM_INI" <<'EOF'
+  elif ! x3d_hooks; then
+    echo "NOTE: $GM_INI exists. Check both lines under [custom]:"
+    echo "  start=/usr/local/bin/x3d-mode game"
+    echo "  end=/usr/local/bin/x3d-mode dev"
+  fi
+  # GameMode pins by default and only auto-detects the 7900X3D/7950X3D, so turn it
+  # off outright. Limited to the 16 V-Cache threads, Helldivers 2 kept dropping GPU
+  # usage. Cache mode still favours those cores. To try it: pin_cores=0-7,16-23
+  if ! grep -q '^\[cpu\]' "$GM_INI"; then
+    cat >> "$GM_INI" <<'EOF'
 
 [cpu]
 park_cores=no
 pin_cores=no
 EOF
-    fi
+  elif ! x3d_no_pinning; then
+    note "Check pin_cores=no and park_cores=no under [cpu] in $GM_INI."
   fi
 fi
 
@@ -1725,4 +1833,8 @@ echo " Instructions: $GUIDE_FILE"
 echo " Check again anytime: bash $SCRIPT_PATH --check"
 if (( N_REBOOT > 0 )); then
   echo " Next: reboot to finish the items marked REBOOT above."
+fi
+if (( N_MISSING > 0 )) || $MANUAL; then
+  echo " Setup incomplete. Check the report and any manual steps above." >&2
+  exit 1
 fi

@@ -56,7 +56,9 @@ jobs:
 
           # Fedora and CachyOS: tar.gz keeps the executable bit of the scripts.
           for os in fedora cachyos; do
-            cp -r "$os" "dist/$os-setup-$v"
+            # The tracked Fedora guide is a hardware-specific example.
+            mkdir "dist/$os-setup-$v"
+            cp "$os/$os-setup.sh" "$os/README.txt" "dist/$os-setup-$v/"
             tar -C dist -czf "dist/$os-setup-$v.tar.gz" "$os-setup-$v"
           done
 

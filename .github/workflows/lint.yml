@@ -23,7 +23,10 @@ jobs:
           for f in fedora/*.sh cachyos/*.sh; do bash -n "$f"; done
           shellcheck --version | sed -n 2p
           # Warnings and errors fail the run; style notes don't.
-          shellcheck --severity=warning fedora/*.sh cachyos/*.sh
+          shellcheck --severity=warning fedora/*.sh cachyos/*.sh tests/linux.sh
+
+      - name: Linux behavior checks
+        run: bash tests/linux.sh
 
       # Checkout applies .gitattributes, so this checks what users download.
       - name: Line endings
@@ -59,3 +62,7 @@ jobs:
             exit 1
           }
           Write-Host 'windows-setup.ps1 parses'
+
+      - name: Windows behavior checks
+        shell: powershell
+        run: ./tests/windows.ps1

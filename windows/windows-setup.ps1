@@ -15,6 +15,7 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -nodrivers  skip the GPU, chipset and mainboard drivers
   -noapps     skip all app groups and Armoury Crate
   -armoury    run the optional ASUS Armoury Crate installer (separate from -all)
+  -utc        use UTC for the hardware clock (dual boot, independent of -tweaks)
   -tweaks     also apply the gaming settings (off by default, see the guide)
   App flags (combine as you like, -all for all groups):
   -gaming     more launchers: Epic Games, EA app, Ubisoft Connect, GOG Galaxy
@@ -33,6 +34,7 @@ param(
   [switch]$nodrivers,
   [switch]$noapps,
   [switch]$armoury,
+  [switch]$utc,
   [switch]$tweaks,
   [switch]$notweaks,  # old flag, tweaks are off by default now; kept so old commands still run
   [switch]$gaming,
@@ -426,15 +428,28 @@ function Get-AsusPackages {
   } catch { Warn "ASUS driver list failed: $($_.Exception.Message)" }
   return $script:AsusList
 }
+# Cache only facts from a verified archive. Legacy filename/outcome pairs
+# cannot establish which drivers are installed on the current machine.
 function Get-AsusState {
-  $h = @{}
-  if (Test-Path $AsusStateFile) {
-    foreach ($l in Get-Content $AsusStateFile) { $p = $l.Split("`t"); if ($p.Count -ge 2) { $h[$p[0]] = $p[1] } }
+  $cache = @{}
+  if (Test-Path -LiteralPath $AsusStateFile) {
+    foreach ($line in Get-Content -LiteralPath $AsusStateFile) {
+      $fields = $line.Split("`t")
+      if ($fields.Count -ne 3 -or $fields[0] -notmatch '^[a-f0-9]{64}$') { continue }
+      $ids = @(Select-DeviceIds ($fields[2].Split(',')))
+      if ($ids.Count) {
+        $cache[$fields[0]] = @{ Ids = $ids; Version = (ConvertTo-Version $fields[1]) }
+      }
+    }
   }
-  return $h
+  return $cache
 }
-function Add-AsusState($file, $outcome) {
-  Add-Content -Path $AsusStateFile -Value "$file`t$outcome"
+function Save-AsusMetadata($package, $ids, $version) {
+  $cache = Get-AsusState
+  if ($cache.ContainsKey($package.Sha256)) { return }
+  $line = "$($package.Sha256)`t$version`t$($ids -join ',')"
+  try { Add-Content -LiteralPath $AsusStateFile -Value $line -Encoding ASCII -ErrorAction Stop }
+  catch { Fail "Could not cache ASUS hardware IDs: $($_.Exception.Message)" }
 }
 
 # Every device in this PC: its hardware ids and the driver it runs now.
@@ -445,9 +460,9 @@ $script:DevInv = $null
 function Get-DeviceInventory {
   if ($null -ne $script:DevInv) { return $script:DevInv }
   $drv = @{}
-  Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {
+  Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop | ForEach-Object {
     if ($_.DeviceID) { $drv[$_.DeviceID] = [pscustomobject]@{ Version = (ConvertTo-Version $_.DriverVersion); Provider = "$($_.DriverProviderName)" } } }
-  $script:DevInv = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -ne $false -and $_.ConfigManagerErrorCode -ne 45 } | ForEach-Object {
+  $script:DevInv = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.Present -ne $false -and $_.ConfigManagerErrorCode -ne 45 } | ForEach-Object {
     $d = $drv[$_.PNPDeviceID]
     [pscustomobject]@{
       Id = $_.PNPDeviceID; Name = "$($_.Name)"
@@ -462,35 +477,37 @@ function Find-Devices($ids) {
     $d = $_; @($d.Hw | Where-Object { $h = $_; @($ids | Where-Object { $h.StartsWith($_, [StringComparison]::Ordinal) }).Count }).Count })
 }
 
-# What each ASUS package means for this PC:
-#   ok       a matching device runs this version or newer
-#   update   a matching device runs an older vendor driver
-#   missing  a matching device has no driver or only Windows' generic one
-#   notpc    for hardware this PC doesn't have
-#   manual   no automatic install in the package
-#   unknown  no hardware ids in the list and not checked yet (the setup run does)
+# A current driver on one device must not hide a missing or old sibling.
+function Get-DriverStatus($devices, $want) {
+  $vendor = @($devices | Where-Object { $_.Version -and $_.Provider -and $_.Provider -notmatch 'Microsoft' })
+  $have = $null
+  if (-not $devices.Count) { $status = 'notpc' }
+  elseif ($vendor.Count -lt $devices.Count) { $status = 'missing' }
+  else {
+    $have = ($vendor | Sort-Object Version | Select-Object -First 1).Version
+    $status = if (-not $want) { 'manual' } elseif ($have -lt $want) { 'update' } else { 'ok' }
+  }
+  [pscustomobject]@{ Status = $status; Have = $have }
+}
+
 $script:AsusStatus = $null
 function Get-AsusStatus {
   if ($null -ne $script:AsusStatus) { return $script:AsusStatus }
-  $state = Get-AsusState
+  $cache = Get-AsusState
   $all = foreach ($p in @(Get-AsusPackages)) {
     $s = [pscustomobject]@{ Package = $p; Status = 'unknown'; Want = (ConvertTo-Version $p.Version); Have = $null; Key = $p.File }
-    if ($p.HwIds) {
-      $m = Find-Devices $p.HwIds
-      if ($m.Count -eq 0) { $s.Status = 'notpc' }
-      else {
-        $s.Key = (@($m | ForEach-Object { $_.Id } | Sort-Object) -join '|')
-        # Windows' generic drivers (Microsoft) use their own numbers: not comparable.
-        $vendor = @($m | Where-Object { $_.Version -and $_.Provider -notmatch 'Microsoft' })
-        if ($vendor.Count -eq 0) { $s.Status = 'missing' }
-        else {
-          $s.Have = ($vendor | Sort-Object Version | Select-Object -Last 1).Version
-          $s.Status = if (-not $s.Want -or $s.Have -ge $s.Want) { 'ok' } else { 'update' }
-        }
-      }
-    } elseif ($state.ContainsKey($p.File)) {
-      $s.Status = switch ($state[$p.File]) {
-        'installed' { 'ok' } 'already up to date' { 'ok' } 'manual' { 'manual' } default { 'notpc' } }
+    $ids = $p.HwIds
+    if ($p.Sha256 -and $cache.ContainsKey($p.Sha256)) {
+      $entry = $cache[$p.Sha256]
+      $ids = $entry.Ids
+      if ($entry.Version) { $s.Want = $entry.Version }
+    }
+    if ($ids) {
+      $devices = @(Find-Devices $ids)
+      $result = Get-DriverStatus $devices $s.Want
+      $s.Status = $result.Status
+      $s.Have = $result.Have
+      if ($devices.Count) { $s.Key = ($devices.Id | Sort-Object) -join '|' }
     }
     $s
   }
@@ -553,19 +570,29 @@ function Test-RebootPending {
 
 # Apps ---------------------------------------------------------------------
 function Test-Winget { [bool](Get-Command winget.exe -ErrorAction SilentlyContinue) }
+function Test-WingetList($app, [switch]$Updates) {
+  if (-not (Test-Winget)) { throw 'WinGet is unavailable' }
+  $options = @('list', '--id', $app.Id, '--exact', '--source', 'winget', '--disable-interactivity')
+  if ($Updates) { $options += '--upgrade-available' }
+  if ($Mode -eq 'apply') { $options += '--accept-source-agreements' }
+  $output = & winget @options 2>$null
+  $code = $LASTEXITCODE
+  # NO_APPLICATIONS_FOUND and UPDATE_NOT_APPLICABLE are expected negatives.
+  if ($code -eq 0x8A150014 -or ($Updates -and $code -eq 0x8A15002B)) { return $false }
+  if ($code -ne 0) { throw "WinGet query failed (exit $code)" }
+  if (-not $Updates) { return $true }
+  # list can succeed but print only a localized "no upgrades" message.
+  # The table separator survives translations and truncated package IDs.
+  return [bool]($output -match '^\s*-{3,}\s*$')
+}
 function Test-App($app) {
   if ($app.Id -eq $ArmouryApp.Id -and (Get-AppxPackage -Name '*ArmouryCrate' -ErrorAction SilentlyContinue)) { return $true }
   if ($app.Path -and (Test-Path $app.Path)) { return $true }
-  if (-not (Test-Winget)) { return $false }
-  & winget list --id $app.Id --exact --source winget --disable-interactivity *> $null
-  return ($LASTEXITCODE -eq 0)
+  return Test-WingetList $app
 }
-# winget knows a newer version than the installed one. Asked by exit code, which
-# doesn't depend on the Windows language: 0 = listed, i.e. an update exists.
 function Test-AppUpdate($app) {
-  if ($SelfUpdating -contains $app.Id -or -not (Test-Winget)) { return $false }
-  & winget list --id $app.Id --exact --source winget --upgrade-available --disable-interactivity *> $null
-  return ($LASTEXITCODE -eq 0)
+  if ($SelfUpdating -contains $app.Id) { return $false }
+  return Test-WingetList $app -Updates
 }
 function Get-SelectedApps {
   $Apps | Where-Object { $AppGroups[$_.Group].On }
@@ -609,9 +636,17 @@ function Test-DxSettings {
 function Test-MouseAccelOff { (Get-Reg $RegMouse 'MouseSpeed') -eq '0' -and (Get-Reg $RegMouse 'MouseThreshold1') -eq '0' -and (Get-Reg $RegMouse 'MouseThreshold2') -eq '0' }
 function Test-DvrOff { (Get-Reg $RegDvr1 'GameDVR_Enabled') -eq 0 -and (Get-Reg $RegDvr2 'AppCaptureEnabled') -eq 0 }
 function Get-ActivePlan { if ((powercfg /getactivescheme) -match '([0-9a-f]{8}-[0-9a-f-]{27})') { $Matches[1] } }
-# A Linux partition on any disk means dual boot (Fedora keeps the hardware clock in UTC).
-function Test-DualBoot {
-  [bool](Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.GptType -eq '{0fc63daf-8483-4772-8e79-3d69d8477de4}' })
+# UAC can use a different account. Check the owner SID of the shell in this
+# session before writing personal settings, including when started elevated.
+function Test-DesktopOwner {
+  try {
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $shell = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$sessionId" -ErrorAction Stop |
+      Select-Object -First 1
+    if (-not $shell) { return $false }
+    $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid -ErrorAction Stop
+    return ($owner.ReturnValue -eq 0 -and $owner.Sid -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+  } catch { return $false }
 }
 
 # Info shown in the report but not counted -------------------------------------
@@ -652,11 +687,16 @@ function Outdated($t) { Row 'UPDATE' $t 'Yellow'; $script:NUpdate++ }
 function WaitReboot($t) { Row 'REBOOT' $t 'Yellow'; $script:NReboot++ }
 function Item($label, [scriptblock]$test) { if (& $test) { Pass $label } else { Absent $label } }
 function Note($label) { Row 'info' $label }
+function Unverified($label) { Row 'check' $label 'Yellow'; $script:NCheck++ }
+function Get-SetupExitCode {
+  if ($script:Failed.Count -or $script:Manual.Count -or $script:NMissing -or $script:NUpdate -or $script:NCheck) { return 1 }
+  return 0
+}
 # Installed version against the newest one.
 function Compare-Version($label, $have, $new) {
   if (-not $have) { Absent "$label not installed$(if ($new) { " (newest: $new)" })" }
   elseif ($new -and $have -lt $new) { Outdated "$label $have, newer: $new" }
-  elseif (-not $new) { Note "$label $have (latest version unavailable)" }
+  elseif (-not $new) { Unverified "$label $have (latest version unavailable)" }
   else { Pass "$label $have" }
 }
 # Gaming settings: counted with -tweaks, otherwise only shown.
@@ -665,14 +705,22 @@ function Setting($label, [scriptblock]$test) {
 }
 # An app: counted when its group is on, otherwise only shown.
 function AppRow($app, $counted) {
-  if (-not (Test-App $app)) { if ($counted) { Absent $app.Name } else { Row 'off' $app.Name }; return }
-  if (Test-AppUpdate $app) {
+  try {
+    $installed = Test-App $app
+    $update = $installed -and (Test-AppUpdate $app)
+  } catch {
+    $message = "$($app.Name): $($_.Exception.Message)"
+    if ($counted) { Unverified $message } else { Note $message }
+    return
+  }
+  if (-not $installed) { if ($counted) { Absent $app.Name } else { Row 'off' $app.Name }; return }
+  if ($update) {
     if ($counted) { Outdated "$($app.Name): newer version available" } else { Row 'update' "$($app.Name): newer version available" }
   } elseif ($counted) { Pass $app.Name } else { Row 'OK' $app.Name }
 }
 
 function Report([switch]$BeforeSetup) {
-  $script:Lines.Clear(); $script:NOk = 0; $script:NMissing = 0; $script:NUpdate = 0; $script:NReboot = 0
+  $script:Lines.Clear(); $script:NCheck = 0; $script:NOk = 0; $script:NMissing = 0; $script:NUpdate = 0; $script:NReboot = 0
   $os = Get-CimInstance Win32_OperatingSystem
   $ver = Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'DisplayVersion'
   $b = Get-Board
@@ -692,7 +740,7 @@ function Report([switch]$BeforeSetup) {
     $wu = @(Get-WuPendingCached)
     $drv = @($wu | Where-Object { $_.Type -eq 2 }).Count
     $sw = $wu.Count - $drv
-    if ($script:WuError) { Note $script:WuError }
+    if ($script:WuError) { Unverified $script:WuError }
     elseif ($wu.Count -eq 0) { Pass 'Windows Update: nothing pending' }
     else { Absent "Windows Update: $sw system and $drv driver update(s) pending" }
   }
@@ -708,10 +756,10 @@ function Report([switch]$BeforeSetup) {
         $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
         foreach ($device in Get-MissingAmdDrivers) { Absent "AMD display driver: $($device.Id)" }
         if ((Test-AmdSoftware) -and -not (Get-AmdSoftwareInstalled)) {
-          Note "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
+          Unverified "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
         } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
       }
-      'Intel' { Item 'Intel Driver & Support Assistant' { Test-App @{ Id = 'Intel.IntelDriverAndSupportAssistant' } } }
+      'Intel' { AppRow @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true }
       default { Note 'No graphics card found' }
     }
     if (Test-AmdCpu) {
@@ -722,7 +770,7 @@ function Report([switch]$BeforeSetup) {
       }
       Compare-Version 'AMD chipset driver' (Get-AmdChipsetInstalled) $(if ($new) { $new.Version })
     } else {
-      Item 'Intel Driver & Support Assistant (chipset)' { Test-App @{ Id = 'Intel.IntelDriverAndSupportAssistant' } }
+      AppRow @{ Name = 'Intel Driver & Support Assistant (chipset)'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true
     }
     if (Test-AsusBoard) {
       if (@(Get-AsusPackages).Count -eq 0) { Absent 'ASUS mainboard drivers (could not read the ASUS driver list)' }
@@ -735,8 +783,8 @@ function Report([switch]$BeforeSetup) {
             'ok'      { Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
             'update'  { Outdated "$name $($s.Have), newer: $($s.Want)" }
             'missing' { Absent "$name $($s.Want) (the device has no driver or only Windows' generic one)" }
-            'manual'  { Note "$name : no automatic install, get it from the support page" }
-            'unknown' { Row 'check' "$name $($s.Want) (no hardware ids from ASUS, the setup run checks it)" }
+            'manual'  { Unverified "$name : no automatic install, get it from the support page" }
+            'unknown' { Unverified "$name $($s.Want) (no hardware ids from ASUS, the setup run checks it)" }
           }
         }
         $notPc = @($st | Where-Object { $_.Status -eq 'notpc' }).Count
@@ -769,7 +817,7 @@ function Report([switch]$BeforeSetup) {
   Setting 'Mouse acceleration off' { Test-MouseAccelOff }
   Setting 'Fast Startup off' { (Get-Reg $RegPower 'HiberbootEnabled') -eq 0 }
   if (Test-X3D) { Setting 'Balanced power plan (needed by the X3D V-Cache driver)' { (Get-ActivePlan) -eq $BalancedPlan } }
-  if (Test-DualBoot) { Setting 'Clock in UTC (dual boot with Linux)' { (Get-Reg $RegTime 'RealTimeIsUniversal') -eq 1 } }
+  if ($utc) { Item 'Hardware clock in UTC (-utc)' { (Get-Reg $RegTime 'RealTimeIsUniversal') -eq 1 } }
 
   Section 'Info (check in the BIOS if needed, see the guide)'
   Note "Secure Boot: $(Get-SecureBootState)   TPM: $(Get-TpmState)"
@@ -782,7 +830,7 @@ function Report([switch]$BeforeSetup) {
   foreach ($g in Get-Gpus) { if ($g.Hz) { Note "$($g.Name): display at $($g.Hz) Hz" } }
   Note "Board drivers and BIOS: $(Get-BoardSupportUrl)"
 
-  $sum = ' Summary: {0} OK, {1} with an update, {2} missing, {3} waiting for a reboot' -f $script:NOk, $script:NUpdate, $script:NMissing, $script:NReboot
+  $sum = ' Summary: {0} OK, {1} with an update, {2} missing, {3} waiting for a reboot, {4} unverified' -f $script:NOk, $script:NUpdate, $script:NMissing, $script:NReboot, $script:NCheck
   $script:Lines.Add(''); $script:Lines.Add($sum); Write-Host ''; Write-Host $sum
 }
 
@@ -879,7 +927,9 @@ Left out on purpose: chipset (comes from AMD directly and is newer), GPU
 drivers, BIOS, RAID, and the ASUS utilities (Armoury Crate, AI Advisor).
 The check compares versions with the hardware ids from the ASUS list, without
 downloading anything. Packages ASUS lists without hardware ids are opened
-once by the setup run and recorded in:
+by setup. It caches hardware IDs and version by verified archive SHA-256.
+Each run checks all matching devices again. Old outcome records are ignored.
+Cache file:
   $AsusStateFile
 Delete a line there (or the whole file) to make the script look at that
 package again.
@@ -963,7 +1013,7 @@ Dev tools (-dev):
 
 8. GAMING SETTINGS (-tweaks) AND HOW TO UNDO THEM
 -------------------------------------------------
-Only changed with -tweaks; without it the report only shows them. Settings that
+Gaming settings require -tweaks and the signed-in desktop account. Settings that
 are already on (also by Windows' default) are left alone. Current Windows 11
 has GPU scheduling, windowed-game optimizations and VRR on by default.
   Game Mode on
@@ -986,7 +1036,7 @@ has GPU scheduling, windowed-game optimizations and VRR on by default.
       AMD's V-Cache driver decides which cores a game uses, and it needs the
       Balanced plan. Other plans can put games on the wrong CCD.
       Control Panel > Power Options.
-  Clock in UTC (only if a Linux partition was found)
+  Hardware clock in UTC (only with -utc, independent of -tweaks)
       Linux keeps the hardware clock in UTC, Windows in local time; without this
       the clock is off by 1-2 hours after switching. Undo:
       reg delete HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation /v RealTimeIsUniversal /f
@@ -1024,17 +1074,19 @@ The same report as -check, from when this file was written.
 OK = installed and current   UPDATE = a newer version exists   MISSING = not set up
 REBOOT = takes effect after a reboot   off = optional and not installed/set
 update = optional, installed, newer version exists (not counted)
-check = ASUS package without hardware ids, the setup run checks it
+check = unverified, for example an unavailable catalog or unexamined ASUS ZIP
+Setup and check return nonzero for failed or incomplete work. A reboot
+alone does not count as a failure. Guide mode only reports file creation.
 info = for your information, not counted
 
 "@
   if (-not $ReuseReport) { Report }
   $g += ($script:Lines -join "`r`n")
-  Set-Content -Path $GuideFile -Value $g -Encoding UTF8
+  Set-Content -LiteralPath $GuideFile -Value $g -Encoding UTF8 -ErrorAction Stop
 }
 
 # --- Modes without changes ------------------------------------------------------
-if ($Mode -eq 'check') { Report; exit }
+if ($Mode -eq 'check') { Report; exit (Get-SetupExitCode) }
 if ($Mode -eq 'guide') { Write-GuideFile; Write-Host "Wrote $GuideFile"; exit }
 
 # --- Apply ----------------------------------------------------------------------
@@ -1106,8 +1158,12 @@ function Invoke-AmdInstaller($file, $label) {
 
 function Install-App($app) {
   $src = if ($app.Source) { $app.Source } else { 'winget' }
-  if (Test-App $app) {
-    if (-not (Test-AppUpdate $app)) { Skip $app.Name; return }
+  try {
+    $installed = Test-App $app
+    $update = $installed -and (Test-AppUpdate $app)
+  } catch { Fail "$($app.Name): $($_.Exception.Message). Skipping installation."; return }
+  if ($installed) {
+    if (-not $update) { Skip $app.Name; return }
     Info "updating $($app.Name)"
     & winget upgrade --id $app.Id --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
     $code = $LASTEXITCODE
@@ -1153,13 +1209,9 @@ function Ensure-Winget {
   return (Test-Winget)
 }
 
-# A standard user who elevates with another admin's password runs as that admin:
-# the per-user settings (Game Mode, mouse, captures) would land in the wrong profile.
-$desktopUser = (Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Select-Object -First 1 |
-  Invoke-CimMethod -MethodName GetOwner -ErrorAction SilentlyContinue).User
-if ($desktopUser -and $desktopUser -ne $env:USERNAME) {
-  Warn "Running as '$env:USERNAME', but '$desktopUser' is signed in. The gaming settings go to '$env:USERNAME'."
-  Warn "Best: make '$desktopUser' an administrator and run the script from that account."
+if ($DoTweaks -and -not (Test-DesktopOwner)) {
+  $DoTweaks = $false
+  $script:Manual.Add('Gaming settings skipped. Run -tweaks from the signed-in desktop account with its own admin rights.')
 }
 
 Step 'Current state'
@@ -1276,7 +1328,7 @@ if (-not $nodrivers) {
     Step 'Mainboard drivers (ASUS)'
     $pending = @(Get-AsusPending)
     if (@(Get-AsusPackages).Count -eq 0) { Fail "could not read the ASUS driver list, get them from $(Get-BoardSupportUrl)" }
-    elseif ($pending.Count -eq 0) { Skip 'all ASUS drivers for this PC are up to date' }
+    elseif ($pending.Count -eq 0) { Skip 'no automatic ASUS driver updates pending' }
     else {
 
       # Devices a newer package already covered in this run. The list is newest
@@ -1310,18 +1362,19 @@ if (-not $nodrivers) {
             if ($l -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*(;;.*)?$' -and -not $cfg.ContainsKey($Matches[1])) { $cfg[$Matches[1]] = $Matches[2] }
           }
         }
-        $ids = Select-DeviceIds @("$($cfg['HardwareID'])".Split(',') | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ })
-        if (-not $cfg['SilentInstallRun'] -or $ids.Count -eq 0) {
+        $ids = @(Select-DeviceIds @("$($cfg['HardwareID'])".Split(',') | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ }))
+        $want = ConvertTo-Version $cfg['Version']
+        if (-not $want) { $want = ConvertTo-Version $p.Version }
+        if ($ids.Count) { Save-AsusMetadata $p $ids $want }
+        if ($ids.Count -eq 0) {
           Info '  no automatic install in this package, skipped'
           $script:Manual.Add("ASUS $($p.Title): install it from $(Get-BoardSupportUrl)")
-          Add-AsusState $p.File 'manual'
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
           continue
         }
-        $match = Find-Devices $ids
+        $match = @(Find-Devices $ids)
         if ($match.Count -eq 0) {
           Info '  not for the hardware in this PC'
-          Add-AsusState $p.File 'not for this PC'
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
           continue
         }
@@ -1329,24 +1382,20 @@ if (-not $nodrivers) {
         foreach ($dv in $match) { $handled[$dv.Id] = $true }
         if ($fresh.Count -eq 0) {
           Info '  a newer package for this hardware was already used'
-          Add-AsusState $p.File 'older than another package'
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
           continue
         }
-        # Outdated = no driver, Windows' generic driver (Microsoft, whose version
-        # numbers are not comparable), or an older vendor driver. Same rule as the check.
-        $want = ConvertTo-Version $(if ($cfg['Version']) { $cfg['Version'] } else { $p.Version })
-        $vendor = @($fresh | Where-Object { $_.Version -and $_.Provider -notmatch 'Microsoft' } | Sort-Object Version)
-        $any = @($fresh | Where-Object { $_.Version } | Select-Object -First 1)
-        $haveText = if ($vendor.Count) { "$($vendor[-1].Version) ($($vendor[-1].Provider))" }
-                    elseif ($any.Count) { "$($any[0].Version) ($($any[0].Provider))" } else { 'none' }
-        $outdated = -not $want -or $vendor.Count -eq 0 -or $vendor[-1].Version -lt $want
-        if (-not $outdated) {
-          Info "  installed driver is already $haveText"
-          Add-AsusState $p.File 'already up to date'
+        $result = Get-DriverStatus $fresh $want
+        if ($result.Status -eq 'ok') {
+          Skip "ASUS $($p.Short) $($result.Have)"
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
           continue
         }
+        if (-not $cfg['SilentInstallRun'] -or -not $want) {
+          $script:Manual.Add("ASUS $($p.Title): verify version and install from $(Get-BoardSupportUrl)")
+          continue
+        }
+        $haveText = if ($result.Have) { $result.Have } else { 'missing or generic' }
         $wd = Join-Path $ini.DirectoryName "$($cfg['SilentInstallPath'])"
         if (-not (Test-Path $wd)) { $wd = $ini.DirectoryName }
         Info "  installing $want silently (installed: $haveText)"
@@ -1357,11 +1406,9 @@ if (-not $nodrivers) {
         $rc = Invoke-Installer cmd.exe ('/s /c "' + $cfg['SilentInstallRun'] + '"') $wd $timeout -Minimized
         if ($InstallerOk -contains $rc) {
           Info "  done (exit code $rc)"
-          Add-AsusState $p.File 'installed'
           $script:NeedReboot = $true
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
         } else {
-          # No state entry: the next run tries this package again.
           Fail "ASUS $($p.Title): installer $(if ($null -eq $rc) { 'did not finish' } else { "exit code $rc" })"
         }
       }
@@ -1378,12 +1425,10 @@ if (-not $noapps) {
   foreach ($a in Get-SelectedApps) { Install-App $a }
   if ($armoury) {
     Install-App $ArmouryApp
-    if (-not (Test-App $ArmouryApp)) { Warn "Armoury Crate not detected yet. See $ArmouryPage" }
   }
 }
 
-if ($DoTweaks) {
-  Step 'Gaming settings'
+if ($DoTweaks -or $utc) {
   function Set-Reg($path, $name, $value, $type, $label) {
     if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
     if ("$(Get-Reg $path $name)" -eq "$value") { Skip $label; return }
@@ -1391,6 +1436,10 @@ if ($DoTweaks) {
     catch { Fail "$label : $($_.Exception.Message)"; return }
     Info "set: $label"
   }
+  if ($utc) { Set-Reg $RegTime 'RealTimeIsUniversal' 1 DWord 'Hardware clock in UTC' }
+}
+if ($DoTweaks) {
+  Step 'Gaming settings'
   if ((Get-Reg $RegGameBar 'AutoGameModeEnabled') -ne 0) { Skip 'Game Mode on' }
   else { Set-Reg $RegGameBar 'AutoGameModeEnabled' 1 DWord 'Game Mode on' }
   # Already on (set, or Windows' default): leave the registry as it is.
@@ -1420,7 +1469,6 @@ if ($DoTweaks) {
       else { Fail 'Could not activate the Balanced power plan' }
     }
   }
-  if (Test-DualBoot) { Set-Reg $RegTime 'RealTimeIsUniversal' 1 DWord 'Clock in UTC (Linux partition found)' }
 }
 
 Step 'Final state'
@@ -1449,4 +1497,4 @@ if ($script:NeedReboot -or (Test-RebootPending)) {
 }
 try { Stop-Transcript | Out-Null } catch {}
 if ($elevated) { Read-Host ' Press Enter to close' | Out-Null }
-if ($script:Failed.Count) { exit 1 }
+exit (Get-SetupExitCode)

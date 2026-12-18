@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, system tuning, Btrfs snapshots |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD ROCm, dev tools (AUR via paru), AI coding CLIs, gaming apps, firewall, Btrfs snapshots in the boot menu |
-| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS mainboard drivers, optional Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, opt-in LAN sharing, Btrfs snapshots |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, opt-in LAN sharing, Btrfs snapshots in the boot menu |
+| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS driver checks per device, optional Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -21,6 +21,25 @@ Every version is on the [Releases](../../releases) page:
 New release: `git tag v1.2.0 && git push origin v1.2.0`, or without git:
 Actions > Release > Run workflow, enter the version. A GitHub Action
 builds the archives and publishes the release.
+
+## Checking the result
+
+Run the check command for your OS again after reboot, with the same options.
+Setup and check return zero when the selected steps are complete. A reboot
+notice alone is fine. Missing items, pending Windows updates, failed checks,
+manual steps or errors produce a nonzero exit code. Guide mode returns zero
+when the file was written successfully.
+
+On Linux, use `--lan=192.168.1.0/24` with **your own trusted private IPv4
+subnet** to add sharing rules. Omit it on public networks. The scripts do
+not remove existing individual exceptions. Review older rules with
+`sudo ufw status numbered` or `firewall-cmd --list-all`. Sunshine KMS capture
+may require manual setup. Neither script grants it extra capabilities.
+
+The scripts check downloaded vendor installer scripts against pinned SHA-256
+hashes. If a vendor changes a script, setup skips it or stops. Use an updated
+setup release or install the tool from its official source. Review AUR build
+recipes when prompted on CachyOS.
 
 ## Fedora
 
@@ -41,15 +60,17 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--no-gaming` | Skip gaming: 32-bit Mesa, Steam, GameMode, X3D helper, MangoHud, gamescope, Lutris, Heroic, ProtonUp-Qt, dlss-swapper (NVIDIA) and the shader cache setup |
 | `--no-tuning` | Skip system tuning: sysctl, zram, audio fixes, firewall, monthly Btrfs check |
 | `--no-snapshots` | Skip snapper and the snapshot before every dnf transaction |
+| `--lan=CIDR` | Allow KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires tuning and Python 3 |
 | `--sunshine` | Also install Sunshine (stream games to Moonlight) |
 | `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
 
-Everything is on by default except `--sunshine` and `--lact`. The script finds
+LAN sharing, Sunshine and LACT are optional. The script finds
 the graphics card itself (NVIDIA wins over a Ryzen iGPU) and only sets up the
 x3d-mode helper for gaming on a two-CCD Ryzen X3D. On an RX 9070 XT, the
 report checks the card's own amdgpu binding. The guide includes a Steam launch
-option for games that pick the integrated GPU. Details:
-`fedora/README.txt`; the full guide is `fedora/fedora-setup-guide.txt`.
+option for games that pick the integrated GPU. See `fedora/README.txt`.
+The tracked guide is an example. Releases omit it. Run `--guide` to generate
+one using the installed hardware.
 
 ## CachyOS
 
@@ -67,10 +88,11 @@ bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
 | `--no-update` | Skip the full `pacman -Syu` at the start |
-| `--no-dev` | Skip dev tools: compilers, Git, GitHub CLI, Python with uv, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
-| `--no-gaming` | Skip gaming: Steam, Proton-CachyOS, GameMode, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) and the shader cache setup |
+| `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, GitHub CLI, Python with uv, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
+| `--no-gaming` | Skip gaming: 32-bit drivers, Steam, Proton-CachyOS, GameMode, X3D helper, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) and the shader cache setup |
 | `--no-tuning` | Skip system tuning: BBR, audio fixes, firewall, monthly Btrfs check, pacman downloads and cache cleanup |
 | `--no-snapshots` | Skip snapper, snap-pac and the boot menu snapshots |
+| `--lan=CIDR` | Allow KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires tuning and Python 3 |
 | `--sunshine` | Also install Sunshine (stream games to Moonlight) |
 | `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
 
@@ -83,12 +105,15 @@ What is different from Fedora:
   AUR through paru if the repos lack them; Heroic, ProtonUp-Qt, Protontricks and
   GPU Screen Recorder from Flathub. A package no repo has is reported and
   skipped instead of stopping the run.
+- **AMD** processors get microcode. The RX 9070 XT check verifies the card's
+  own driver binding, even with Ryzen integrated graphics. On a 9950X3D,
+  GameMode switches cache preference when the X3D driver is active.
 - **NVIDIA:** every installed kernel (for example `linux-cachyos` and
   `linux-cachyos-lts`) gets its module, so the second kernel in the boot menu
   doesn't end at a black screen. No Secure Boot key is needed.
 - **Snapshots:** before *and* after every pacman run, and they show up in the
   Limine or GRUB boot menu, so a broken update can be booted around.
-- **Firewall:** ufw, with KDE Connect, mDNS and Steam's local ports open.
+- **Firewall** uses ufw or the active firewalld setup. Sharing needs `--lan`.
 
 Details: `cachyos/README.txt`; the full guide (`cachyos-setup-guide.txt`) is
 written on the first run.
@@ -112,7 +137,8 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-noupdate` | Skip Windows Update |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers |
 | `-noapps` | Skip app groups and Armoury Crate |
-| `-tweaks` | Also apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
+| `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
+| `-tweaks` | From the signed-in desktop account, apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
 | `-gaming` | Also install Epic Games, EA app, Ubisoft Connect, GOG Galaxy |
 | `-tuning` | Also install MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z |
 | `-riot` | Also install Valorant, League of Legends |
@@ -149,14 +175,11 @@ gets them straight from ASUS. No DriverHub or Armoury Crate needed.
 - **Left out:** chipset (installed from AMD directly, which is newer), the GPU
   driver for the CPU's built-in graphics, BIOS, RAID, and utilities such as
   Armoury Crate. Use `-armoury` to install it separately.
-- **Check:** `-check` compares the driver each matching device runs with the
-  package version (`OK` / `UPDATE` / `MISSING`), using the hardware ids in the
-  ASUS list, so nothing is downloaded. Packages ASUS lists without hardware ids
-  show as `check` until a setup run has opened them once; those are recorded in
-  `asus-drivers.txt` next to the script. Delete a line there to look at a
-  package again.
-- **First run:** downloads about 300 MB once. Each package is deleted after it's
-  handled.
+- **Driver status** comes from all matching devices on each run. Setup
+  caches hardware IDs and version by the verified archive hash in
+  `asus-drivers.txt`. It ignores older filename and outcome records.
+  Packages with no known IDs show as `check` until setup inspects them.
+  Delete the cache to refresh metadata.
 
 Other board makers (MSI, Gigabyte, ASRock) have no public driver list, so the
 script links to the board's support page instead.
@@ -168,13 +191,14 @@ Each script writes its own files only into its own folder:
 | Script | Files |
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: the guide with per-game GPU selection on Navi 48 and the `--check` report |
-| CachyOS | `cachyos-setup-guide.txt`: the guide, with the `--check` report at the end |
-| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: ASUS packages without hardware ids already handled<br>`downloads\`: only this run's temporary subfolder is removed |
+| CachyOS | `cachyos-setup-guide.txt` with GPU selection and the `--check` report. Temporary `.aur-*` cache during AUR builds |
+| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: only this run's temporary subfolder is removed |
+
+Both Linux scripts remove temporary `.installer-*` files after use.
 
 Outside their folders they only change what they are meant to set up: system
-settings, installed apps and drivers. The CachyOS script also removes the build
-files paru (or yay) keeps in `~/.cache` after each AUR install, when the run
-created them.
+settings, installed apps and drivers. CachyOS gives paru or yay a temporary cache in
+the script folder for each AUR install. Cleanup removes only that directory.
 
 The Windows script needs about 3 GB free in its folder during a run (the NVIDIA
 driver package is unpacked there). If you run it from a USB stick, those
@@ -184,7 +208,7 @@ The guides are refreshed at the end of every run, or on demand with `--guide`
 
 ## Checks
 
-Every push runs the Lint workflow: `shellcheck` on the Linux scripts, a parse
+Every push runs mocked behavior tests, `shellcheck` on the Linux scripts, a parse
 of the Windows script in Windows PowerShell 5.1 (the version it runs in), and
 the line endings each system needs (LF for the
 `.sh` files, CRLF for the Windows files). A release only builds what passes.
