@@ -8,7 +8,7 @@ for os in fedora cachyos; do
   (
     file="$os/$os-setup.sh"
     # shellcheck disable=SC1090 # Extract helpers without invoking the setup.
-    source <(sed -n '/^put_file() {/,/^}/p; /^verified_installer() (/,/^)/p; /^fw_open() {/,/^}/p' "$file")
+    source <(sed -n '/^put_file() {/,/^}/p; /^verified_installer() (/,/^)/p; /^fw_open() {/,/^}/p; /^lan_rule() {/,/^}/p' "$file")
     export SCRIPT_PATH="$tmp/setup.sh"
     sudo() { return 1; }
     if (put_file "$tmp/missing" <<< test || true); then
@@ -49,6 +49,108 @@ for os in fedora cachyos; do
     fi
   )
 done
+# Exercise the real check helpers and ordering with no system writes.
+for os in fedora cachyos; do
+  (
+    file="$os/$os-setup.sh"
+    export HOME="$tmp/fixtures-$os"
+    mkdir -p "$HOME/.config"
+    # shellcheck disable=SC1090 # Only load functions from the script.
+    source <(sed -n '/^x3d_section() {/,/^x3d_no_pinning()/p; /^ufw_status() {/,/^}/p; /^sunshine_unit() {/,/^# Source-bound/p' "$file")
+    ini="$HOME/.config/gamemode.ini"
+    printf '%s\n' '[other]' 'start=/usr/local/bin/x3d-mode game' 'end=/usr/local/bin/x3d-mode dev' \
+      'park_cores=no' 'pin_cores=no' > "$ini"
+    if x3d_hooks || x3d_no_pinning; then exit 1; fi
+    sed -i '1s/other/custom/;4i[cpu]' "$ini"
+    x3d_hooks && x3d_no_pinning || exit 1
+    printf '%s\n' 'pin_cores=yes' '[custom]' 'start=other' >> "$ini"
+    if x3d_hooks || x3d_no_pinning; then exit 1; fi
+
+    group() { :; }
+    row() { :; }
+    pass() { ((++ok)); }
+    absent() { ((++missing)); }
+    item() { shift; if "$@"; then pass; else absent; fi; }
+    have() { return 0; }
+    firewall_up() { return 0; }
+    firewalld_on() { return 0; }
+    systemctl() {
+      case "$*" in
+        *list-unit-files*' sunshine.service') echo 'sunshine.service enabled' ;;
+        *is-enabled*sunshine.service) echo "$enabled" ;;
+        *) return 1 ;;
+      esac
+    }
+    ok=0 missing=0 enabled=disabled
+    check_sunshine
+    enabled=enabled
+    check_sunshine
+    (( ok == 1 && missing == 1 ))
+    export MODE=check LAN=192.168.10.0/24 GAMING=true SUNSHINE=true N_MISSING=0
+    firewall-cmd() {
+      echo "$*" >> "$HOME/queries"
+      [[ $* == *'source address=192.168.10.0/24 '* && $* != *'--permanent'* ]]
+    }
+    ok=0 missing=0
+    check_lan
+    (( ok == 10 && missing == 10 ))
+    grep -q 'port=47998-48000 protocol=udp' "$HOME/queries"
+    if grep -q '47990' "$HOME/queries"; then exit 1; fi
+    if [[ $os == cachyos ]]; then
+      firewalld_on() { return 1; }
+      ufw() { printf 'Status: active\n5353/udp ALLOW 192.168.10.0/24\n'; }
+      ok=0 missing=0
+      check_lan
+      (( ok == 1 && missing == 9 ))
+      ufw() { return 1; }
+      check_lan
+      (( N_MISSING == 1 ))
+    fi
+
+    export SNAPSHOTS=true UPDATE=true
+    root_btrfs() { return 0; }
+    step() { :; }
+    note() { :; }
+    skip() { :; }
+    need_pkgs() { :; }
+    put_file() { cat >/dev/null; }
+    sudo() { echo "$*" >> "$HOME/order"; }
+    # shellcheck disable=SC1090 # Execute only the snapshot and upgrade blocks.
+    source <(sed -n '/^# Set up rollback\|^configure_snapper() {/,/^# 2\./p' "$file")
+    grep -q 'snapper .* create .*pc-setup-before-upgrade' "$HOME/order"
+    awk '/pc-setup-before-upgrade/ { snap=1 } /^dnf upgrade|^pacman -Syu/ { ok=snap } END { exit !ok }' "$HOME/order"
+    # A failed pre-upgrade snapshot must stop the script before any upgrade.
+    sed -n '/^# Set up rollback\|^configure_snapper() {/,/^# 2\./p' "$file" > "$HOME/pre"
+    sudo() { echo "$*" >> "$HOME/failed"; [[ $* != *pc-setup-before-upgrade* ]]; }
+    export -f root_btrfs step skip need_pkgs put_file sudo have
+    if bash -eu "$HOME/pre"; then exit 1; fi
+    export -n -f root_btrfs step skip need_pkgs put_file sudo have
+    grep -q 'pc-setup-before-upgrade' "$HOME/failed"
+    if grep -Eq '^dnf upgrade|^pacman -Syu' "$HOME/failed"; then exit 1; fi
+    if [[ $os == cachyos ]]; then
+      # Declining an uncovered first upgrade must not run pacman.
+      : > "$HOME/order"
+      have() { return 1; }
+      # shellcheck disable=SC1090 # Only the pre-upgrade guard and full upgrade.
+      if (source <(sed -n '/^# Never install from partially/,/^# 2\./p' "$file") <<< n); then exit 1; fi
+      [[ ! -s $HOME/order && ! -s $HOME/unexpected ]]
+      have() { return 0; }
+      export GPU=nvidia STEAM_GPU=lib32-nvidia-utils
+      need_app() { touch "$HOME/app"; }
+      flatpak_apps() { [[ -e $HOME/app ]]; }
+      flathub_ready() { :; }
+      hud_layer() { :; }
+      getent() { return 1; }
+      nv_ver() { echo 600.1; }
+      gl_flatpak() { return 1; }
+      flatpak() { echo "$*" >> "$HOME/gl"; }
+      # shellcheck disable=SC1090 # Simulate the first gaming Flatpak.
+      source <(sed -n '/^# 8\. Gaming/,/^# 10\. Optional/p' "$file")
+      grep -q 'GL.nvidia-600-1//1.4' "$HOME/gl"
+      grep -q 'GL32.nvidia-600-1//1.4' "$HOME/gl"
+    fi
+  )
+done
 echo 'Linux behavior checks passed'
 
 # Exercise the read-only modes on a Ryzen iGPU plus a discrete Radeon.
@@ -81,11 +183,13 @@ cat > "$tmp/bin/grubby" <<'STUB'
 set -eu
 if [[ $1 == --info=ALL ]]; then cat "$HOME/entries"; exit; fi
 echo "$*" >> "$HOME/changes"
-[[ $1 == --update-kernel=ALL ]]
+[[ $1 =~ ^--update-kernel=[0-9]+$ ]]
+if [[ ${INTERRUPT:-} == yes && $(wc -l < "$HOME/changes") == 2 ]]; then exit 1; fi
+range="/^index=${1#*=}$/,/^id=/"
 case "$2" in
-  --args=*) sed -i "/^args=/s|\"$| ${2#*=}\"|" "$HOME/entries" ;;
+  --args=*) sed -i "$range { /^args=/s|\"$| ${2#*=}\"|; }" "$HOME/entries" ;;
   --remove-args=*)
-    for arg in ${2#*=}; do sed -i "s| $arg||g" "$HOME/entries"; done ;;
+    for arg in ${2#*=}; do sed -i "$range s| $arg||g" "$HOME/entries"; done ;;
   *) exit 1 ;;
 esac
 STUB
@@ -107,7 +211,7 @@ for os in fedora cachyos; do
   export HOME="$tmp/home/$os" READY=""
   mkdir -p "$HOME"
   echo "ID=$os" > "$tmp/etc/os-release"
-  sed "s|/sys/class/|$tmp/class/|g;s|/sys/kernel/security/|$tmp/security/|g;s|/proc/sys/kernel/|$tmp/kernel/|g;s|/proc/cmdline|$tmp/cmdline|g;s|/sys/bus/platform|$tmp/platform|g;s|/sys/bus/pci|$tmp/pci|g;s|/proc/cpuinfo|$tmp/cpuinfo|g;s|/etc/|$tmp/etc/|g" \
+  sed "s|/sys/kernel/iommu_groups/|$tmp/groups/|g;s|/sys/module/|$tmp/module/|g;s|/sys/class/|$tmp/class/|g;s|/sys/kernel/security/|$tmp/security/|g;s|/proc/sys/kernel/|$tmp/kernel/|g;s|/proc/cmdline|$tmp/cmdline|g;s|/sys/bus/platform|$tmp/platform|g;s|/sys/bus/pci|$tmp/pci|g;s|/proc/cpuinfo|$tmp/cpuinfo|g;s|/etc/|$tmp/etc/|g" \
     "$os/$os-setup.sh" > "$tmp/run.sh"
   if bash "$tmp/run.sh" --check --no-dev --no-tuning --no-gaming > "$tmp/report"; then
     echo "Missing packages did not affect the exit code" >&2
@@ -130,6 +234,9 @@ for os in fedora cachyos; do
   run_setup
   if grep -Eq 'System tuning|snapper root config|x3d-mode helper' "$tmp/report"; then exit 1; fi
   [[ ! -e $HOME/.config && ! -e $HOME/changes ]]
+  if bash "$tmp/run.sh" --check --no-dev --lan=192.168.10.0/24 --sunshine > "$tmp/report"; then exit 1; fi
+  grep -q 'Sharing with 192.168.10.0/24' "$tmp/report"
+  grep -q 'MISSING .*Sunshine user service' "$tmp/report"
   if run_setup --x3d; then exit 1; fi
   grep -q 'X3D driver inactive' "$tmp/report"
   grep -q 'MISSING .*X3D driver active' "$tmp/report"
@@ -155,28 +262,57 @@ for os in fedora cachyos; do
   grep -q 'missing prerequisites' "$tmp/report"
   [[ ! -e $HOME/unexpected-sudo && ! -e $state ]]
   touch "$HOME/allow-grubby"
-  for arg in 'iommu=pt' 'lockdown=confidentiality' 'intel_iommu=off' 'amd_iommu=off' 'lockdown=integrity'; do
-    printf 'index=0\nargs="quiet %s"\nindex=1\nargs="quiet"\n' "$arg" > "$HOME/entries"
+  entries() {
+    printf 'index=0\nargs="quiet %s"\nid="entry-a"\nindex=1\nargs="ro"\nid="entry-b"\n' "$1" > "$HOME/entries"
+  }
+  for arg in 'iommu=pt' 'lockdown=confidentiality' 'intel_iommu=off' 'amd_iommu=off' 'lockdown=integrity lockdown=integrity'; do
+    entries "$arg"
     if eac --eac <<< y; then exit 1; fi
     [[ ! -e $state && ! -e $HOME/changes ]]
   done
-  printf 'index=0\nargs="quiet lockdown=integrity"\nindex=1\nargs="ro lockdown=integrity"\n' > "$HOME/entries"
+  entries lockdown=integrity
   cp "$HOME/entries" "$HOME/before"
   if eac --eac <<< n; then exit 1; fi
   [[ ! -e $state && ! -e $HOME/changes ]]
+  if INTERRUPT=yes eac --eac <<< y; then exit 1; fi
+  [[ -s $state && $(wc -l < "$HOME/changes") == 2 ]]
+  eac --undo-eac <<< y
+  cmp "$HOME/before" "$HOME/entries"
+  : > "$HOME/changes"
   eac --eac <<< y
-  [[ $(wc -l < "$state") == 3 ]]
-  if grep -q lockdown "$state"; then exit 1; fi
+  [[ $(wc -l < "$state") == 7 && $(grep -c lockdown "$state") == 1 ]]
   eac --eac </dev/null
-  [[ $(wc -l < "$HOME/changes") == 1 ]]
-  echo "lockdown=integrity $(paste -sd' ' "$state")" > "$tmp/cmdline"
+  [[ $(wc -l < "$HOME/changes") == 2 ]]
+  args="$(cut -f2 "$state" | sort -u | paste -sd' ')"
+  echo "$args" > "$tmp/cmdline"
   echo 1 > "$tmp/kernel/kexec_load_disabled"
+  mkdir -p "$tmp/groups/1"
+  echo DMA-FQ > "$tmp/groups/1/type"
+  if eac --check --eac; then exit 1; fi
+  grep -q 'MISSING .*Epic standalone helper' "$tmp/report"
+  ln -s /usr/bin/true "$tmp/bin/easyanticheat_eos_setup"
   eac --check --eac
+  for arg in iommu=pt intel_iommu=off lockdown=integrity; do
+    echo "$args $arg" > "$tmp/cmdline"
+    if eac --check --eac; then exit 1; fi
+  done
+  echo "$args" > "$tmp/cmdline"
+  echo identity > "$tmp/groups/1/type"
+  if eac --check --eac; then exit 1; fi
+  echo DMA > "$tmp/groups/1/type"
+  mv "$tmp/security/lsm" "$tmp/security/hidden"
+  if eac --check --eac; then exit 1; fi
+  grep -q 'UNVERIFIED .*BPF' "$tmp/report"
   cp "$state" "$HOME/original"
   echo 'unrelated=option' >> "$state"
   if eac --undo-eac <<< y; then exit 1; fi
-  [[ $(wc -l < "$HOME/changes") == 1 ]]
+  [[ $(wc -l < "$HOME/changes") == 2 ]]
   cp "$HOME/original" "$state"
+  sed -i 's/index=0/index=3/' "$HOME/entries" "$HOME/before"
+  eac --undo-eac <<< y
+  cmp "$HOME/before" "$HOME/entries"
+  echo intel_iommu=on > "$state"
+  sed -i 's/args="ro"/args="ro intel_iommu=on"/' "$HOME/entries"
   eac --undo-eac <<< y
   cmp "$HOME/before" "$HOME/entries"
   [[ ! -e $state && ! -e $HOME/unexpected-sudo ]]

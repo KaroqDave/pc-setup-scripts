@@ -33,20 +33,25 @@ Optional flags for regular setup
   --x3d          GameMode hooks for two-CCD chips such as the 9950X3D.
                  Needs CPPC Dynamic Preferred Cores set to Driver. Adds a
                  passwordless sudo rule for two specific mode changes.
-  --snapshots    Snapper on Btrfs root before dnf transactions.
+  --snapshots    Install Snapper, snapshot Btrfs root before the main
+                 upgrade and set up snapshots for later dnf transactions.
                  Leaves the boot menu alone. See section 11 for undo.
   --no-tuning and --no-snapshots still work. Do not mix --no-tuning and --lan.
-  --x3d requires gaming.
+  --x3d requires gaming. Check [custom] and [cpu] in ~/.config/gamemode.ini.
+  Use sudo -l to check the passwordless commands separately.
 
 Easy Anti-Cheat Linux v2 for games such as Fortnite (separate commands)
   bash fedora-setup.sh --check --eac
   bash fedora-setup.sh --eac
 On standard Fedora, enable Secure Boot, TPM 2.0 and IOMMU in firmware first.
 Back up disk recovery keys. Review the prompt before adding Epic's boot
-arguments to all Fedora kernels. Lockdown and disabling kexec can affect
+arguments to current entries. Lockdown and disabling kexec can affect
 drivers, hardware utilities, hibernation and crash dumps. Reboot and check
 again. Keep fedora-eac-args.txt for undo. To revert and reboot manually
   bash fedora-setup.sh --undo-eac
+Undo handles partial runs. Boot defaults stay unchanged. Check new kernels
+separately. For v1.6.2 changes, also review /etc/kernel/cmdline, GRUB
+defaults and kernelopts. Check unreadable security settings as admin.
 For Heroic Flatpak, also follow Epic's Flatpak helper instructions.
 Epic checks boot measurements, keys and drivers. Game access can still fail.
   https://www.easy.ac/support/articles#linux-setup
@@ -56,6 +61,9 @@ Optional extras with flags (combine freely):
   bash fedora-setup.sh --lact       LACT: GPU fan curves, power limit, clocks
   bash fedora-setup.sh --sunshine --lact
 
+Repeat --lan and --sunshine with --check to verify firewall rules and the
+Sunshine user service. UNVERIFIED counts as incomplete. Review protected
+rules as administrator.
 Setup only adds firewall rules with --lan. Use your own trusted subnet.
 Requires Python 3 and active firewalld.
   bash fedora-setup.sh --lan=192.168.1.0/24 --sunshine
@@ -72,7 +80,7 @@ Only look, change nothing:   bash fedora-setup.sh --check
 Skip parts:                  --no-update  --no-dev  --no-gaming
 
 Files the script writes, all in this folder:
-  fedora-eac-args.txt        boot arguments added by --eac for --undo-eac
+  fedora-eac-args.txt        entry ID hashes and boot flags for --undo-eac
   .installer-*               temporary download, removed after use
   fedora-setup-guide.txt    the guide: Steam launch options, GameMode and X3D,
                             MangoHud, DLSS or FSR, Proton, snapshots, driver

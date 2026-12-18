@@ -4,7 +4,8 @@ Installs: Windows updates in rounds with recovery through driver setup,
           the newest NVIDIA or AMD GPU driver, the AMD chipset
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
           that match this PC's hardware, game runtimes, Steam, Battle.net.
-          Checks signed Radeon drivers separately. See the BIOS checklist.
+          Checks task recovery, device health and Radeon driver changes.
+          See the BIOS checklist.
           Rechecks Windows Update at the end and keeps active installer files.
           More apps and the gaming settings with the flags below.
 Save work first. Update and driver restarts use a 60-second timer. P postpones.
@@ -99,6 +100,7 @@ if ($Mode -eq 'apply' -and -not (Test-Admin)) {
 
 # Everything the script writes stays in its own folder: the guide, the log of the
 # last run, the list of handled ASUS packages, and a private subfolder for each run.
+$SetupScript   = $PSCommandPath
 $ScriptDir     = Split-Path -Parent $PSCommandPath
 $ResumeFile    = Join-Path $ScriptDir 'windows-setup-resume.json'
 $GuideFile     = Join-Path $ScriptDir 'windows-setup-guide.txt'
@@ -242,7 +244,41 @@ function Test-Laptop {
 }
 # Invoke-RestMethod in PS 5.1 only decodes JSON when the server says it is JSON;
 # NVIDIA's driver lookup answers as text/html. So decode it here, always.
-function Get-Json($url) { (Invoke-WebRequest -UseBasicParsing -ErrorAction Stop $url).Content | ConvertFrom-Json }
+# Keep a partial response private until a bounded request completes. All
+# installer callers still validate the publisher or the published digest.
+function Invoke-VendorRequest($url, $destination) {
+  # Windows PowerShell renders progress for each chunk of large installers.
+  $ProgressPreference = 'SilentlyContinue'
+  $request = @{ Uri = $url; UseBasicParsing = $true; TimeoutSec = 30; ErrorAction = 'Stop' }
+  if ($destination) {
+    $partial = "$destination.partial"
+    $request.OutFile = $partial
+    $request.TimeoutSec = 900
+    if ($url -match '^https://drivers\.amd\.com/') {
+      $request.Headers = @{ Referer = 'https://www.amd.com/' }
+      $request.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+    }
+  }
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+      if (-not $destination) { return (Invoke-WebRequest @request).Content }
+      Info "Downloading $(Split-Path -Leaf $destination) (attempt $attempt of 3)"
+      Invoke-WebRequest @request | Out-Null
+      [IO.File]::Move($partial, $destination)
+      return
+    } catch {
+      $status = [int]$_.Exception.Response.StatusCode
+      if ($attempt -eq 3 -or $status -in 400,401,403,404,410) { throw }
+      Warn "Request failed. Retrying $url"
+      Start-Sleep -Seconds (2 * $attempt)
+    } finally {
+      if ($destination -and (Test-Path -LiteralPath $partial)) {
+        Remove-Item -LiteralPath $partial -Force -ErrorAction Stop
+      }
+    }
+  }
+}
+function Get-Json($url) { Invoke-VendorRequest $url | ConvertFrom-Json -ErrorAction Stop }
 function Test-AsusBoard { (Get-Board).Maker -match 'ASUS' }
 function Get-BoardSupportUrl {
   $b = Get-Board
@@ -293,7 +329,7 @@ function Get-NvidiaLatest {
   try {
     $g = Get-Gpus | Where-Object { $_.Vendor -eq 'NVIDIA' } | Select-Object -First 1
     $short = $g.Name -replace '^NVIDIA ', ''
-    [xml]$x = (Invoke-WebRequest -UseBasicParsing -ErrorAction Stop 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3').Content
+    [xml]$x = (Invoke-VendorRequest 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3')
     $gpuList = $x.LookupValueSearch.LookupValues.LookupValue
     $hit = $gpuList | Where-Object { $_.Name -eq $g.Name -or $_.Name -eq $short } | Select-Object -First 1
     if (-not $hit -and -not (Test-Laptop)) {
@@ -361,10 +397,19 @@ function Get-AmdDisplays($release) {
         $state = 'signed'
         # Adrenalin release numbers and Windows driver versions use different
         # schemes. Multiple branches may be listed. Never pick the largest.
-        if ($release.StoreVersions -and $device.Id -match 'VEN_1002&DEV_(7550|13C0|164E)\b') {
+        if ($release.StoreVersions -contains $version) { $state = 'listed' }
+        elseif ($release.StoreVersions -and $device.Id -match 'VEN_1002&DEV_(7550|13C0|164E)\b') {
           $versions = @($release.StoreVersions | Sort-Object)
-          if ($versions -contains $version) { $state = 'listed' }
-          elseif ($version -lt $versions[0]) { $state = 'older' }
+          if ($version -lt $versions[0]) { $state = 'older' }
+          else {
+            # Compare revisions only within an explicitly listed Store build.
+            # Another GPU's branch cannot establish currency for this adapter.
+            $sameBuild = @($versions | Where-Object {
+              $_.Major -eq $version.Major -and $_.Minor -eq $version.Minor -and $_.Build -eq $version.Build
+            })
+            if ($sameBuild.Count -and $version -lt $sameBuild[0]) { $state = 'older' }
+            else { $state = 'unlisted' }
+          }
         }
       }
     }
@@ -404,7 +449,9 @@ function Show-AmdDisplays($release) {
     $g = $display.Device
     $label = "AMD $($display.Role) graphics - $($g.Name) ($($display.Provider) $($display.Version))"
     if ($display.State -eq 'listed') { Pass "$label signed, version in AMD release notes" }
-    elseif ($display.State -eq 'signed') { Pass "$label signed and loaded"; Note 'Check release currency in AMD Software.' }
+    elseif ($display.State -in 'signed','unlisted') {
+      Unverified "$label signed and loaded. Confirm the driver branch in AMD Software."
+    }
     elseif ($display.Secondary) { Unverified "$label ($($g.Id)). Check Device Manager after reboot. See section 5." }
     elseif ($display.State -eq 'older') { Outdated "$label older than AMD's listed driver versions" }
     elseif ($display.State -eq 'unknown') { Unverified "$label check driver signature and version in Device Manager" }
@@ -414,7 +461,7 @@ function Show-AmdDisplays($release) {
 
 function Find-AmdLink($page, $pattern) {
   try {
-    $html = (Invoke-WebRequest -UseBasicParsing -ErrorAction Stop $page).Content
+    $html = Invoke-VendorRequest $page
     return @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Sort-Object -Unique)
   } catch { Warn "AMD lookup failed for $page : $($_.Exception.Message)"; return $null }
 }
@@ -467,7 +514,7 @@ function Get-AmdSoftwareLatest {
     $notes = "https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-$v.html"
     $versions = @()
     try {
-      $html = (Invoke-WebRequest -UseBasicParsing -Uri $notes -TimeoutSec 20 -ErrorAction Stop).Content
+      $html = Invoke-VendorRequest $notes
       $plain = [Net.WebUtility]::HtmlDecode(($html -replace '<[^>]+>', ' '))
       $versions = @([regex]::Matches($plain, '(?i)Windows\s+Driver\s+Store\s+Version\s*:?\s*(\d+\.\d+\.\d+\.\d+)') |
         ForEach-Object { ConvertTo-Version $_.Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique)
@@ -537,12 +584,26 @@ function Get-AsusPackages {
         # either chip. Older packages under another title are skipped at install
         # time for hardware a newer package already covered.
         $key = ($f.Title -split '(?i)\s+for\s+win')[0] -replace '(?i)\bv?\d+(\.\d+)+', '' -replace '[^A-Za-z0-9]+', ' '
+        # ASUS renames packages between releases. Match chip IDs, keeping
+        # variants with distinct hardware lists separate.
+        $label = "$($f.Title) $file"
+        if ($label -match '(?i)(?:RTL\s*|Realtek_)8125') { $key = 'RTL8125' }
+        elseif ($label -match '8922AE') { $key = 'RTL8922AE' }
+        elseif ($label -match 'MT7925[/_](?:79)?27') { $key = 'MT7925/7927' }
+        elseif ($label -match '(ITE|Realtek)\s+(?:USB Connector|UCM)') { $key = "$($Matches[1]) UCM" }
         $family = $cat.Name + '|' + $key.Trim().ToLowerInvariant()
-        if ($seen.ContainsKey($family)) { continue }
-        $seen[$family] = $true
         # "PCI\VEN_10EC&DEV_8125&REV_05" -> "PCI\VEN_10EC&DEV_8125": any revision.
         $hw = Select-DeviceIds @(@($f.HardwareInfoList) | ForEach-Object { "$($_.hardwareid)".Trim().ToUpperInvariant() -replace '&REV_.*$', '' } |
           Where-Object { $_ } | Sort-Object -Unique)
+        $family += '|' + ($hw -join ',')
+        # A checksumless entry cannot be installed and must not hide a
+        # verifiable package. Keep it for reference only.
+        if ("$($f.sha256)" -notmatch '^[a-f0-9]{64}$') {
+          if ($seen.ContainsKey($family)) { continue }
+          $family += '|unverified'
+        }
+        if ($seen.ContainsKey($family)) { continue }
+        $seen[$family] = $true
         $short = ($f.Title.Trim() -split '(?i)\s+for\s+win')[0].TrimEnd(' ', '.', '-')
         $script:AsusList += [pscustomobject]@{
           Category = $cat.Name; Title = $f.Title.Trim(); Short = $short; Version = $f.Version; Url = $url; Sha256 = $f.sha256
@@ -585,11 +646,12 @@ function Get-DeviceInventory {
   if ($null -ne $script:DevInv) { return $script:DevInv }
   $drv = @{}
   Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop | ForEach-Object {
-    if ($_.DeviceID) { $drv[$_.DeviceID] = [pscustomobject]@{ Version = (ConvertTo-Version $_.DriverVersion); Provider = "$($_.DriverProviderName)" } } }
+    if ($_.DeviceID) { $drv[$_.DeviceID] = [pscustomobject]@{ Version = (ConvertTo-Version $_.DriverVersion); Provider = "$($_.DriverProviderName)"; Signed = $_.IsSigned } } }
   $script:DevInv = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.Present -ne $false -and $_.ConfigManagerErrorCode -ne 45 } | ForEach-Object {
     $d = $drv[$_.PNPDeviceID]
     [pscustomobject]@{
       Id = $_.PNPDeviceID; Name = "$($_.Name)"
+      Problem = $_.ConfigManagerErrorCode; Signed = $d.Signed
       Hw = @(@($_.HardwareID) | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
       Version = $(if ($d) { $d.Version } else { $null }); Provider = $(if ($d) { $d.Provider } else { '' }) } })
   return $script:DevInv
@@ -603,15 +665,24 @@ function Find-Devices($ids) {
 
 # A current driver on one device must not hide a missing or old sibling.
 function Get-DriverStatus($devices, $want) {
-  $vendor = @($devices | Where-Object { $_.Version -and $_.Provider -and $_.Provider -notmatch 'Microsoft' })
+  $devices = @($devices | Where-Object { $_.Problem -ne 22 })
+  $issues = foreach ($device in $devices) {
+    if ($device.Problem -and $device.Problem -ne 28) { "$($device.Name) code $($device.Problem)" }
+    elseif ($device.Problem -ne 28 -and $device.Version -and $device.Provider -and
+            $device.Provider -notmatch 'Microsoft' -and $device.Signed -ne $true) {
+      "$($device.Name) signature unverified"
+    }
+  }
+  $vendor = @($devices | Where-Object { $_.Problem -ne 28 -and $_.Version -and $_.Provider -and $_.Provider -notmatch 'Microsoft' })
   $have = $null
   if (-not $devices.Count) { $status = 'notpc' }
+  elseif ($issues) { $status = 'problem' }
   elseif ($vendor.Count -lt $devices.Count) { $status = 'missing' }
   else {
     $have = ($vendor | Sort-Object Version | Select-Object -First 1).Version
     $status = if (-not $want) { 'manual' } elseif ($have -lt $want) { 'update' } else { 'ok' }
   }
-  [pscustomobject]@{ Status = $status; Have = $have }
+  [pscustomobject]@{ Status = $status; Have = $have; Detail = ($issues -join ', ') }
 }
 
 $script:AsusStatus = $null
@@ -619,7 +690,7 @@ function Get-AsusStatus([switch]$AllCandidates) {
   if (-not $AllCandidates -and $null -ne $script:AsusStatus) { return $script:AsusStatus }
   $cache = Get-AsusState
   $all = foreach ($p in @(Get-AsusPackages)) {
-    $s = [pscustomobject]@{ Package = $p; Status = 'unknown'; Want = (ConvertTo-Version $p.Version); Have = $null; Key = $p.File }
+    $s = [pscustomobject]@{ Package = $p; Status = 'unknown'; Detail = ''; Want = (ConvertTo-Version $p.Version); Have = $null; Key = $p.File }
     $ids = $p.HwIds
     if ($p.Sha256 -and $cache.ContainsKey($p.Sha256)) {
       $entry = $cache[$p.Sha256]
@@ -630,8 +701,13 @@ function Get-AsusStatus([switch]$AllCandidates) {
       $devices = @(Find-Devices $ids)
       $result = Get-DriverStatus $devices $s.Want
       $s.Status = $result.Status
+      $s.Detail = $result.Detail
       $s.Have = $result.Have
       if ($devices.Count) { $s.Key = ($devices.Id | Sort-Object) -join '|' }
+    }
+    if ("$($p.Sha256)" -notmatch '^[a-f0-9]{64}$') {
+      if ($s.Status -eq 'unknown') { $s.Status = 'catalog' }
+      elseif ($s.Status -in 'missing','update') { $s.Status = 'manual' }
     }
     $s
   }
@@ -686,7 +762,10 @@ function Select-WindowsUpdates($offers) {
   $mainVendor = Get-MainGpuVendor
   $gpuMaker = switch ($mainVendor) { 'NVIDIA' { '^NVIDIA\b' } 'AMD' { '^(Advanced Micro Devices|AMD|ATI)\b' } default { '^$' } }
   $adapters = $null
+  $drivers = [ordered]@{}
+  $hardware = $null
   foreach ($u in $offers) {
+    if ($u.BrowseOnly) { continue }
     if ($u.Type -eq 2 -and ($nodrivers -or $u.DriverClass -eq 'Firmware')) { continue }
     if ($u.Type -eq 2 -and $u.DriverClass -eq 'Display') {
       if ($mainVendor -eq 'AMD') {
@@ -697,11 +776,31 @@ function Select-WindowsUpdates($offers) {
         if (-not (Test-SecondaryDisplayOffer $u $adapters)) { continue }
       } elseif ($u.DriverManufacturer -match $gpuMaker) { continue }
     }
-    if ($u.Type -eq 1 -and $u.BrowseOnly) { continue }   # optional preview updates
     # Feature upgrades (new Windows version) are left to Settings > Windows Update.
     # Matched by category id, because category names are translated.
     if (@($u.Categories | Where-Object { $_.CategoryID -eq '3689bdc8-b205-4af4-8d4a-a63924c5e9d5' }).Count) { continue }
-    $u
+    if ($u.Type -ne 2 -or -not $u.DriverHardwareID) { $u; continue }
+    # Hardware IDs of different specificity can describe the same device.
+    # Group only unambiguous aliases. WUA reevaluates applicability next scan.
+    if ($null -eq $hardware) {
+      $hardware = @{}
+      foreach ($pnp in Get-CimInstance Win32_PnPEntity -Filter "Present=True" -ErrorAction Stop) {
+        foreach ($id in $pnp.HardwareID) {
+          if (-not $id) { continue }
+          if ($hardware.ContainsKey($id)) { $hardware[$id] = $null }
+          else { $hardware[$id] = $pnp.PNPDeviceID }
+        }
+      }
+    }
+    $id = $u.DriverHardwareID
+    if ($hardware[$id]) { $id = $hardware[$id] }
+    $key = "$($u.DriverClass)|$id"
+    $drivers[$key] = @($drivers[$key] | Where-Object { $_ }) + $u
+  }
+  foreach ($group in $drivers.Values) {
+    $group | Sort-Object -Descending -Property DriverVerDate, @{
+      Expression = { ConvertTo-Version (($_.Title -split ' - ')[-1]) }
+    } | Select-Object -First 1
   }
 }
 $script:WuPending = $null
@@ -944,6 +1043,8 @@ function Report([switch]$BeforeSetup) {
             'ok'      { Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
             'update'  { Outdated "$name $($s.Have), newer: $($s.Want)" }
             'missing' { Absent "$name $($s.Want) (the device has no driver or only Windows' generic one)" }
+            'problem' { Unverified "$name - $($s.Detail). Check Device Manager." }
+            'catalog' { Note "$name skipped. ASUS lists no checksum or matching hardware IDs." }
             'manual'  { Unverified "$name : no automatic install, get it from the support page" }
             'unknown' { Unverified "$name $($s.Want) (no hardware ids from ASUS, the setup run checks it)" }
           }
@@ -1055,12 +1156,14 @@ CONTENTS
 In this order, skipping everything that is already up to date:
   - Finish Windows system updates first. Check again after each round.
     Eligible drivers follow. Firmware-class updates, feature upgrades,
-    optional software previews and primary Radeon or GeForce display drivers
+    optional updates and primary Radeon or GeForce display drivers
     stay out. Use -nodrivers to skip drivers or -noupdate to skip Windows
     Update and script-initiated restarts. The final report scans again.
     Setup waits up to an hour per busy period and retries failed scans for
     five minutes. It rescans after partial failures and honors restarts.
-    Limits are 12 rounds, six restarts and two tries per update revision.
+    Setup allows 12 install rounds and six restarts. Each revision has
+    separate limits of three failed downloads and two install attempts.
+    Setup checks the task, trigger, account and command before restarting.
     Save work. Press P during the 60-second countdown to postpone a restart.
     -norestart disables the script's update and driver restart countdowns.
     Vendor installers can request or start restarts themselves. Sign back in
@@ -1085,6 +1188,8 @@ In this order, skipping everything that is already up to date:
       Intel   Intel Driver & Support Assistant.
   - Mainboard drivers (ASUS boards): LAN, Wi-Fi, Bluetooth, audio, USB and
     the rest from the ASUS support page, see section 3.
+  - With -noapps, NVIDIA setup uses an existing 7-Zip or opens the
+    vendor installer. Vendor downloads have timeouts and limited retries.
   - Base apps (skip all apps with -noapps)
       Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime, .NET 10,
       7-Zip, Steam and Battle.net.
@@ -1152,8 +1257,9 @@ installs it silently with ASUS's own install command, but only if:
 Left out on purpose: chipset (comes from AMD directly and is newer), GPU
 drivers, BIOS, RAID, and the ASUS utilities (Armoury Crate, AI Advisor).
 The check compares versions with the hardware ids from the ASUS list, without
-downloading anything. Packages ASUS lists without hardware ids are opened
-by setup. It caches hardware IDs and version by verified archive SHA-256.
+downloading anything. Setup skips archives without a valid SHA-256 and
+inspects verified packages for hardware IDs. Check Device Manager for error
+codes or unverified drivers. Setup caches IDs and version by archive hash.
 Each run checks all matching devices again. Old outcome records are ignored.
 Cache file:
   $AsusStateFile
@@ -1190,7 +1296,8 @@ AMD (AMD Software):
   - Setup checks the provider, signature and loaded version per adapter.
     A driver-only install can work without the Adrenalin app. On supported
     Radeon devices, setup compares versions with AMD release notes when
-    available. Check ambiguous versions in Device Manager after restarting.
+    available. Setup verifies the same primary adapter after installation.
+    Check unlisted versions in AMD Software and Device Manager.
     A missing secondary iGPU alone never triggers another full install.
     Setup considers a Windows Update display driver only for an exact,
     unique hardware match to that iGPU alongside a working dedicated card.
@@ -1322,7 +1429,8 @@ function New-UpdateProgress {
   [pscustomobject]@{
     Rounds = 0; Restarts = 0; Tried = @(); Boot = ''; Owner = ''; Options = ''
     RunId = [guid]::NewGuid().ToString('N'); Waiting = $false
-    Driver = ''; Target = ''
+    Driver = ''; Target = ''; PreviousDisplays = @(); TargetVersions = @()
+    DownloadFailures = @()
   }
 }
 
@@ -1336,7 +1444,15 @@ function Get-UpdateBatch($updates) {
   return $batch
 }
 
-function Install-UpdateBatch($batch) {
+function Save-InstallAttempt($progress, $updates) {
+  foreach ($u in $updates) {
+    $progress.Tried += "$($u.Identity.UpdateID)/$($u.Identity.RevisionNumber)"
+  }
+  $progress.Rounds++
+  Register-UpdateResume $progress -Checkpoint
+}
+
+function Install-UpdateBatch($batch, $progress) {
   $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
   $coll = New-Object -ComObject Microsoft.Update.UpdateColl -ErrorAction Stop
   foreach ($u in $batch) {
@@ -1347,17 +1463,23 @@ function Install-UpdateBatch($batch) {
   $dl = $session.CreateUpdateDownloader()
   $dl.Updates = $coll
   $download = $dl.Download()
+  $attempts = @()
   $ready = New-Object -ComObject Microsoft.Update.UpdateColl -ErrorAction Stop
   for ($i = 0; $i -lt $coll.Count; $i++) {
     $u = $coll.Item($i)
-    if ($u.IsDownloaded) { [void]$ready.Add($u) }
-    else { Warn ('Download failed for {0} (0x{1:X8}). Will rescan.' -f $u.Title, $download.GetUpdateResult($i).HResult) }
+    if ($u.IsDownloaded) { [void]$ready.Add($u); $attempts += $u }
+    else {
+      $progress.DownloadFailures += "$($u.Identity.UpdateID)/$($u.Identity.RevisionNumber)"
+      Warn ('Download failed for {0} (0x{1:X8}). Will rescan.' -f $u.Title, $download.GetUpdateResult($i).HResult) }
   }
+  if ($ready.Count -lt $coll.Count) { Register-UpdateResume $progress -Checkpoint }
   if (-not $ready.Count) { return $false }
   $installer = $session.CreateUpdateInstaller()
   $installer.Updates = $ready
   if ($installer.IsBusy) { throw 'Another installer started during download. Retry setup after it finishes.' }
   if ($installer.RebootRequiredBeforeInstallation -or (Test-RebootPending)) { return $true }
+  # No installation attempt is consumed by a download, busy installer or reboot.
+  Save-InstallAttempt $progress $attempts
   $result = $installer.Install()
   $restart = [bool]$result.RebootRequired
   for ($i = 0; $i -lt $ready.Count; $i++) {
@@ -1417,13 +1539,13 @@ function Invoke-UpdateRounds($progress) {
       if (@($progress.Tried -eq $key).Count -ge 2) {
         throw "Windows repeatedly offered $($u.Title). Check Windows Update in Settings."
       }
-      $progress.Tried = @($progress.Tried) + $key
+      if (-not $u.IsDownloaded -and @($progress.DownloadFailures -eq $key).Count -ge 3) {
+        throw "Three downloads failed for $($u.Title). Check Windows Update in Settings."
+      }
     }
-    $progress.Rounds++
-    Register-UpdateResume $progress -Checkpoint
     $kind = if ($batch[0].Type -eq 1) { 'system' } else { 'driver' }
-    Info "Round $($progress.Rounds) with $($batch.Count) $kind update(s)"
-    if (Install-UpdateBatch $batch) { return 'restart' }
+    Info "Preparing round $($progress.Rounds + 1) with $($batch.Count) $kind update(s)"
+    if (Install-UpdateBatch $batch $progress) { return 'restart' }
   }
 }
 
@@ -1434,7 +1556,7 @@ function Get-BootStamp {
 function Get-ResumeTaskName {
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
-    $bytes = [Text.Encoding]::UTF8.GetBytes("$ResumeOwner|$($PSCommandPath.ToLowerInvariant())")
+    $bytes = [Text.Encoding]::UTF8.GetBytes("$ResumeOwner|$($SetupScript.ToLowerInvariant())")
     'PC-Setup-Resume-' + ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').Substring(0, 20)
   } finally { $sha.Dispose() }
 }
@@ -1465,14 +1587,44 @@ function Read-UpdateProgress([switch]$Inspect) {
   if (-not $Inspect -and $saved.Waiting -and $saved.Boot -eq (Get-BootStamp)) {
     throw 'Still waiting for a restart. Restart Windows and sign in again.'
   }
+  foreach ($field in 'DownloadFailures','PreviousDisplays','TargetVersions') {
+    if (-not $saved.PSObject.Properties[$field]) {
+      $saved | Add-Member -NotePropertyName $field -NotePropertyValue @()
+    }
+  }
   return $saved
 }
 
+function Get-ResumeArguments {
+  ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -resume {1}' -f $SetupScript, $SetupOptions).TrimEnd()
+}
+function Test-ResumeAccount($user) {
+  if (-not $user) { return $false }
+  if ($user -eq $ResumeOwner) { return $true }
+  try {
+    return ([Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value -eq $ResumeOwner)
+  } catch { return $false }
+}
 function Test-ResumeReady($progress) {
   if (-not (Test-Path -LiteralPath $ResumeFile -PathType Leaf)) { return $false }
   $saved = Read-UpdateProgress -Inspect
   $task = Get-ResumeTask
-  return ($saved.RunId -eq $progress.RunId -and $task -and $task.State -ne 'Disabled')
+  if ($saved.RunId -ne $progress.RunId -or -not $task -or $task.State -notin 'Ready','Running',3,4 -or
+      $task.Settings.Enabled -ne $true -or -not (Test-Path -LiteralPath $SetupScript -PathType Leaf) -or
+      @($task.Actions).Count -ne 1 -or @($task.Triggers).Count -ne 1) { return $false }
+  $action = @($task.Actions)[0]
+  $trigger = @($task.Triggers)[0]
+  if ($action.Execute -ne "$PSHOME\powershell.exe" -or "$($action.Arguments)".TrimEnd() -cne (Get-ResumeArguments) -or
+      $trigger.Delay -ne 'PT30S' -or
+      $trigger.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' -or $trigger.Enabled -ne $true -or
+      $task.Principal.LogonType -notin 'Interactive',3 -or $task.Principal.RunLevel -notin 'Limited',0 -or
+      -not (Test-ResumeAccount $trigger.UserId) -or -not (Test-ResumeAccount $task.Principal.UserId)) { return $false }
+  # Leave enough time for shutdown, boot, sign-in and the delayed trigger.
+  try {
+    $now = [datetimeoffset]::Now
+    if ($trigger.StartBoundary -and [datetimeoffset]$trigger.StartBoundary -gt $now) { return $false }
+    return ([datetimeoffset]$trigger.EndBoundary -gt $now.AddMinutes(10))
+  } catch { return $false }
 }
 
 function Save-UpdateProgress($progress, [switch]$Create) {
@@ -1480,7 +1632,7 @@ function Save-UpdateProgress($progress, [switch]$Create) {
   # complete record available. Replace fails if cancellation removed it.
   $temp = "$ResumeFile.$([guid]::NewGuid().ToString('N')).tmp"
   try {
-    [IO.File]::WriteAllText($temp, ($progress | ConvertTo-Json -Compress))
+    [IO.File]::WriteAllText($temp, ($progress | ConvertTo-Json -Depth 5 -Compress))
     if ($Create) { [IO.File]::Move($temp, $ResumeFile) }
     else { [IO.File]::Replace($temp, $ResumeFile, [NullString]::Value) }
   } finally {
@@ -1504,9 +1656,10 @@ function Register-UpdateResume($progress, [switch]$Checkpoint) {
   }
   $progress.Owner = $ResumeOwner
   $progress.Options = $SetupOptions
-  $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -resume {1}' -f $PSCommandPath, $SetupOptions)
+  $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument (Get-ResumeArguments)
   $principal = New-ScheduledTaskPrincipal -UserId $ResumeOwner -LogonType Interactive -RunLevel Limited
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $ResumeOwner
+  $trigger.Enabled = $true
   $trigger.Delay = 'PT30S'
   $trigger.EndBoundary = (Get-Date).AddDays(7).ToString('s')
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 5)
@@ -1550,7 +1703,7 @@ function Request-UpdateRestart($progress) {
 # Finish servicing Windows before querying vendor catalogs or installing apps.
 $ResumeOwner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $ResumeTask = Get-ResumeTaskName
-$ResumeDescription = "Resume Windows updates for $PSCommandPath"
+$ResumeDescription = "Resume Windows updates for $SetupScript"
 function Clear-RunDownloads {
   if (-not $script:OwnDownloads) { return }
   if ($script:KeepDownloads) { Warn "Kept installer files in $Downloads. Remove this folder once installers finish."; return }
@@ -1623,20 +1776,8 @@ function Get-Installer($url, $signer, $name) {
   if ($name -notmatch '\.exe$') { $name += '.exe' }
   $out = Join-Path $Downloads $name
   if (-not (Test-Path $out)) {
-    Info "downloading $url"
-    # drivers.amd.com only serves files to visitors coming from amd.com; anything
-    # else gets an HTML error page. BITS can't send a Referer, so use a web request.
-    if ($url -match '^https://drivers\.amd\.com/') {
-      $headers = @{ Referer = 'https://www.amd.com/' }
-      try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out -Headers $headers -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -ErrorAction Stop }
-      catch { Warn "download failed: $($_.Exception.Message)"; return $null }
-    } else {
-      try { Start-BitsTransfer -Source $url -Destination $out -ErrorAction Stop }
-      catch {
-        try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out -ErrorAction Stop }
-        catch { Warn "download failed: $($_.Exception.Message)"; return $null }
-      }
-    }
+    try { Invoke-VendorRequest $url $out }
+    catch { Warn "Download failed: $($_.Exception.Message)"; return $null }
   }
   # A real installer starts with "MZ"; anything else is a web page the server sent instead.
   $head = [byte[]]::new(2)
@@ -1706,9 +1847,19 @@ function Test-AmdCompletion($progress) {
     $chip = Get-AmdChipsetInstalled
     return [bool]($chip -and $chip -ge [version]$progress.Target)
   }
-  $new = Get-AmdSoftwareLatest
-  $primary = @(Get-AmdDisplays $new | Where-Object { -not $_.Secondary })
-  if (-not $primary.Count -or @($primary | Where-Object { $_.State -notin 'signed','listed' }).Count) { return $false }
+  # Compare the same physical adapters against the release requested before
+  # launch. A catalog update between boots must not change the target.
+  $release = @{ StoreVersions = @($progress.TargetVersions | Where-Object { $_ } | ForEach-Object { [version]$_ }) }
+  $primary = @(Get-AmdDisplays $release | Where-Object { -not $_.Secondary })
+  if (-not $primary.Count -or -not $progress.PreviousDisplays) { return $false }
+  foreach ($old in $progress.PreviousDisplays) {
+    $now = @($primary | Where-Object { $_.Device.Id -eq $old.Id })
+    if ($now.Count -ne 1 -or $now[0].State -notin 'signed','listed') { return $false }
+    if ($release.StoreVersions.Count -and $now[0].State -ne 'listed') { return $false }
+    if ($old.Version -and $old.State -ne 'missing' -and $now[0].Version -lt [version]$old.Version) { return $false }
+    if ($now[0].State -eq 'signed' -and $old.State -ne 'missing' -and
+        "$($now[0].Version)" -eq "$($old.Version)") { return $false }
+  }
   $software = Get-AmdSoftwareInstalled
   return (-not $software -or $software -ge [version]$progress.Target)
 }
@@ -1732,6 +1883,14 @@ function Invoke-AmdInstaller($file, $label, $target, $progress) {
   # Save the stage before launch in case the installer initiates a reboot.
   $progress.Driver = $label
   $progress.Target = "$target"
+  if ($label -eq 'graphics') {
+    $release = Get-AmdSoftwareLatest
+    $progress.TargetVersions = @($release.StoreVersions | Where-Object { $_ } | ForEach-Object { "$_" })
+    $progress.PreviousDisplays = @(Get-AmdDisplays $release | Where-Object { -not $_.Secondary } | ForEach-Object {
+      @{ Id = $_.Device.Id; Version = "$($_.Version)"; State = $_.State }
+    })
+    if (-not $progress.PreviousDisplays) { throw 'Cannot identify the primary Radeon before installation.' }
+  }
   Register-UpdateResume $progress -Checkpoint
   $rc = Invoke-Installer $file -Driver
   if ($null -eq $rc -or $InstallerOk -notcontains $rc) {
@@ -1807,6 +1966,14 @@ function Install-App($app) {
   Fail "$($app.Name) did not install (winget code $code)"
 }
 
+function Get-NvidiaExtractor {
+  $path = "$env:ProgramFiles\7-Zip\7z.exe"
+  if (-not $noapps -and -not (Test-Path -LiteralPath $path)) {
+    Install-App ($Apps | Where-Object { $_.Id -eq '7zip.7zip' })
+  }
+  if (Test-Path -LiteralPath $path) { return $path }
+}
+
 function Ensure-Winget {
   if (Test-Winget) { return $true }
   Info 'winget not found, registering App Installer'
@@ -1816,7 +1983,7 @@ function Ensure-Winget {
   Info 'downloading App Installer from Microsoft'
   try {
     $f = Join-Path $Downloads 'AppInstaller.msixbundle'
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://aka.ms/getwinget' -OutFile $f -ErrorAction Stop
+    Invoke-VendorRequest 'https://aka.ms/getwinget' $f
     Add-AppxPackage -Path $f -ErrorAction Stop
   } catch { Warn $_.Exception.Message }
   return (Test-Winget)
@@ -1834,7 +2001,7 @@ if ($progress.Driver) { Complete-AmdStage $progress }
 Step 'Current state'
 Report -BeforeSetup
 
-if (-not $noapps -or (-not $nodrivers -and ((Get-MainGpuVendor) -in 'NVIDIA','Intel' -or -not (Test-AmdCpu)))) {
+if (-not $noapps -or (-not $nodrivers -and ((Get-MainGpuVendor) -eq 'Intel' -or -not (Test-AmdCpu)))) {
   Step 'Preparing winget'
   if (Ensure-Winget) {
     & winget source update --name winget --disable-interactivity | Out-Null
@@ -1886,12 +2053,12 @@ if (-not $nodrivers) {
         Skip "NVIDIA driver $have"
       } else {
         Info "installing NVIDIA driver $($new.Version) (installed: $(if ($have) { $have } else { 'none' }))"
-        Install-App ($Apps | Where-Object { $_.Id -eq '7zip.7zip' })
         $exe = Get-Installer $new.Url 'NVIDIA'
-        $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
-        if ($exe -and (Test-Path $sevenZip)) {
+        $sevenZip = if ($exe) { Get-NvidiaExtractor }
+        if ($exe -and $sevenZip) {
           $dir = Join-Path $Downloads "nvidia-$($new.Version)"
           & $sevenZip x $exe "-o$dir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "NVIDIA extraction failed ($LASTEXITCODE)." }
           Info 'running the NVIDIA installer silently (the screen may flicker)'
           $rc = Invoke-Installer (Join-Path $dir 'setup.exe') @('-s', '-noreboot', '-noeula')
           if ($rc -ne 0) { Warn "NVIDIA installer exit code $rc (often only means: reboot needed)" }
@@ -1908,7 +2075,9 @@ if (-not $nodrivers) {
       $have = Get-AmdSoftwareInstalled; $new = Get-AmdSoftwareLatest
       $displays = @(Get-AmdDisplays $new)
       if (-not (Test-AmdSetupNeeded $displays (Test-AmdSoftware) $have $new)) {
-        if ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
+        if (@($displays | Where-Object { -not $_.Secondary -and $_.State -ne 'listed' }).Count) {
+          Warn 'Primary Radeon version unverified. Check AMD Software before replacing a signed driver.'
+        } elseif ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
         else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
       } else {
         if ($have -and $new) { Info "running AMD Software $have to $($new.Version)" }
@@ -1956,8 +2125,8 @@ if (-not $nodrivers) {
         }
         $zip = Join-Path $Downloads $p.File
         if (-not (Test-Path -LiteralPath $zip)) {
-          try { Start-BitsTransfer -Source $p.Url -Destination $zip -ErrorAction Stop }
-          catch { try { Invoke-WebRequest -UseBasicParsing -Uri $p.Url -OutFile $zip -ErrorAction Stop } catch {} }
+          try { Invoke-VendorRequest $p.Url $zip }
+          catch { Fail "ASUS download failed: $($_.Exception.Message)"; continue }
         }
         if (-not (Test-Path -LiteralPath $zip) -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $p.Sha256) {
           Fail "ASUS $($p.Title): download failed or checksum does not match"
@@ -1999,6 +2168,10 @@ if (-not $nodrivers) {
           continue
         }
         $result = Get-DriverStatus $fresh $want
+        if ($result.Status -in 'problem','notpc') {
+          if ($result.Status -eq 'problem') { $script:Manual.Add("ASUS $($p.Short) - $($result.Detail). Check Device Manager.") }
+          continue
+        }
         if ($result.Status -eq 'ok') {
           foreach ($dv in $fresh) { $handled[$dv.Id] = $true }
           Skip "ASUS $($p.Short) $($result.Have)"

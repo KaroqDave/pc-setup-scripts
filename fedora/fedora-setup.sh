@@ -4,6 +4,7 @@
 #           Fusion; AMD: Mesa and Vulkan), full codecs, dev tools including AMD
 #           ROCm, Rust, VS Code, Claude Code, OpenCode, Codex CLI and gaming tools.
 #           Optional X3D switching and Btrfs snapshots. Separate EAC v2 mode.
+#           Checks GameMode sections, LAN rules and the Sunshine user service.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
@@ -235,28 +236,110 @@ sb_key_ok()        { have mokutil && { ! secure_boot_on || mok_enrolled; }; }
 gl_flatpak()       { local v; v="$(driver_rpm)"; flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4; }
 x3d_active()       { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
 x3d_gaming()       { $GAMING && $X3D && x3d_cpu; }
-x3d_hooks() {
-  local file="$HOME/.config/gamemode.ini"
-  grep -Eq '^start[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode game[[:space:]]*$' "$file" &&
-    grep -Eq '^end[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode dev[[:space:]]*$' "$file"
+# Require the expected keys in the section GameMode actually reads.
+x3d_section() {
+  awk -v section="[$1]" -v first="$2" -v a="$3" -v second="$4" -v b="$5" '
+    { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    /^[#;]/ { next }
+    /^\[/ { current=$0; next }
+    current == section && /=/ {
+      key=$0; sub(/[[:space:]]*=.*/, "", key)
+      sub(/^[^=]*=[[:space:]]*/, "")
+      if (key == first)  { n++; if ($0 != a) bad=1 }
+      if (key == second) { m++; if ($0 != b) bad=1 }
+    }
+    END { exit (bad || n != 1 || m != 1) }
+  ' "$HOME/.config/gamemode.ini"
 }
-x3d_no_pinning() {
-  local file="$HOME/.config/gamemode.ini"
-  grep -Eq '^pin_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file" &&
-    grep -Eq '^park_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file"
+x3d_hooks() {
+  x3d_section custom start '/usr/local/bin/x3d-mode game' end '/usr/local/bin/x3d-mode dev'
+}
+x3d_no_pinning() { x3d_section cpu pin_cores no park_cores no; }
+x3d_helper() {
+  [[ -f $1 && ! -L $1 && -x $1 && $(stat -c '%u:%g:%a' "$1") == 0:0:755 ]]
 }
 hud_layer()        { local rt; rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)" || return 0; printf '%s' "${rt##*/}"; }
 firewall_up()      { [[ "$(firewall-cmd --state 2>/dev/null)" == running ]]; }
 root_btrfs()       { [[ "$(findmnt -no FSTYPE /)" == btrfs ]]; }
 
+sunshine_unit() {
+  local unit
+  for unit in app-dev.lizardbyte.app.Sunshine.service sunshine.service; do
+    if systemctl --user list-unit-files --no-legend "$unit" 2>/dev/null |
+       awk -v unit="$unit" '$1 == unit { found=1 } END { exit !found }'; then
+      echo "$unit"
+      return 0
+    fi
+  done
+  return 1
+}
+enable_sunshine() {
+  local unit
+  if unit="$(sunshine_unit)"; then
+    systemctl --user enable "$unit"
+  else
+    note "Sunshine user service not found. Check the package instructions."
+    MANUAL=true
+  fi
+}
+check_sunshine() {
+  local unit
+  if ! unit="$(sunshine_unit)"; then
+    absent "Sunshine user service"
+  elif [[ $(systemctl --user is-enabled "$unit" 2>/dev/null) != enabled ]]; then
+    absent "Sunshine user service disabled or unavailable ($unit)"
+  elif systemctl --user -q is-failed "$unit"; then
+    absent "Sunshine failed. Check systemctl --user status $unit"
+  elif systemctl --user -q is-active "$unit"; then
+    pass "Sunshine enabled and running"
+  else
+    pass "Sunshine enabled for next sign-in"
+  fi
+}
+lan_ports() {
+  LAN_PORTS=(5353/udp)
+  LAN_PORTS+=(1714:1764/tcp 1714:1764/udp)
+  if $GAMING; then LAN_PORTS+=(27031:27036/udp 27036:27037/tcp 27040/tcp); fi
+  if $SUNSHINE; then LAN_PORTS+=(47984/tcp 47989/tcp 48010/tcp 47998:48000/udp); fi
+}
+lan_rule() {
+  local port="${1%/*}"
+  echo "rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=${1#*/} accept"
+}
+unverified() { row UNVERIFIED "$1"; N_MISSING=$((N_MISSING + 1)); }
+check_lan() {
+  local p scope rule
+  local -a query_flags
+  lan_ports
+  group "Sharing with $LAN"
+  if firewall_up; then
+    for p in "${LAN_PORTS[@]}"; do
+      rule="$(lan_rule "$p")"
+      for scope in runtime permanent; do
+        query_flags=()
+        if [[ $scope == permanent ]]; then query_flags+=(--permanent); fi
+        if firewall-cmd -q "${query_flags[@]}" --query-rich-rule="$rule" >/dev/null 2>&1; then
+          pass "$scope $p from $LAN"
+        elif (( $? == 1 )); then
+          absent "$scope $p from $LAN"
+        else
+          unverified "Cannot query $scope firewalld rules. Check firewall-cmd as administrator."
+          return
+        fi
+      done
+    done
+  else
+    absent "Active firewall for $LAN"
+  fi
+}
+
 # Source-bound exceptions only. --lan has already validated the network.
 fw_open() {
-  local p port proto rule changed=false
+  local p rule changed=false
   [[ -n $LAN ]] || return 0
   if firewall_up; then
     for p in "$@"; do
-      port="${p%/*}"; proto="${p#*/}"
-      rule="rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=$proto accept"
+      rule="$(lan_rule "$p")"
       if ! sudo firewall-cmd -q --permanent --query-rich-rule="$rule"; then
         sudo firewall-cmd -q --permanent --add-rich-rule="$rule"
         changed=true
@@ -313,6 +396,8 @@ eac_prereqs() {
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
     item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
+  elif [[ $MODE == check ]]; then
+    unverified "BPF LSM. Check sudo cat /sys/kernel/security/lsm"
   else
     row INFO "BPF LSM unavailable to this user. Check sudo cat /sys/kernel/security/lsm"
   fi
@@ -322,70 +407,103 @@ eac_prereqs() {
   fi
 }
 
+# Parse the running command line and boot entries with the same rules.
+# grubby removes by key, so ambiguous keys must never be passed for removal.
+eac_options() {
+  local line=$1 arg word count
+  local -a words=()
+  EAC_MISSING=()
+  read -r -a words <<< "$line"
+  for arg in "${EAC_ARGS[@]}"; do
+    count=0
+    for word in "${words[@]}"; do
+      case "$word" in
+        "$arg") ((++count)); if (( count == 1 )); then continue; fi ;;
+        "${arg%%=*}"|"${arg%%=*}"=*|iommu=*|amd_iommu=*|kexec_load_disabled=*|--) ;;
+        *) continue ;;
+      esac
+      echo "Conflicting or duplicate boot option $word." >&2
+      return 1
+    done
+    if (( count == 0 )); then EAC_MISSING+=("$arg"); fi
+  done
+}
+
 eac_check() {
-  local arg
+  local arg cmdline lockdown=/sys/kernel/security/lockdown
+  local sig=/sys/module/module/parameters/sig_enforce
+  local -a types=(/sys/kernel/iommu_groups/*/type)
   N_OK=0 N_MISSING=0
   group "Easy Anti-Cheat Linux v2 (current boot)"
   eac_prereqs
-  for arg in "${EAC_ARGS[@]}"; do
-    item "$arg" grep -Fx "$arg" < <(tr ' ' '\n' < /proc/cmdline)
-  done
-  item "kexec disabled" grep -qx 1 /proc/sys/kernel/kexec_load_disabled
-  if [[ -r /sys/kernel/security/lockdown ]]; then
-    item "Lockdown in integrity mode" grep -F '[integrity]' /sys/kernel/security/lockdown
+  if ! cmdline="$(cat /proc/cmdline)" || ! eac_options "$cmdline"; then
+    absent "Review conflicting options in /proc/cmdline"
   else
-    row INFO "Check for [integrity] with sudo cat /sys/kernel/security/lockdown"
+    for arg in "${EAC_ARGS[@]}"; do
+      if [[ " ${EAC_MISSING[*]} " == *" $arg "* ]]; then absent "$arg"; else pass "$arg"; fi
+    done
+  fi
+  item "kexec disabled" grep -qx 1 /proc/sys/kernel/kexec_load_disabled
+  if [[ -r $lockdown ]]; then
+    item "Lockdown in integrity mode" grep -F '[integrity]' "$lockdown"
+  else
+    unverified "Lockdown. Check sudo cat $lockdown"
+  fi
+  # Lockdown itself enforces signed modules even when sig_enforce is N.
+  if grep -Fq '[integrity]' "$lockdown" 2>/dev/null || grep -qx Y "$sig" 2>/dev/null; then
+    pass "Module signature enforcement"
+  else
+    unverified "Check module signature enforcement and lockdown"
+  fi
+  if [[ -r ${types[0]} ]]; then
+    item "IOMMU has a translated DMA group" grep -qxE 'DMA(-FQ)?' "${types[@]}"
+  else
+    unverified "Cannot read IOMMU group types"
+  fi
+  if have flatpak && flatpak info com.heroicgameslauncher.hgl >/dev/null 2>&1; then
+    item "Epic standalone helper for Heroic Flatpak" have easyanticheat_eos_setup
   fi
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "For Heroic Flatpak, follow https://www.easy.ac/support/articles#linux-setup"
   (( N_MISSING == 0 ))
 }
 
-# Never replace a different value or remove an argument which was already
-# present on just some kernels. Treat grubby output as data, never shell code.
-eac_plan() {
-  local data="$1" line arg word count seen entries=0
-  local -a words=() configs=()
-  EAC_MISSING=()
+# Indexes can change across kernel updates. Store a digest of the boot entry
+# ID and the exact additions, never a machine ID or the full kernel options.
+eac_entries() {
+  local data line index="" options="" key
+  local -A seen=()
+  EAC_INDEX=()
+  EAC_OPTIONS=()
+  data="$(sudo grubby --info=ALL)" || return 1
   while IFS= read -r line; do
     case "$line" in
-      index=*) ((++entries)) ;;
-      args=\"*\") line="${line#args=\"}"; configs+=("${line%\"}") ;;
+      index=*)
+        [[ -z $index && $line =~ ^index=([0-9]+)$ ]] || return 1
+        index="${BASH_REMATCH[1]}"
+        [[ ! ${seen[$index]+yes} ]] || return 1
+        seen[$index]=1 ;;
+      args=*)
+        [[ -n $index && -z $options && $line == args=\"*\" ]] || return 1
+        options=$line ;;
+      id=*)
+        [[ -n $index && -n $options && $line == id=\"?*\" ]] || return 1
+        key="$(printf '%s' "$line" | sha256sum)" || return 1
+        key=${key%% *}
+        [[ ! ${EAC_INDEX[$key]+yes} ]] || return 1
+        EAC_INDEX[$key]=$index
+        options=${options#args=\"}
+        EAC_OPTIONS[$key]=${options%\"}
+        index="" options="" ;;
     esac
   done <<< "$data"
-  if (( entries == 0 || entries != ${#configs[@]} )); then
-    echo "Cannot verify every grubby entry. Boot settings left alone." >&2
-    return 1
-  fi
-  for arg in "${EAC_ARGS[@]}"; do
-    count=0
-    for line in "${configs[@]}"; do
-      seen=false
-      read -r -a words <<< "$line"
-      for word in "${words[@]}"; do
-        case "$word" in
-          "$arg")
-            if $seen; then echo "Duplicate boot argument $arg." >&2; return 1; fi
-            seen=true
-            ((++count)) ;;
-          "${arg%%=*}"=*|iommu=*|amd_iommu=*|kexec_load_disabled=*|sysctl.kernel.kexec_load_disabled)
-            echo "Review conflicting boot option $word. No changes made." >&2
-            return 1 ;;
-        esac
-      done
-    done
-    if (( count == 0 )); then
-      EAC_MISSING+=("$arg")
-    elif (( count != entries )); then
-      echo "Inconsistent boot entries for $arg. No changes made." >&2
-      return 1
-    fi
-  done
+  [[ -z $index && ${#EAC_INDEX[@]} -gt 0 ]]
 }
 
 eac_change() {
-  local data arg answer action=--args
-  local -a changes=()
+  local key arg line answer action=--args legacy=false
+  local -a records=() changes=()
+  local -A EAC_INDEX=() EAC_OPTIONS=() before=() planned=() recorded=()
   if [[ -e /run/ostree-booted ]] || ! have grubby; then
     echo "This option requires a conventional Fedora install with grubby." >&2
     exit 1
@@ -395,19 +513,23 @@ eac_change() {
     exit 1
   fi
   if [[ $EAC == undo ]]; then
+    action=--remove-args
     if [[ ! -s $EAC_STATE ]]; then
       echo "No recorded EAC changes in this folder." >&2
       exit 1
     fi
-    # Only the four documented literals may reach grubby, even after edits.
-    mapfile -t changes < "$EAC_STATE"
-    for arg in "${changes[@]}"; do
-      if [[ -z $arg || $arg == *[[:space:]]* || " ${EAC_ARGS[*]} " != *" $arg "* ]]; then
+    mapfile -t records < "$EAC_STATE"
+    if [[ ${records[0]} != *$'\t'* ]]; then legacy=true; fi
+    for line in "${records[@]}"; do
+      if $legacy; then key=legacy; arg=$line
+      else key=${line%%$'\t'*}; arg=${line#*$'\t'}; fi
+      if { ! $legacy && [[ ! $key =~ ^[0-9a-f]{64}$ ]]; } ||
+         [[ -z $arg || $arg == *[[:space:]]* || " ${EAC_ARGS[*]} " != *" $arg "* ]]; then
         echo "Invalid EAC record. Review $EAC_STATE." >&2
         exit 1
       fi
+      recorded[$key]+=" $arg "
     done
-    action=--remove-args
   else
     N_OK=0 N_MISSING=0
     eac_prereqs
@@ -416,46 +538,67 @@ eac_change() {
       exit 1
     fi
   fi
-  data="$(sudo grubby --info=ALL)"
-  eac_plan "$data"
-  if [[ $EAC == enable ]]; then
-    if (( ${#EAC_MISSING[@]} == 0 )); then
-      skip "EAC boot arguments. Reboot if needed, then run --check --eac"
-      return
+  eac_entries || { echo "Cannot verify every grubby entry." >&2; exit 1; }
+  for key in "${!EAC_INDEX[@]}"; do
+    if [[ $EAC == undo && -z ${recorded[$key]:-} ]] && ! $legacy; then continue; fi
+    before[$key]=${EAC_OPTIONS[$key]}
+    eac_options "${before[$key]}"
+    changes=()
+    if [[ $EAC == enable ]]; then
+      for arg in "${EAC_MISSING[@]}"; do
+        changes+=("$arg")
+        records+=("$key"$'\t'"$arg")
+      done
+    else
+      for arg in "${EAC_ARGS[@]}"; do
+        if [[ "${recorded[$key]:-}${recorded[legacy]:-}" == *" $arg "* &&
+              " ${EAC_MISSING[*]} " != *" $arg "* ]]; then changes+=("$arg"); fi
+      done
     fi
+    if (( ${#changes[@]} )); then
+      planned[$key]=${changes[*]}
+      printf 'Entry %s: %s="%s"\n' "${EAC_INDEX[$key]}" "$action" "${changes[*]}"
+    fi
+  done
+  if [[ $EAC == enable ]]; then
+    if (( ! ${#planned[@]} )); then skip "EAC boot arguments. Reboot and run --check --eac"; return; fi
     if [[ -e $EAC_STATE ]]; then
       echo "Review $EAC_STATE or run --undo-eac before making further changes." >&2
       exit 1
     fi
-    changes=("${EAC_MISSING[@]}")
     note "Lockdown can block unsigned drivers, hibernation and some tuning tools."
     note "Disabling kexec affects crash dumps. IOMMU changes may affect passthrough."
+  elif $legacy; then
+    note "Legacy record. Check /etc/kernel/cmdline, GRUB defaults and kernelopts manually."
   fi
   note "Have disk recovery keys and a working backup before changing boot settings."
-  printf 'Apply to all Fedora kernels: grubby --update-kernel=ALL %s="%s"\n' "$action" "${changes[*]}"
   if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
     echo "Cancelled. No changes made."
     exit 1
   fi
   if [[ $EAC == enable ]]; then
-    (umask 077; set -C; printf '%s\n' "${changes[@]}" > "$EAC_STATE")
+    (umask 077; set -C; printf '%s\n' "${records[@]}" > "$EAC_STATE")
   fi
-  if ! sudo grubby --update-kernel=ALL "$action=${changes[*]}"; then
-    echo "grubby failed. Review boot entries and $EAC_STATE before rebooting." >&2
-    exit 1
-  fi
-  data="$(sudo grubby --info=ALL)"
-  eac_plan "$data"
-  for arg in "${changes[@]}"; do
-    if [[ $EAC == enable && " ${EAC_MISSING[*]} " == *" $arg "* ]] ||
-       [[ $EAC == undo && " ${EAC_MISSING[*]} " != *" $arg "* ]]; then
-      echo "Could not verify $arg. Review grubby --info=ALL and $EAC_STATE." >&2
+  for key in "${!planned[@]}"; do
+    # Avoid ALL, which also rewrites persistent kernel and GRUB defaults.
+    if ! eac_entries || [[ ! ${EAC_INDEX[$key]+yes} || ${EAC_OPTIONS[$key]:-} != "${before[$key]}" ]] ||
+       ! sudo grubby --update-kernel="${EAC_INDEX[$key]}" "$action=${planned[$key]}" ||
+       ! eac_entries || [[ ! ${EAC_INDEX[$key]+yes} ]]; then
+      echo "Boot entries changed or grubby failed. Keep $EAC_STATE and review before reboot." >&2
       exit 1
     fi
+    eac_options "${EAC_OPTIONS[$key]}"
+    for arg in ${planned[$key]}; do
+      if [[ $EAC == enable && " ${EAC_MISSING[*]} " == *" $arg "* ]] ||
+         [[ $EAC == undo && " ${EAC_MISSING[*]} " != *" $arg "* ]]; then
+        echo "Could not verify $arg. Review grubby --info=ALL and $EAC_STATE." >&2
+        exit 1
+      fi
+    done
   done
   if [[ $EAC == undo ]]; then
     rm -- "$EAC_STATE"
-    note "Reboot to finish undoing the recorded changes."
+    note "Reboot to finish undoing the recorded changes. Check newer kernel entries separately."
   else
     note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
     note "Using Flatpak? See https://www.easy.ac/support/articles#linux-setup for the helper."
@@ -563,8 +706,9 @@ report() {
 
   if x3d_gaming; then
     group "Ryzen X3D"
-    item "x3d-mode helper" have x3d-mode
-    item "x3d-mode setter" test -x /usr/local/libexec/x3d-mode-set
+    item "x3d-mode helper" x3d_helper /usr/local/bin/x3d-mode
+    item "x3d-mode setter" x3d_helper /usr/local/libexec/x3d-mode-set
+    row INFO "Check the two passwordless X3D commands separately with sudo -l."
     item "X3D driver active (BIOS CPPC = Driver)" x3d_active
   fi
 
@@ -584,6 +728,8 @@ report() {
   group "Optional"
   if $SUNSHINE; then item "Sunshine game streaming" rpm -q Sunshine
   else extra "Sunshine game streaming" "add with --sunshine" rpm -q Sunshine; fi
+  if $SUNSHINE; then check_sunshine; fi
+  if [[ -n $LAN ]]; then check_lan; fi
   if $LACT; then
     item "LACT GPU control" rpm -q lact
     item "LACT service running" systemctl -q is-active lactd
@@ -889,6 +1035,8 @@ for KMS capture if needed.
 With --snapshots on Btrfs, Snapper takes root snapshots before dnf
 transactions. To stop the hook, remove the script's file
 /etc/dnf/libdnf5-plugins/actions.d/snapper.actions.
+Setup installs Snapper first if needed. It takes a root snapshot before
+the main upgrade. Installing Snapper itself is outside this protection.
 Snapshot setup keeps existing root configs and leaves the boot menu alone.
 Use Btrfs Assistant or sudo snapper -c root list to review snapshots.
 Keep backups of your data and any separate /home or /boot filesystems.
@@ -960,15 +1108,21 @@ Reboot, then run the first command again. These commands skip normal setup.
 
 Epic requires lockdown=integrity, iommu.passthrough=0, intel_iommu=on and
 sysctl.kernel.kexec_load_disabled=1 on the command line, including on AMD.
-This affects all Fedora kernels. It can affect hibernation, hardware tools,
+Setup changes current entries separately and leaves boot defaults alone.
+Check new kernels again. Lockdown can affect hibernation, hardware tools,
 PCI passthrough, unsigned modules and kdump. Locally signed NVIDIA drivers
 or custom keys can prevent approval. Prefer Fedora's signed AMD driver.
 
-Keep fedora-eac-args.txt in this folder. To undo, run
+The check looks for conflicts, BPF, lockdown, kexec, translated DMA and
+the Heroic Flatpak helper when needed. UNVERIFIED means a check could
+not be completed. Check unreadable settings as administrator.
+Keep fedora-eac-args.txt here, even after a partial change. To undo, run
   bash fedora-setup.sh --undo-eac
-Reboot again. This removes only the recorded additions. If a change prevents
-boot, edit the GRUB entry for one boot, remove those additions from the
-kernel line, boot and undo. For conflicting entries, review
+Reboot again. This removes recorded additions from tracked entries.
+Check later kernels separately. After undoing v1.6.2 changes, also review
+/etc/kernel/cmdline, /etc/default/grub and GRUB kernelopts for old flags.
+If boot fails, edit the GRUB entry once, remove those flags from the kernel
+line, boot and undo. For conflicting entries, review
   sudo grubby --info=ALL
 EAC mode leaves firmware keys alone. Sandboxed launchers such as Heroic
 Flatpak also need Epic's standalone EAC helper. Use the link in Epic's
@@ -982,6 +1136,10 @@ To remove that helper, run
 
 14. SYSTEM SETTINGS AND HOW TO UNDO THEM
 -----------------------------------------
+With --x3d, check [custom] and [cpu] in ~/.config/gamemode.ini. Use
+sudo -l to verify the two passwordless commands separately.
+Repeat --lan and --sunshine with --check to verify rules and the user
+service. UNVERIFIED counts as incomplete. Check protected rules as admin.
 Only use --lan with a trusted private subnet and an active firewall. To undo
 a firewalld exception, copy the exact rule for your subnet from
   sudo firewall-cmd --list-rich-rules
@@ -1084,6 +1242,30 @@ fi
 
 step "Current state"
 report
+
+# Set up rollback before the main upgrade, including on the first run.
+if $SNAPSHOTS && root_btrfs; then
+  step "Setting up system snapshots"
+  need_pkgs snapper
+
+  if sudo snapper -c root get-config >/dev/null 2>&1; then
+    skip "snapper root config"
+  else
+    sudo snapper -c root create-config /
+    sudo snapper -c root set-config \
+      TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=5
+  fi
+
+  if $UPDATE; then
+    sudo snapper -c root create -c number -d pc-setup-before-upgrade
+  fi
+  need_pkgs btrfs-assistant libdnf5-plugin-actions
+  put_file /etc/dnf/libdnf5-plugins/actions.d/snapper.actions <<'EOF' || true
+# Runs once per transaction. A failed snapshot does not block dnf.
+pre_transaction:::enabled=host-only:/usr/bin/snapper -c root create -c number -d dnf-pre-transaction
+EOF
+  sudo systemctl enable --now snapper-cleanup.timer
+fi
 
 # 1. System update --------------------------------------------------------
 if $UPDATE; then
@@ -1373,7 +1555,7 @@ if $SUNSHINE; then
     sudo dnf install -y Sunshine
   fi
   echo "For KMS capture, check Sunshine's instructions. Setup leaves capabilities unchanged."
-  systemctl --user enable app-dev.lizardbyte.app.Sunshine.service
+  enable_sunshine
 fi
 
 if $LACT; then
@@ -1389,31 +1571,8 @@ fi
 
 # Only add rules on a trusted subnet when explicitly requested.
 if [[ -n $LAN ]]; then
-  fw_open 1714:1764/tcp 1714:1764/udp 5353/udp
-  if $GAMING; then fw_open 27031:27036/udp 27036:27037/tcp 27040/tcp; fi
-  if $SUNSHINE; then fw_open 47984/tcp 47989/tcp 48010/tcp 47998:48000/udp; fi
-fi
-
-# 11. Snapshots before every dnf transaction (optional) --------------------
-# Bazzite gets rollback from its image updates; this is the closest fit for a
-# normal Fedora install. Root only: /home holds games and models, not system state.
-if $SNAPSHOTS && root_btrfs; then
-  step "Setting up system snapshots"
-  need_pkgs snapper btrfs-assistant libdnf5-plugin-actions
-
-  if sudo snapper -c root get-config >/dev/null 2>&1; then
-    skip "snapper root config"
-  else
-    sudo snapper -c root create-config /
-    sudo snapper -c root set-config \
-      TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=5
-  fi
-
-  put_file /etc/dnf/libdnf5-plugins/actions.d/snapper.actions <<'EOF' || true
-# Runs once per transaction. A failed snapshot does not block dnf.
-pre_transaction:::enabled=host-only:/usr/bin/snapper -c root create -c number -d dnf-pre-transaction
-EOF
-  sudo systemctl enable --now snapper-cleanup.timer
+  lan_ports
+  fw_open "${LAN_PORTS[@]}"
 fi
 
 # 12. x3d-mode helper (two-CCD X3D cache/frequency switch) ----------------

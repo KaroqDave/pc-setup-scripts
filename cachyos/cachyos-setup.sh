@@ -7,6 +7,7 @@
 #   VS Code, Cursor, Claude Code, OpenCode, Codex CLI and gaming apps.
 #   AMD CPUs get microcode. AMD graphics get ROCm with the dev tools.
 #   Optional X3D switching and Btrfs snapshots. Separate EAC v2 mode.
+#   Checks GameMode sections, LAN rules and the Sunshine user service.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
@@ -312,15 +313,27 @@ cpu_name()     { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
 x3d_active()   { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
 amd_cpu()      { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
 x3d_gaming()   { $GAMING && $X3D && x3d_cpu; }
-x3d_hooks() {
-  local file="$HOME/.config/gamemode.ini"
-  grep -Eq '^start[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode game[[:space:]]*$' "$file" &&
-    grep -Eq '^end[[:space:]]*=[[:space:]]*/usr/local/bin/x3d-mode dev[[:space:]]*$' "$file"
+# Require the expected keys in the section GameMode actually reads.
+x3d_section() {
+  awk -v section="[$1]" -v first="$2" -v a="$3" -v second="$4" -v b="$5" '
+    { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    /^[#;]/ { next }
+    /^\[/ { current=$0; next }
+    current == section && /=/ {
+      key=$0; sub(/[[:space:]]*=.*/, "", key)
+      sub(/^[^=]*=[[:space:]]*/, "")
+      if (key == first)  { n++; if ($0 != a) bad=1 }
+      if (key == second) { m++; if ($0 != b) bad=1 }
+    }
+    END { exit (bad || n != 1 || m != 1) }
+  ' "$HOME/.config/gamemode.ini"
 }
-x3d_no_pinning() {
-  local file="$HOME/.config/gamemode.ini"
-  grep -Eq '^pin_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file" &&
-    grep -Eq '^park_cores[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$file"
+x3d_hooks() {
+  x3d_section custom start '/usr/local/bin/x3d-mode game' end '/usr/local/bin/x3d-mode dev'
+}
+x3d_no_pinning() { x3d_section cpu pin_cores no park_cores no; }
+x3d_helper() {
+  [[ -f $1 && ! -L $1 && -x $1 && $(stat -c '%u:%g:%a' "$1") == 0:0:755 ]]
 }
 root_btrfs()   { [[ "$(findmnt -no FSTYPE /)" == btrfs ]]; }
 hud_layer()    { local rt; rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)" || return 0; printf '%s' "${rt##*/}"; }
@@ -379,8 +392,12 @@ nv_flavour()    {
 gl_flatpak()    { local v; v="$(nv_ver)"; flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4; }
 
 # Only an explicitly requested LAN rule needs the live firewall state.
+ufw_status() {
+  if [[ $MODE == apply ]]; then sudo env LC_ALL=C ufw status
+  else LC_ALL=C ufw status; fi
+}
 ufw_on() {
-  have ufw && sudo env LC_ALL=C ufw status | grep '^Status: active' >/dev/null
+  have ufw && ufw_status | grep '^Status: active' >/dev/null
 }
 firewalld_on()  { [[ "$(firewall-cmd --state 2>/dev/null)" == running ]]; }
 
@@ -408,14 +425,96 @@ zram_info() {
 subid_ok()      { grep -q "^$USER:" /etc/subuid 2>/dev/null && grep -q "^$USER:" /etc/subgid 2>/dev/null; }
 distrobox_ok()  { have distrobox && have podman && subid_ok; }
 
+sunshine_unit() {
+  local unit
+  for unit in app-dev.lizardbyte.app.Sunshine.service sunshine.service; do
+    if systemctl --user list-unit-files --no-legend "$unit" 2>/dev/null |
+       awk -v unit="$unit" '$1 == unit { found=1 } END { exit !found }'; then
+      echo "$unit"
+      return 0
+    fi
+  done
+  return 1
+}
+enable_sunshine() {
+  local unit
+  if unit="$(sunshine_unit)"; then
+    systemctl --user enable "$unit"
+  else
+    note "Sunshine user service not found. Check the package instructions."
+    MANUAL=true
+  fi
+}
+check_sunshine() {
+  local unit
+  if ! unit="$(sunshine_unit)"; then
+    absent "Sunshine user service"
+  elif [[ $(systemctl --user is-enabled "$unit" 2>/dev/null) != enabled ]]; then
+    absent "Sunshine user service disabled or unavailable ($unit)"
+  elif systemctl --user -q is-failed "$unit"; then
+    absent "Sunshine failed. Check systemctl --user status $unit"
+  elif systemctl --user -q is-active "$unit"; then
+    pass "Sunshine enabled and running"
+  else
+    pass "Sunshine enabled for next sign-in"
+  fi
+}
+lan_ports() {
+  LAN_PORTS=(5353/udp)
+  if have kdeconnectd || pkg_ok kdeconnect; then LAN_PORTS+=(1714:1764/tcp 1714:1764/udp); fi
+  if $GAMING; then LAN_PORTS+=(27031:27036/udp 27036:27037/tcp 27040/tcp); fi
+  if $SUNSHINE; then LAN_PORTS+=(47984/tcp 47989/tcp 48010/tcp 47998:48000/udp); fi
+}
+lan_rule() {
+  local port="${1%/*}"
+  echo "rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=${1#*/} accept"
+}
+unverified() { row UNVERIFIED "$1"; N_MISSING=$((N_MISSING + 1)); }
+check_lan() {
+  local p scope rule
+  local -a query_flags
+  lan_ports
+  group "Sharing with $LAN"
+  if firewalld_on; then
+    for p in "${LAN_PORTS[@]}"; do
+      rule="$(lan_rule "$p")"
+      for scope in runtime permanent; do
+        query_flags=()
+        if [[ $scope == permanent ]]; then query_flags+=(--permanent); fi
+        if firewall-cmd -q "${query_flags[@]}" --query-rich-rule="$rule" >/dev/null 2>&1; then
+          pass "$scope $p from $LAN"
+        elif (( $? == 1 )); then
+          absent "$scope $p from $LAN"
+        else
+          unverified "Cannot query $scope firewalld rules. Check firewall-cmd as administrator."
+          return
+        fi
+      done
+    done
+  elif have ufw; then
+    local status
+    if ! status="$(ufw_status 2>/dev/null)"; then
+      unverified "Check sudo ufw status for $LAN (${LAN_PORTS[*]})"
+    elif [[ $status != 'Status: active'* ]]; then
+      absent "UFW inactive"
+    else
+      for p in "${LAN_PORTS[@]}"; do
+        item "UFW $p from $LAN" awk -v p="$p" -v src="$LAN" \
+          '$1 == p && $2 == "ALLOW" && $3 == src { ok=1 } END { exit !ok }' <<< "$status"
+      done
+    fi
+  else
+    absent "Active firewall for $LAN"
+  fi
+}
+
 # Source-bound exceptions only. --lan has already validated the network.
 fw_open() {
-  local p port proto rule changed=false
+  local p rule changed=false
   [[ -n $LAN ]] || return 0
   if firewalld_on; then
     for p in "$@"; do
-      port="${p%/*}"; proto="${p#*/}"
-      rule="rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=$proto accept"
+      rule="$(lan_rule "$p")"
       if ! sudo firewall-cmd -q --permanent --query-rich-rule="$rule"; then
         sudo firewall-cmd -q --permanent --add-rich-rule="$rule"
         changed=true
@@ -584,8 +683,9 @@ report() {
 
   if x3d_gaming; then
     group "Ryzen X3D"
-    item "x3d-mode helper" have x3d-mode
-    item "x3d-mode setter" test -x /usr/local/libexec/x3d-mode-set
+    item "x3d-mode helper" x3d_helper /usr/local/bin/x3d-mode
+    item "x3d-mode setter" x3d_helper /usr/local/libexec/x3d-mode-set
+    row INFO "Check the two passwordless X3D commands separately with sudo -l."
     item "X3D driver active (BIOS CPPC = Driver)" x3d_active
   fi
 
@@ -608,6 +708,8 @@ report() {
   group "Optional"
   if $SUNSHINE; then item "Sunshine game streaming" have sunshine
   else extra "Sunshine game streaming" "add with --sunshine" have sunshine; fi
+  if $SUNSHINE; then check_sunshine; fi
+  if [[ -n $LAN ]]; then check_lan; fi
   if $LACT; then
     item "LACT GPU control" have lact
     item "LACT service running" systemctl -q is-active lactd
@@ -937,6 +1039,9 @@ Setup does not grant system administrator capabilities to Sunshine.
 -----------------------------
 With --snapshots on Btrfs, Snapper takes root snapshots before and after
 pacman transactions. Remove snap-pac to stop these hooks if you added it here.
+If Snapper is installed, setup takes a root snapshot before the upgrade.
+Without it, setup asks before an uncovered full upgrade. Answer N to stop.
+Snapper and snap-pac are then installed after the full upgrade.
 Snapshot setup keeps existing root configs and leaves the boot menu alone.
 Use Btrfs Assistant or sudo snapper -c root list to review snapshots.
 Keep backups of your data and any separate /home or /boot filesystems.
@@ -1019,6 +1124,10 @@ run sudo eac-status for a full check. See Epic's Flatpak section if needed.
 
 14. SYSTEM SETTINGS AND HOW TO UNDO THEM
 -----------------------------------------
+With --x3d, check [custom] and [cpu] in ~/.config/gamemode.ini. Use
+sudo -l to verify the two passwordless commands separately.
+Repeat --lan and --sunshine with --check to verify rules and the user
+service. UNVERIFIED counts as incomplete. Check protected rules as admin.
 Only use --lan with a trusted private subnet and an active firewall. To undo
 a firewalld exception, copy the exact rule for your subnet from
   sudo firewall-cmd --list-rich-rules
@@ -1146,10 +1255,44 @@ sudo -v
 step "Current state"
 report
 
+configure_snapper() {
+  if sudo snapper -c root get-config >/dev/null 2>&1; then
+    skip "snapper root config"
+  elif sudo snapper -c root create-config /; then
+    sudo snapper -c root set-config \
+      TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=20 NUMBER_LIMIT_IMPORTANT=10
+  else
+    echo "Snapper could not configure /. Check Btrfs Assistant > Snapper > Settings, then rerun setup." >&2
+    exit 1
+  fi
+}
+
+# Never install from partially refreshed Arch repositories to bootstrap Snapper.
+if $SNAPSHOTS && $UPDATE && root_btrfs; then
+  if have snapper; then
+    configure_snapper
+    sudo snapper -c root create -c number -d pc-setup-before-upgrade
+  else
+    note "Snapper is missing. The first full upgrade will have no setup snapshot."
+    if ! read -r -p "Continue without a snapshot of this upgrade? [y/N] " answer ||
+       [[ $answer != [yY] ]]; then exit 1; fi
+  fi
+fi
+
 # 1. System update --------------------------------------------------------
 if $UPDATE; then
   step "Updating the system"
   sudo pacman -Syu
+fi
+
+if $SNAPSHOTS && root_btrfs; then
+  step "Setting up system snapshots"
+  need_pkgs snapper btrfs-assistant
+
+  configure_snapper
+  # After the config exists: snap-pac's hooks need it.
+  need_pkgs snap-pac
+  systemctl -q is-enabled snapper-cleanup.timer || sudo systemctl enable --now snapper-cleanup.timer
 fi
 
 # 2. CPU microcode
@@ -1217,18 +1360,6 @@ nvidia)
   else
     echo "WARNING: a kernel still has no NVIDIA module. Don't boot it until --check says OK."
     echo "         Cards older than RTX 20 / GTX 16 need the legacy driver: sudo chwd -a"
-  fi
-  # Flatpak apps need a GL runtime that matches the driver exactly (Flathub can lag
-  # a new driver by a few days). Mesa (AMD, Intel) comes inside the Flatpak runtime.
-  if flatpak_apps; then
-    flathub_ready
-    NV_DASHED="$(nv_ver)"; NV_DASHED="${NV_DASHED//./-}"
-    for gl in GL GL32; do
-      if ! gl_flatpak "$gl" >/dev/null 2>&1; then
-        flatpak install --user -y flathub "org.freedesktop.Platform.$gl.nvidia-$NV_DASHED//1.4" \
-          || echo "NOTE: Flathub doesn't have $gl for this driver yet; retry later with --check."
-      fi
-    done
   fi
   ;;
 amd)
@@ -1377,11 +1508,16 @@ EOF
   fi
 fi
 
-# Only add rules on a trusted subnet when explicitly requested.
-if [[ -n $LAN ]]; then
-  if have kdeconnectd || pkg_ok kdeconnect; then fw_open 1714:1764/tcp 1714:1764/udp; fi
-  fw_open 5353/udp
-  if $GAMING; then fw_open 27031:27036/udp 27036:27037/tcp 27040/tcp; fi
+# Gaming can install the first Flatpak app on a fresh machine.
+if [[ $GPU == nvidia ]] && flatpak_apps; then
+  flathub_ready
+  NV_DASHED="$(nv_ver)"; NV_DASHED="${NV_DASHED//./-}"
+  for gl in GL GL32; do
+    if ! gl_flatpak "$gl" >/dev/null 2>&1; then
+      flatpak install --user -y flathub "org.freedesktop.Platform.$gl.nvidia-$NV_DASHED//1.4" \
+        || echo "NOTE: Flathub doesn't have $gl for this driver yet; retry later with --check."
+    fi
+  done
 fi
 
 # 10. Optional extras
@@ -1392,19 +1528,7 @@ if $SUNSHINE; then
     # Sunshine may be a user-controlled command on PATH. Never grant that
     # executable CAP_SYS_ADMIN automatically.
     note "For KMS capture, check Sunshine's setup instructions."
-    # The user service was renamed in newer Sunshine releases; enable whichever exists.
-    SUNSHINE_UNIT=""
-    for u in app-dev.lizardbyte.app.Sunshine.service sunshine.service; do
-      if systemctl --user list-unit-files --no-legend "$u" 2>/dev/null | grep -q .; then SUNSHINE_UNIT="$u"; break; fi
-    done
-    if [[ -n $SUNSHINE_UNIT ]]; then
-      systemctl --user enable "$SUNSHINE_UNIT"
-    else
-      note "Sunshine user service not found. Check the package instructions."
-      MANUAL=true
-    fi
-    # Moonlight's ports, from Sunshine's docs. The admin page (47990) stays local.
-    if [[ -n $LAN ]]; then fw_open 47984/tcp 47989/tcp 48010/tcp 47998:48000/udp; fi
+    enable_sunshine
   fi
 fi
 
@@ -1420,24 +1544,10 @@ if $LACT; then
   fi
 fi
 
-# 11. Snapshots before and after every pacman run (optional) -----------------
-# Root only: /home holds games and models, not system state.
-if $SNAPSHOTS && root_btrfs; then
-  step "Setting up system snapshots"
-  need_pkgs snapper btrfs-assistant
-
-  if sudo snapper -c root get-config >/dev/null 2>&1; then
-    skip "snapper root config"
-  elif sudo snapper -c root create-config /; then
-    sudo snapper -c root set-config \
-      TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=20 NUMBER_LIMIT_IMPORTANT=10
-  else
-    echo "Snapper could not configure /. Check Btrfs Assistant > Snapper > Settings, then rerun setup." >&2
-    exit 1
-  fi
-  # After the config exists: snap-pac's hooks need it.
-  need_pkgs snap-pac
-  systemctl -q is-enabled snapper-cleanup.timer || sudo systemctl enable --now snapper-cleanup.timer
+# Only add rules on a trusted subnet when explicitly requested.
+if [[ -n $LAN ]]; then
+  lan_ports
+  fw_open "${LAN_PORTS[@]}"
 fi
 
 # 12. x3d-mode helper (two-CCD X3D cache/frequency switch) ----------------

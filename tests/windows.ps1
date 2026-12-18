@@ -5,7 +5,8 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
-$names = 'Select-DeviceIds', 'Get-AsusState', 'Save-AsusMetadata', 'ConvertTo-Version',
+$names = 'Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+    'Test-ResumeAccount','Get-AsusPackages','Get-DeviceInventory','Select-DeviceIds', 'Get-AsusState', 'Save-AsusMetadata', 'ConvertTo-Version',
     'Get-DriverStatus', 'Get-AsusStatus', 'Get-AsusPending', 'Test-AsusOverlap', 'Find-Devices', 'Test-WingetList',
     'Test-App', 'Test-AppUpdate', 'Get-SetupExitCode', 'Install-App', 'Test-DesktopOwner',
     'Get-SelectedApps', 'Install-SelectedApps', 'Test-Magician', 'Install-Magician',
@@ -23,10 +24,44 @@ function Assert-Equal($actual, $expected) {
     if ($actual -ne $expected) { throw "Expected $expected, got $actual (line $($MyInvocation.ScriptLineNumber))" }
 }
 
+function Test-Catalog {
+    $AsusSkip = 'VGA'
+    $AsusSkipTitle = 'Chipset'
+    $script:AsusList = $null
+    $script:DevInv = $null
+    function Warn($msg) { throw $msg }
+    function Get-Board { @{Model='TUF GAMING X870-PLUS WIFI'} }
+    function Get-Json($url) {
+        if ($url -match 'CheckModel') { return @{Result=@{Obj=@{productId=1}}} }
+        $files = foreach ($name in 'RTL 8125','Realtek RTL8125','MT7925/7927','RTL8922AE','Legacy') {
+            $new = $name -in 'RTL 8125','MT7925/7927','RTL8922AE'
+            @{ Title="$name Driver"; ReleaseDate=$(if ($new) {'2026/01/01'} else {'2024/01/01'})
+               DownloadUrl=@{Global="https://example.invalid/$name.zip"}; sha256=$(if ($new) {'A'*64}) }
+        }
+        @{Result=@{Obj=@(@{Name='Network'; Files=$files})}}
+    }
+    function Get-AsusState { @{} }
+    Assert-Equal @(Get-AsusPackages).Count 4
+    Assert-Equal @(Get-AsusPending).Count 3
+    Assert-Equal @(Get-AsusPending | Where-Object { -not $_.Sha256 }).Count 0
+    function Get-CimInstance($class) {
+        if ($class -eq 'Win32_PnPSignedDriver') {
+            @{DeviceID='A';DriverVersion='3.0';DriverProviderName='Realtek';IsSigned=$signed}
+        } else { @{PNPDeviceID='A';ConfigManagerErrorCode=$code;Name='LAN'} }
+    }
+    foreach ($code in 10,31,43,28,22,0) {
+        $script:DevInv = $null
+        $signed = $code -ne 0
+        $expected = switch ($code) {28 {'missing'} 22 {'notpc'} default {'problem'}}
+        Assert-Equal (Get-DriverStatus @(Get-DeviceInventory) ([version]'2.0')).Status $expected
+    }
+}
+Test-Catalog
+
 $package = [pscustomobject]@{ File = 'driver.zip'; Version = '2.0'; Sha256 = ('A' * 64) }
 $hardware = 'PCI\VEN_10EC&DEV_8125'
-$first = [pscustomobject]@{ Id = 'A'; Hw = @($hardware); Provider = 'Realtek'; Version = [version]'3.0' }
-$second = [pscustomobject]@{ Id = 'B'; Hw = @($hardware); Provider = ''; Version = $null }
+$first = [pscustomobject]@{ Id = 'A'; Hw = @($hardware); Signed = $true; Provider = 'Realtek'; Version = [version]'3.0' }
+$second = [pscustomobject]@{ Id = 'B'; Hw = @($hardware); Signed = $true; Provider = ''; Version = $null }
 function Get-AsusPackages { $package }
 function Get-DeviceInventory { $first; $second }
 function Read-Status {
@@ -54,7 +89,7 @@ try {
     function Test-AsusFallback {
         function Get-AsusPackages {
             foreach ($version in '4.0','5.0') {
-                [pscustomobject]@{File="$version.zip";Version=$version;HwIds=@($hardware)}
+                [pscustomobject]@{File="$version.zip";Version=$version;Sha256=('C'*64);HwIds=@($hardware)}
             }
         }
         $script:AsusStatus = $null
@@ -165,7 +200,7 @@ function Test-DisplaySelection {
         if ($class -eq 'Win32_PnPSignedDriver') {
             @{ DeviceID=$rx.PNPDeviceID; IsSigned=$signed; DriverProviderName=$provider; DriverVersion='32.0.10.1' }
         } elseif ($class -eq 'Win32_PnPEntity') {
-            @{ PNPDeviceID=$igpu.PNPDeviceID; HardwareID=@('PCI\VEN_1002&DEV_13C0') }
+            @{ PNPDeviceID=$igpu.PNPDeviceID; HardwareID=@('PCI\VEN_1002&DEV_13C0','PCI\VEN_1002&DEV_13C0&REV_C1') }
         } else { $gpuList }
     }
     $signed = $true
@@ -190,6 +225,21 @@ function Test-DisplaySelection {
     $offer.Type = 2
     $offer.DriverClass = 'Display'
     Assert-Equal @(Select-WindowsUpdates @($offer)).Count 1
+    $offer.Title = 'AMD - Display - 32.0.10.1'
+    $better = $offer.Clone()
+    $better.Title = 'AMD - Display - 32.0.10.20'
+    $better.DriverHardwareID = 'PCI\VEN_1002&DEV_13C0&REV_C1'
+    $optional = $offer.Clone()
+    $optional.BrowseOnly = $true
+    $optional.DriverVerDate = (Get-Date)
+    Assert-Equal (@(Select-WindowsUpdates @($optional,$offer,$better)).Title -join ',') $better.Title
+    $offer.DriverVerDate = (Get-Date)
+    $better.DriverVerDate = $offer.DriverVerDate.AddDays(-1)
+    Assert-Equal (@(Select-WindowsUpdates @($better,$offer)).Title -join ',') $offer.Title
+    $latest.StoreVersions = @([version]'32.0.8.2',[version]'32.0.10.2')
+    Assert-Equal (@(Get-AmdDisplays $latest)[1].State) 'older'
+    $latest.StoreVersions = @([version]'32.0.8.2',[version]'32.0.11.2')
+    Assert-Equal (@(Get-AmdDisplays $latest)[1].State) 'unlisted'
     $offer.DriverHardwareID = 'PCI\VEN_1002&DEV_7550'
     Assert-Equal (Test-SecondaryDisplayOffer $offer $pair) $false
     Assert-Equal @(Select-WindowsUpdates @($offer)).Count 0
@@ -239,8 +289,9 @@ function Test-Servicing {
         if ($script:scans -eq 1) { return @($driver, $system) }
         if ($script:scans -eq 2) { return $driver }
     }
-    function Install-UpdateBatch($batch) {
+    function Install-UpdateBatch($batch,$progress) {
         if ($badInstall) { throw 'install failed' }
+        Save-InstallAttempt $progress $batch
         $script:installed += $batch[0].Type
         return $restart
     }
@@ -250,6 +301,7 @@ function Test-Servicing {
         $system
         $driver
         @{ Type=1; BrowseOnly=$true }
+        @{ Type=2; BrowseOnly=$true; Title="Optional driver" }
         @{ Type=1; Categories=@(@{CategoryID='3689bdc8-b205-4af4-8d4a-a63924c5e9d5'}) }
         @{ Type=2; DriverClass='Display'; DriverManufacturer='Advanced Micro Devices, Inc.' }
         @{ Type=2; DriverClass='Display' }
@@ -286,7 +338,12 @@ function Test-Servicing {
     $state.Rounds = 12
     Assert-Throws { Invoke-UpdateRounds $state } '*12 Windows Update rounds*'
     $badInstall = $true
-    Assert-Throws { Invoke-UpdateRounds (New-UpdateProgress) } '*install failed*'
+    $early = New-UpdateProgress
+    1..2 | ForEach-Object { Assert-Throws { Invoke-UpdateRounds $early } '*install failed*' }
+    Assert-Equal $early.Rounds 0
+    Assert-Equal $early.Tried.Count 0
+    $early.DownloadFailures = @('A/1','A/1','A/1')
+    Assert-Throws { Invoke-UpdateRounds $early } '*Three downloads failed*'
     $broken = $true
     Assert-Throws { Invoke-UpdateRounds (New-UpdateProgress) } '*scan failed*'
 }
@@ -311,7 +368,7 @@ function Test-ResumeLifecycle {
     function Info {}
     function Register-ScheduledTask($Action, $Principal, $Trigger, $TaskName, $Description) {
         if ($deny) { throw 'registration denied' }
-        $script:savedTask = @{ Action=$Action; Principal=$Principal; Trigger=$Trigger; TaskName=$TaskName; Description=$Description }
+        $script:savedTask = @{ State='Ready'; Settings=@{Enabled=$true}; Actions=@($Action); Triggers=@($Trigger); Principal=$Principal; Trigger=$Trigger; TaskName=$TaskName; Description=$Description }
     }
     function Get-ScheduledTask { $script:savedTask }
     function Unregister-ScheduledTask { $script:savedTask = $null }
@@ -319,12 +376,12 @@ function Test-ResumeLifecycle {
         $ResumeOwner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     } else {
         $ResumeOwner = 'test'
-        function New-ScheduledTaskAction($Argument) { @{Arguments=$Argument} }
-        function New-ScheduledTaskPrincipal($RunLevel) { @{RunLevel=$RunLevel} }
-        function New-ScheduledTaskTrigger { @{Delay='';EndBoundary=''} }
+        function New-ScheduledTaskAction($Argument,$Execute) { @{Arguments=$Argument;Execute=$Execute} }
+        function New-ScheduledTaskPrincipal($RunLevel,$UserId,$LogonType) { @{RunLevel=$RunLevel;UserId=$UserId;LogonType=$LogonType} }
+        function New-ScheduledTaskTrigger($User) { @{UserId=$User;CimClass=@{CimClassName='MSFT_TaskLogonTrigger'};Delay='';EndBoundary=''} }
         function New-ScheduledTaskSettingsSet { @{} }
     }
-    $PSCommandPath = 'C:\Setup Folder\windows-setup.ps1'
+    $SetupScript = (Resolve-Path $file).Path
     $ResumeFile = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     $ResumeTask = Get-ResumeTaskName
     $ResumeDescription = 'Test task'
@@ -351,11 +408,34 @@ function Test-ResumeLifecycle {
         $answer = $true
         Request-UpdateRestart $state
         Assert-Equal $script:reboots 1
+        foreach ($change in @(
+            @{obj=$savedTask.Triggers[0];key='Enabled';value=$false}
+            @{obj=$savedTask.Triggers[0];key='UserId';value='S-1-5-18'}
+            @{obj=$savedTask.Triggers[0];key='EndBoundary';value=(Get-Date).AddDays(-1).ToString('s')}
+            @{obj=$savedTask.Actions[0];key='Execute';value='wrong.exe'}
+            @{obj=$savedTask.Actions[0];key='Arguments';value='-resume -all'}
+            @{obj=$savedTask.Settings;key='Enabled';value=$false}
+            @{obj=$savedTask;key='State';value='Disabled'}
+            @{obj=$savedTask.Principal;key='UserId';value='S-1-5-18'}
+        )) {
+            $obj = $change.obj
+            $key = $change.key
+            $previous = $obj.$key
+            $obj.$key = $change.value
+            Request-UpdateRestart $state
+            Assert-Equal $script:reboots 1
+            $obj.$key = $previous
+        }
+        $path = $SetupScript
+        $SetupScript = "$path.missing"
+        Assert-Equal (Test-ResumeReady $state) $false
+        $SetupScript = $path
+        Assert-Equal (Test-ResumeReady $state) $true
         $duringTimer = 'busy'
         Request-UpdateRestart $state
         Assert-Equal $script:reboots 1
         $script:busy = $false
-        Assert-Equal ($savedTask.Action.Arguments.EndsWith("-resume $SetupOptions")) $true
+        Assert-Equal ($savedTask.Actions[0].Arguments.EndsWith("-resume $SetupOptions")) $true
         Assert-Equal ("$($savedTask.Principal.RunLevel)" -in 'Limited','0') $true
         Assert-Throws { Read-UpdateProgress } '*waiting for a restart*'
         $bootStamp = '2'
@@ -415,7 +495,16 @@ function Test-PartialUpdates {
         @{ EulaAccepted=$true; IsDownloaded=$true; Title='Bad install' }
         @{ EulaAccepted=$true; IsDownloaded=$false; Title='Bad download' }
     )
-    Assert-Equal (Install-UpdateBatch $offers) $true
+    function Register-UpdateResume {}
+    $state = New-UpdateProgress
+    foreach ($u in $offers) { $u.Identity = @{ UpdateID=$u.Title;RevisionNumber=1 } }
+    $installer.RebootRequiredBeforeInstallation = $true
+    Assert-Equal (Install-UpdateBatch $offers[0] $state) $true
+    Assert-Equal $state.Rounds 0
+    $installer.RebootRequiredBeforeInstallation = $false
+    Assert-Equal (Install-UpdateBatch $offers $state) $true
+    Assert-Equal ($state.Tried -join ',') 'Successful/1,Bad install/1'
+    Assert-Equal ($state.DownloadFailures -join ',') 'Bad download/1'
     Assert-Equal $installer.Updates.Count 2
     Assert-Equal @($warnings -like '*Bad download*').Count 1
     Assert-Equal @($warnings -like '*Bad install*').Count 1
@@ -431,9 +520,9 @@ function Test-DriverStages {
     function Start-Sleep {}
     function Info {}
     function Get-AmdChipsetInstalled { $actual }
-    function Get-AmdSoftwareLatest { $null }
+    function Get-AmdSoftwareLatest { @{StoreVersions=@([version]'32.0.1.1')} }
     function Get-AmdSoftwareInstalled { $null }
-    function Get-AmdDisplays { @{Secondary=$false;State=$driverStatus} }
+    function Get-AmdDisplays { @{Secondary=$false;State=$driverStatus;Device=@{Id=$gpu};Version=[version]'32.0.1.1'} }
     $InstallerOk = @(0,3010,1641)
     $state = New-UpdateProgress
     $script:steps = @()
@@ -444,12 +533,24 @@ function Test-DriverStages {
     Complete-AmdStage $state
     Assert-Equal $state.Driver ''
     $rc = 0
-    $driverStatus = 'signed'
+    $driverStatus = 'listed'
+    $gpu = 'RX'
     Assert-Equal (Invoke-AmdInstaller 'stub' 'graphics' '26.1.1' $state) $false
     Assert-Equal $state.Driver ''
     $rc = 1641
     Assert-Equal (Invoke-AmdInstaller 'stub' 'graphics' '26.1.1' $state) $true
     Assert-Equal @($steps -eq 'restart').Count 1
+    $state = $state | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+    $gpu = 'other'
+    Assert-Equal (Test-AmdCompletion $state) $false
+    $gpu = 'RX'
+    Assert-Equal (Test-AmdCompletion $state) $true
+    $driverStatus = 'signed'
+    Assert-Equal (Test-AmdCompletion $state) $false
+    $state.TargetVersions = @()
+    Assert-Equal (Test-AmdCompletion $state) $false
+    $state.PreviousDisplays[0].Version = '32.0.1.0'
+    Assert-Equal (Test-AmdCompletion $state) $true
     $driverStatus = 'missing'
     Assert-Throws { Complete-AmdStage $state } '*could not be verified*'
     Assert-Equal $state.Driver 'graphics'
@@ -461,6 +562,32 @@ function Test-DriverStages {
     Assert-Equal $script:polls 6
     Assert-Throws { Wait-DriverInstaller 123 (Get-Date) (Get-Date).AddSeconds(-1) } '*timed out*'
 }
+
+function Test-NetworkAndExtractor {
+    function Warn {}
+    function Info {}
+    function Start-Sleep {}
+    function Invoke-WebRequest($Uri,$TimeoutSec,$OutFile) {
+        $script:timeouts += $TimeoutSec
+        if ($OutFile) { [IO.File]::WriteAllText($OutFile,'partial') }
+        throw 'timeout'
+    }
+    $script:timeouts = @()
+    $dest = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+    Assert-Throws { Invoke-VendorRequest 'https://example.invalid' } '*timeout*'
+    Assert-Throws { Invoke-VendorRequest 'https://example.invalid' $dest } '*timeout*'
+    Assert-Equal ($timeouts -join ',') '30,30,30,900,900,900'
+    Assert-Equal (Test-Path -LiteralPath "$dest.partial") $false
+    Assert-Equal (Test-Path -LiteralPath $dest) $false
+    function Test-Path { $available }
+    function Install-App { throw 'Unexpected app install' }
+    $noapps = $true
+    $available = $false
+    Assert-Equal (Get-NvidiaExtractor) $null
+    $available = $true
+    Assert-Equal ((Get-NvidiaExtractor) -like '*7z.exe') $true
+}
+Test-NetworkAndExtractor
 
 function Test-ReportingAndCleanup {
     function Warn {}

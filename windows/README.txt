@@ -18,9 +18,10 @@ Fresh Windows 11 setup
    .\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
 3. Approve UAC. Setup runs Windows Update until a fresh scan is clear.
    System updates come first, then eligible Windows Update drivers. It
-   skips feature upgrades, preview software, firmware-class drivers and
+   skips feature upgrades, optional updates, firmware-class drivers and
    primary AMD and NVIDIA display drivers. Setup waits up to one hour
    while servicing is busy and retries failed scans for five minutes.
+   Setup takes one driver per identified device and class per scan.
    Partial failures are rescanned after any required restart.
 4. Update and driver restarts have a 60-second countdown. Press P to
    postpone or R to restart now. Add -norestart for manual restarts.
@@ -36,8 +37,10 @@ Fresh Windows 11 setup
 Recovery
   - If a scan or installation fails, check Settings > Windows Update and
     run the same command again. Setup stops at 12 update rounds, six
-    restarts or two attempts at the same update revision. Checkpoints
-    survive failed runs. Resolve the cause before resetting the counters.
+    restarts, three failed downloads or two installation attempts per
+    revision. Resolve the cause before resetting the counters. Setup
+    checks the sign-in task, trigger, account, script and flags before
+    automatic restarts. Keep the original setup folder in place.
   - If AMD setup times out or cannot be verified, inspect Device Manager
     and wait for any active installer before you restart or try again.
   - To cancel a pending resume, run windows-setup.cmd -cancelresume in
@@ -54,9 +57,11 @@ Steam, Battle.net. The script checks installed versions before updating.
 The default .NET Desktop Runtime is 10. Install 8 only for apps that need it.
 
 Setup checks the signed provider and driver version per Radeon adapter.
-Driver-only installs are supported. A missing secondary iGPU alone never
-triggers another Adrenalin installation. Windows Update can fill that gap
-only for a unique hardware ID match alongside a working dedicated GPU.
+After an install, setup checks the same adapter again. Confirm unlisted
+versions in AMD Software. Driver-only installs are supported.
+A missing secondary iGPU alone never triggers another Adrenalin install.
+Windows Update can fill that gap only for a unique hardware ID match
+alongside a working dedicated GPU.
 Check unresolved devices after reboot before installing any other package.
 For a Ryzen 9 9950X3D and Radeon RX 9070 XT, check active display adapters,
 the AMD 3D V-Cache optimizer and Xbox Game Bar after reboot. Use -tweaks for
@@ -66,7 +71,9 @@ firmware versions. The script does not flash firmware.
 ASUS boards: the mainboard drivers (LAN, Wi-Fi, Bluetooth, audio, USB-C) come
 straight from your board's ASUS support page, no DriverHub needed. Only the
 packages for the hardware in your PC are installed, and only when they are
-newer. Other boards: the script shows the support page link.
+newer. Setup skips downloads without published checksums. Device errors
+and unverified signatures need manual review. Vendor requests have timeouts
+and limited retries. Other boards get a link to their support page.
 
 More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -gaming    Epic Games, EA app, Ubisoft Connect, GOG Galaxy
@@ -104,7 +111,8 @@ every matching device using metadata from verified archives.
 Skip parts:                  -noupdate  -nodrivers  -noapps
 -noupdate skips update rounds and automatic restarts.
 -nodrivers also skips Windows Update drivers.
--noapps skips all apps, including G HUB, Armoury Crate and Samsung Magician.
+-noapps skips apps including 7-Zip, G HUB, Armoury Crate and Samsung Magician.
+On NVIDIA, setup can use an existing 7-Zip or open the vendor installer.
 The app list is at the top of windows-setup.ps1 and easy to edit.
 
 Files the script writes, all in this folder:

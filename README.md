@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, separate EAC v2 setup |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update and driver recovery at sign-in, BIOS checklist, signed Radeon driver checks, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with validated sign-in recovery, BIOS checklist, signed Radeon driver checks, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -59,13 +59,17 @@ bash fedora/fedora-setup.sh --eac
 # Reboot manually, then repeat the check.
 ```
 
-The prompt lists the missing arguments before `grubby` changes all Fedora
-kernel entries. Epic specifies `lockdown=integrity`, `iommu.passthrough=0`,
+The prompt lists missing arguments for each current boot entry.
+Setup leaves persistent boot defaults alone. Check again after kernel changes. Epic specifies `lockdown=integrity`, `iommu.passthrough=0`,
 `intel_iommu=on` (including on AMD) and `sysctl.kernel.kexec_load_disabled=1`.
 These can affect unsigned drivers, hibernation, hardware utilities, passthrough
 and crash dumps. Conflicting entries stop setup. Keep `fedora-eac-args.txt`
 beside the script. To remove the recorded additions, run
-`bash fedora/fedora-setup.sh --undo-eac` and reboot.
+`bash fedora/fedora-setup.sh --undo-eac` and reboot. Undo also works after a partial run. Check newer kernels
+separately. For v1.6.2 records, also review `/etc/kernel/cmdline`,
+`/etc/default/grub` and GRUB kernelopts for inherited options.
+A local check can flag conflicting options or unreadable security settings.
+Epic decides whether a game can start.
 
 **CachyOS** has a [dedicated signed EAC kernel and boot entry](https://wiki.cachyos.org/configuration/easy_anti_cheat/).
 Run `bash cachyos/cachyos-setup.sh --check --eac` for basic checks. Follow the
@@ -94,13 +98,13 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--no-update` | Skip the full `dnf upgrade` at the start |
 | `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
 | `--no-gaming` | Skip gaming: 32-bit Mesa, Steam, GameMode, X3D helper, MangoHud, gamescope, Lutris, Heroic, ProtonUp-Qt, dlss-swapper (NVIDIA) |
-| `--x3d` | Add GameMode cache switching for supported two-CCD CPUs, including a passwordless sudo rule limited to two mode changes |
-| `--snapshots` | Configure Snapper on Btrfs root before dnf transactions |
+| `--x3d` | Add and check GameMode cache switching for supported two-CCD CPUs, including a passwordless sudo rule limited to two mode changes |
+| `--snapshots` | Create a Btrfs root snapshot before the main upgrade and configure the dnf hook |
 | `--no-tuning`, `--no-snapshots` | Compatibility flags. `--no-tuning` also rejects `--lan` |
 | `--check --eac` | Only check EAC Linux v2 prerequisites, without sudo |
 | `--eac`, `--undo-eac` | Standalone commands to add or undo Epic's Fedora boot arguments with confirmation |
-| `--lan=CIDR` | Allow KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall and Python 3 |
-| `--sunshine` | Also install Sunshine (stream games to Moonlight) |
+| `--lan=CIDR` | Allow and check KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall and Python 3 |
+| `--sunshine` | Install Sunshine for Moonlight and check the user service |
 | `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
 
 LAN sharing, Sunshine and LACT are optional. The script finds
@@ -129,13 +133,13 @@ bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--no-update` | Skip the full `pacman -Syu` at the start |
 | `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, GitHub CLI, Python with uv, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
 | `--no-gaming` | Skip gaming: 32-bit drivers, Steam, Proton-CachyOS, GameMode, X3D helper, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) |
-| `--x3d` | Add GameMode cache switching for supported two-CCD CPUs, including a passwordless sudo rule limited to two mode changes |
-| `--snapshots` | Configure Snapper on Btrfs root before and after pacman runs |
+| `--x3d` | Add and check GameMode cache switching for supported two-CCD CPUs, including a passwordless sudo rule limited to two mode changes |
+| `--snapshots` | Snapshot Btrfs root before upgrading if Snapper is present. Otherwise ask before an uncovered upgrade. Install snap-pac for later transactions |
 | `--no-tuning`, `--no-snapshots` | Compatibility flags. `--no-tuning` also rejects `--lan` |
 | `--check --eac` | Only check EAC Linux v2 prerequisites, without sudo |
 | `--eac` | Same read-only check as `--check --eac`. See the CachyOS wiki for setup |
-| `--lan=CIDR` | Allow KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall and Python 3 |
-| `--sunshine` | Also install Sunshine (stream games to Moonlight) |
+| `--lan=CIDR` | Allow and check KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall and Python 3 |
+| `--sunshine` | Install Sunshine for Moonlight and check the user service |
 | `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
 
 What is different from Fedora:
@@ -175,12 +179,15 @@ resumes with your flags. It uses a temporary sign-in task with normal user
 rights and saves no password. Vendor installers may need confirmation.
 
 Setup installs system updates in rounds, then eligible Windows Update drivers.
-It skips feature upgrades, optional software previews, firmware-class drivers
+It skips feature upgrades, optional updates, firmware-class drivers
 and primary AMD or NVIDIA display updates. A clean scan and no
 pending restart are required before chipset, GPU, ASUS and application setup.
 Setup waits up to one hour per busy period, retries failed scans for five
 minutes and rescans after partial results. The final report scans again.
-Limits are 12 rounds, six restarts and two attempts per update revision.
+Setup selects one driver offer per identified device and class per scan.
+Limits are 12 install rounds, six restarts, three failed downloads and two
+install attempts per update revision. Setup checks the task, trigger, account,
+script path and flags before a scripted restart.
 After an interruption run the same command. Resolve persistent failures in
 Settings before using `-cancelresume` to reset recovery. Restart when prompted
 and add `-check` to the original command to verify.
@@ -203,7 +210,7 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-norestart` | Disable scripted update and driver restarts. Resume still runs at sign-in. Vendor installers may initiate their own restarts |
 | `-cancelresume` | Remove the pending sign-in task and progress. Setup rechecks cancellation and servicing activity after the countdown |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers |
-| `-noapps` | Skip all apps, including G HUB, Armoury Crate and Samsung Magician |
+| `-noapps` | Skip apps including 7-Zip, G HUB, Armoury Crate and Samsung Magician. NVIDIA setup can run interactively |
 | `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
 | `-tweaks` | From the signed-in desktop account, apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
 | `-gaming` | Also install Epic Games, EA app, Ubisoft Connect, GOG Galaxy |
@@ -237,7 +244,9 @@ firmware settings alone.
 
 Setup checks signed driver records and loaded versions by device ID. It
 supports driver-only installs and compares recognized Radeon versions with
-AMD release notes when available. It skips disabled adapters. With a working
+AMD release notes when available. Unlisted versions need manual review.
+Setup rechecks the same primary device after installation, even across a
+restart. It skips disabled adapters. With a working
 dedicated Radeon, only a Windows Update offer that uniquely matches a missing
 secondary iGPU can supply its driver. Setup avoids a second full Adrenalin
 install for that device. Check unresolved devices in Device Manager.
@@ -268,7 +277,9 @@ gets them straight from ASUS. No DriverHub or Armoury Crate needed.
 - **Driver status** comes from all matching devices on each run. Setup
   caches hardware IDs and version by the verified archive hash in
   `asus-drivers.txt`. It ignores older filename and outcome records.
-  Packages with no known IDs show as `check` until setup inspects them.
+  Setup checks Device Manager errors and signing status. It skips downloads
+  without a published checksum. Verified archives with unknown IDs show as
+  `check` until setup inspects them. Vendor requests have bounded retries.
   Delete the cache to refresh metadata.
 
 Other board makers (MSI, Gigabyte, ASRock) have no public driver list, so the
@@ -284,9 +295,9 @@ old path and delete that folder's `windows-setup-resume.json`.
 
 | Script | Files |
 |---|---|
-| Fedora | `fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records additions for `--undo-eac` |
-| CachyOS | `cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide with optional G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: update and driver checkpoints<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Cleanup preserves files for installers that may still be running |
+| Fedora | `fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions for `--undo-eac` |
+| CachyOS | `cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. Temporary `.aur-*` cache during AUR builds |
+| Windows | `windows-setup-guide.txt`: the guide with optional G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints and adapter versions<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 

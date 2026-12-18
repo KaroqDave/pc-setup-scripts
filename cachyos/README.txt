@@ -29,7 +29,8 @@ On by default, each one can be skipped with its flag:
   Gaming (--no-gaming)
     Steam, GameMode, MangoHud, gamescope, Lutris, GOverlay, Heroic,
     ProtonUp-Qt, Protontricks, GPU Screen Recorder, 32-bit graphics libraries
-    and dlss-swapper on NVIDIA. Includes Proton-CachyOS.
+    and dlss-swapper on NVIDIA. Includes Proton-CachyOS. NVIDIA Flatpak
+    runtimes are checked after gaming apps have been installed.
 
 Setup keeps the distro defaults for memory, networking, audio, controllers,
 shader caches, disk checks and package manager settings. Existing changes
@@ -41,10 +42,13 @@ Optional flags for regular setup
   --x3d          GameMode hooks for two-CCD chips such as the 9950X3D.
                  Needs CPPC Dynamic Preferred Cores set to Driver. Adds a
                  passwordless sudo rule for two specific mode changes.
-  --snapshots    Snapper on Btrfs root before and after pacman runs.
+  --snapshots    On Btrfs root with Snapper, snapshot before upgrading.
+                 Without Snapper, setup asks before an uncovered upgrade.
+                 Install snap-pac for later pacman transactions.
                  Leaves the boot menu alone. See section 11 for undo.
   --no-tuning and --no-snapshots still work. Do not mix --no-tuning and --lan.
-  --x3d requires gaming.
+  --x3d requires gaming. Check [custom] and [cpu] in ~/.config/gamemode.ini.
+  Use sudo -l to check the passwordless commands separately.
 
 Easy Anti-Cheat Linux v2 for games such as Fortnite (separate commands)
   bash cachyos-setup.sh --check --eac
@@ -62,6 +66,9 @@ Optional extras with flags (combine freely):
   bash cachyos-setup.sh --sunshine --lact
 Review AUR recipes before approving any build.
 
+Repeat --lan and --sunshine with --check to verify firewall rules and the
+Sunshine user service. UNVERIFIED counts as incomplete. Review protected
+rules as administrator.
 Setup only adds firewall rules with --lan. Use your own trusted subnet.
 Requires Python 3 and active firewalld or ufw.
   bash cachyos-setup.sh --lan=192.168.1.0/24 --sunshine
