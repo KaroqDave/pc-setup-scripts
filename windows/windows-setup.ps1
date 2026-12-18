@@ -798,7 +798,11 @@ function Select-WindowsUpdates($offers) {
     $drivers[$key] = @($drivers[$key] | Where-Object { $_ }) + $u
   }
   foreach ($group in $drivers.Values) {
-    $group | Sort-Object -Descending -Property DriverVerDate, @{
+    # Explicit expressions work on both WUA objects and PowerShell 5.1
+    # dictionaries. The driver date takes priority over the version.
+    $group | Sort-Object -Descending -Property @{
+      Expression = { if ($_.DriverVerDate) { [datetime]$_.DriverVerDate } else { [datetime]::MinValue } }
+    }, @{
       Expression = { ConvertTo-Version (($_.Title -split ' - ')[-1]) }
     } | Select-Object -First 1
   }
