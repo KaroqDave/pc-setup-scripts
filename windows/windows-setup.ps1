@@ -6,7 +6,8 @@ Installs: Windows updates in rounds with recovery through driver setup,
           that match this PC's hardware, game runtimes, Steam, Battle.net.
           Checks task recovery, device health and Radeon driver changes.
           See the BIOS checklist.
-          Rechecks Windows Update at the end and keeps active installer files.
+          Skips AMD display drivers in all Windows Update rounds, including
+          integrated graphics. Rechecks eligible updates at the end.
           More apps and the gaming settings with the flags below.
 Save work first. Update and driver restarts use a 60-second timer. P postpones.
 A vendor installer can also initiate its own restart.
@@ -322,7 +323,7 @@ function Get-Gpus {
   }
 }
 # The GPU this script installs a driver for. NVIDIA wins over AMD so the iGPU of
-# a Ryzen CPU next to a GeForce card does not count (Windows Update covers the iGPU).
+# a Ryzen CPU next to a GeForce card does not trigger a second GPU installer.
 function Get-MainGpuVendor {
   $v = @(Get-Gpus | ForEach-Object { $_.Vendor })
   foreach ($x in 'NVIDIA', 'AMD', 'Intel') { if ($v -contains $x) { return $x } }
@@ -447,22 +448,6 @@ function Test-AmdSetupNeeded($displays, $installed, $have, $new) {
   # Check for the app separately, regardless of the driver source or version.
   if (-not $installed -and -not $noapps) { return $true }
   return [bool]($installed -and $have -and $new -and $have -lt $new.Version)
-}
-
-function Test-SecondaryDisplayOffer($offer, $displays) {
-  # Only consider a specific AMD device actually listed by Windows. Never
-  # accept a class ID, a vendor-wide match or a second full software bundle.
-  $id = "$($offer.DriverHardwareID)"
-  if ($id -notmatch '^PCI\\VEN_1002&DEV_[0-9A-F]{4}(&[A-Z0-9_]+)*$' -or
-      $offer.DriverManufacturer -notmatch '^(Advanced Micro Devices|AMD|ATI)\b') { return $false }
-  $primary = @($displays | Where-Object { $_.Role -eq 'dedicated' })
-  if (-not $primary.Count -or @($primary | Where-Object { $_.State -notin 'signed','listed' }).Count) { return $false }
-  $pnp = @(Get-CimInstance Win32_PnPEntity -Filter "Present=True" -ErrorAction Stop |
-    Where-Object { $_.HardwareID -contains $id })
-  if ($pnp.Count -ne 1) { return $false }
-  return @($displays | Where-Object {
-    $_.Secondary -and $_.State -eq 'missing' -and $_.Device.Id -eq $pnp[0].PNPDeviceID
-  }).Count -eq 1
 }
 
 function Show-AmdDisplays($release) {
@@ -784,9 +769,8 @@ function ConvertTo-Version($v) {
 }
 
 # Windows Update -----------------------------------------------------------
-# Defer feature upgrades, preview software and firmware-class drivers.
-# GPU drivers of the main GPU are left out: the GPU step installs the newer
-# vendor driver and Windows Update would otherwise offer an older one.
+# Only filter this session's offers. Windows can also install drivers in the
+# background independently of the Windows Update Agent (WUA) calls below.
 function Get-WindowsUpdates {
   $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
   $result = $session.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
@@ -794,24 +778,42 @@ function Get-WindowsUpdates {
   Select-WindowsUpdates $result.Updates
 }
 
+function Test-SkipDisplayUpdate($offer, $mainVendor) {
+  # An update bundle installs as a unit. Its outer title can omit the GPU.
+  foreach ($child in $offer.BundledUpdates) {
+    if (Test-SkipDisplayUpdate $child $mainVendor) { return $true }
+  }
+
+  # WUA can omit the class or manufacturer. Check the package title and
+  # PCI ID even while Windows is using Microsoft Basic Display Adapter.
+  $class = "$($offer.DriverClass)".Trim()
+  # HDMI audio can share the GPU vendor and include "Display Audio" in its name.
+  if ($class -in 'MEDIA','AudioEndpoint','Monitor') { return $false }
+  if (-not $class -and $offer.Title -match '\b(Audio|MEDIA|Monitor)\b') { return $false }
+  $amdId = $offer.DriverHardwareID -match '^PCI\\VEN_1002(&|$)'
+  $display = $class -match '^(Display( adapters?)?|Grafikkarten?|\{4d36e968-e325-11ce-bfc1-08002be10318\})$' -or
+             $offer.Title -match '\b(Display|Grafikkarten?)\b'
+  if (-not $display) {
+    return [bool](-not $class -and ($amdId -or "$($offer.DriverModel) $($offer.Title)" -match '\bRadeon\b'))
+  }
+  # AMD packages can cover both adapters. Never accept one just because
+  # WUA lists the iGPU, even on a system with a different primary vendor.
+  if ($mainVendor -eq 'AMD' -or $amdId -or
+      "$($offer.DriverManufacturer) $($offer.DriverProvider) $($offer.Title) $($offer.DriverModel)" -match
+        '\b(Advanced Micro Devices|AMD|ATI|Radeon)\b') { return $true }
+  return [bool]($mainVendor -eq 'NVIDIA' -and $offer.DriverManufacturer -match '^NVIDIA\b')
+}
+
 function Select-WindowsUpdates($offers) {
-  # Anchored: a bare 'ATI' would also match "Corporation" (Intel, NVIDIA).
   $mainVendor = Get-MainGpuVendor
-  $gpuMaker = switch ($mainVendor) { 'NVIDIA' { '^NVIDIA\b' } 'AMD' { '^(Advanced Micro Devices|AMD|ATI)\b' } default { '^$' } }
-  $adapters = $null
   $drivers = [ordered]@{}
   $hardware = $null
   foreach ($u in $offers) {
     if ($u.BrowseOnly) { continue }
     if ($u.Type -eq 2 -and ($nodrivers -or $u.DriverClass -eq 'Firmware')) { continue }
-    if ($u.Type -eq 2 -and $u.DriverClass -eq 'Display') {
-      if ($mainVendor -eq 'AMD') {
-        # An absent manufacturer or hardware ID cannot prove which adapter
-        # will receive the driver. Only allow the verified secondary device.
-        if (-not $u.DriverHardwareID -or $u.DriverManufacturer -notmatch $gpuMaker) { continue }
-        if ($null -eq $adapters) { $adapters = @(Get-AmdDisplays) }
-        if (-not (Test-SecondaryDisplayOffer $u $adapters)) { continue }
-      } elseif ($u.DriverManufacturer -match $gpuMaker) { continue }
+    if ($u.Type -eq 2 -and (Test-SkipDisplayUpdate $u $mainVendor)) {
+      if ($Mode -eq 'apply') { Info "Skipping Windows Update display driver: $($u.Title)" }
+      continue
     }
     # Feature upgrades (new Windows version) are left to Settings > Windows Update.
     # Matched by category id, because category names are translated.
@@ -1056,7 +1058,7 @@ function Report([switch]$BeforeSetup) {
     $drv = @($wu | Where-Object { $_.Type -eq 2 }).Count
     $sw = $wu.Count - $drv
     if ($script:WuError) { Unverified $script:WuError }
-    elseif ($wu.Count -eq 0) { Pass 'Windows Update: nothing pending' }
+    elseif ($wu.Count -eq 0) { Pass 'Windows Update: no eligible updates pending' }
     else { Absent "Windows Update: $sw system and $drv driver update(s) pending" }
   }
 
@@ -1223,8 +1225,9 @@ CONTENTS
 In this order, skipping everything that is already up to date:
   - Finish Windows system updates first. Check again after each round.
     Eligible drivers follow. Firmware-class updates, feature upgrades,
-    optional updates and primary Radeon or GeForce display drivers
-    stay out. Use -nodrivers to skip drivers or -noupdate to skip Windows
+    optional updates, AMD display drivers (including integrated graphics)
+    and primary NVIDIA display drivers stay out of every round.
+    Use -nodrivers to skip drivers or -noupdate to skip Windows
     Update and script-initiated restarts. The final report scans again.
     Setup waits up to an hour per busy period and retries failed scans for
     five minutes. It rescans after partial failures and honors restarts.
@@ -1321,6 +1324,11 @@ Clean GPU driver install (after problems or when switching NVIDIA <-> AMD):
   run with -other to get Display Driver Uninstaller, boot into Safe Mode,
   run DDU "Clean and restart", then run this script again.
 
+After AMD Cleanup Utility:
+  To avoid a background driver download, get the full Adrenalin installer
+  from AMD before disconnecting. Run that installer offline, restart, then
+  reconnect. Auto-Detect and this setup script need Internet access.
+
 
 3. MAINBOARD DRIVERS AND BIOS
 -----------------------------
@@ -1379,8 +1387,9 @@ AMD (AMD Software):
     driver versions with AMD release notes when available.
     Check unlisted versions in AMD Software and Device Manager.
     A missing secondary iGPU alone never triggers another full install.
-    Setup considers a Windows Update display driver only for an exact,
-    unique hardware match to that iGPU alongside a working dedicated card.
+    Check any unresolved iGPU in Device Manager after restarting.
+    Setup leaves Windows Update policies alone. Windows can still install
+    drivers independently, including while setup waits for a restart.
   - FreeSync on (Display tab), Radeon Anti-Lag on, Radeon Chill off for testing.
   - HYPR-RX profile for a quick "everything on" setup, or set per game.
 Both: Settings > Display > Advanced display: pick the highest refresh rate.
@@ -2263,18 +2272,6 @@ if (-not $nodrivers) {
     }
     'Intel' { Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } }
     default { Skip 'no graphics card found' }
-  }
-
-  # The iGPU can become eligible only after the dedicated driver is healthy.
-  if (-not $noupdate -and $gpu -eq 'AMD' -and
-      @(Get-AmdDisplays | Where-Object { $_.Secondary -and $_.State -eq 'missing' }).Count) {
-    $stage = Invoke-UpdateRounds $progress
-    if ($stage -eq 'restart') {
-      Register-UpdateResume $progress
-      Request-UpdateRestart $progress
-      exit 0
-    }
-    if ($stage -ne 'ready') { throw 'Windows Update did not finish.' }
   }
 
   if (Test-AsusBoard) {

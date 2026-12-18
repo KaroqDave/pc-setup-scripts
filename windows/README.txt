@@ -16,11 +16,12 @@ Fresh Windows 11 setup
 2. Save your work. Double-click windows-setup.cmd or run from PowerShell
    in that folder, for example
    .\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
-3. Approve UAC. Setup runs Windows Update until a fresh scan is clear.
+3. Approve UAC. Setup runs Windows Update until no eligible updates remain.
    System updates come first, then eligible Windows Update drivers. It
    skips feature upgrades, optional updates, firmware-class drivers and
-   primary AMD and NVIDIA display drivers. Setup waits up to one hour
-   while servicing is busy and retries failed scans for five minutes.
+   all AMD display drivers (including the iGPU). Primary NVIDIA display
+   drivers are also skipped. Setup waits up to one hour while servicing
+   is busy and retries failed scans for five minutes.
    Setup takes one driver per identified device and class per scan.
    Partial failures are rescanned after any required restart.
 4. Update and driver restarts have a 60-second countdown. Press P to
@@ -67,9 +68,11 @@ the same primary GPU after installation. On Windows 11 with an identified
 RX 9070 XT, setup prefers the full WHQL package for the selected release.
 AMD Auto-Detect is the fallback. Review unlisted drivers in AMD Software.
 A missing secondary iGPU alone never triggers another Adrenalin install.
-Windows Update can fill that gap only for a unique hardware ID match
-alongside a working dedicated GPU.
-Check unresolved devices after reboot before installing any other package.
+Check unresolved devices in Device Manager after restarting.
+Setup filters its own update rounds. Windows can install drivers separately.
+After AMD Cleanup Utility, you can run AMD's full Adrenalin installer offline
+to avoid a background download. Download it before disconnecting, restart
+after installing, then reconnect before running this script.
 For a Ryzen 9 9950X3D and Radeon RX 9070 XT, check active display adapters,
 the AMD 3D V-Cache optimizer and Xbox Game Bar after reboot. Use -tweaks for
 Game Mode and the Balanced power plan. The report lists Samsung 990 PRO

@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with validated sign-in recovery, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks per device, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks per device, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -180,8 +180,11 @@ rights and saves no password. Vendor installers may need confirmation.
 
 Setup installs system updates in rounds, then eligible Windows Update drivers.
 It skips feature upgrades, optional updates, firmware-class drivers
-and primary AMD or NVIDIA display updates. A clean scan and no
-pending restart are required before chipset, GPU, ASUS and application setup.
+and primary NVIDIA display drivers. It excludes AMD display drivers for both
+dedicated and integrated graphics, including after restarts. Other eligible
+drivers, including AMD system drivers, remain available. Setup waits until
+no eligible updates or restarts are pending before installing vendor drivers
+and applications.
 Setup waits up to one hour per busy period, retries failed scans for five
 minutes and rescans after partial results. The final report scans again.
 Setup selects one driver offer per identified device and class per scan.
@@ -207,7 +210,7 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 |---|---|
 | `-check` | Show what is installed, what has a newer version, change nothing (no admin needed) |
 | `-guide` | Only write the guide (no admin needed) |
-| `-noupdate` | Skip Windows Update and script-initiated restarts |
+| `-noupdate` | Skip the script’s Windows Update rounds and automatic restarts. Windows can still update independently |
 | `-norestart` | Disable scripted update and driver restarts. Resume still runs at sign-in. Vendor installers may initiate their own restarts |
 | `-cancelresume` | Remove the pending sign-in task and progress. Setup rechecks cancellation and servicing activity after the countdown |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers |
@@ -266,10 +269,14 @@ package for the selected release and can fall back to AMD Auto-Detect.
 If the installed driver is newer than every published version for that
 release, setup asks for manual review. Setup checks the app and the same
 primary adapter after installation, including across restarts. Disabled
-adapters are skipped. With a working
-dedicated Radeon, only a Windows Update offer that uniquely matches a missing
-secondary iGPU can supply its driver. Setup avoids a second full Adrenalin
-install for that device. Check unresolved devices in Device Manager.
+adapters are skipped. A missing secondary iGPU alone never triggers a
+second Adrenalin installation. Check unresolved devices in Device Manager.
+
+**After AMD Cleanup Utility**, Windows may download a driver independently.
+Setup leaves Windows Update policies unchanged. To avoid a background download,
+get the full Adrenalin installer from AMD before disconnecting, install it
+offline, restart and reconnect. Auto-Detect and the setup script need internet
+access.
 
 AMD setup waits for installer workers and verifies the result before moving
 on. Closing AMD Chipset Software after installation can return code `2`.
@@ -321,7 +328,7 @@ old path and delete that folder's `windows-setup-resume.json`.
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions for `--undo-eac` |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints, adapter versions and prior Adrenalin state<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
+| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints, adapter versions and prior Adrenalin state<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 

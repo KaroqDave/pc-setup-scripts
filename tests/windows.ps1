@@ -15,7 +15,7 @@ $names = 'Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get
     'Invoke-RadeonSetup','Wait-AmdVerification','Get-Gpus', 'Get-AmdRole', 'Get-AmdDisplays', 'Test-AmdSetupNeeded', 'Get-BiosChecklist',
     'New-UpdateProgress', 'Get-UpdateBatch', 'Select-WindowsUpdates', 'Invoke-UpdateRounds', 'Get-ResumeTaskName',
     'Wait-UpdateIdle', 'Get-ResumeTask', 'Test-ResumeReady', 'Save-UpdateProgress',
-    'Get-GraphicsPreference','Test-SecondaryDisplayOffer','Test-AmdCompletion','Complete-AmdStage',
+    'Get-GraphicsPreference','Test-SkipDisplayUpdate','Get-MainGpuVendor','Test-AmdCompletion','Complete-AmdStage',
     'Invoke-AmdInstaller','Wait-DriverInstaller','Clear-RunDownloads','Get-WuPendingCached','Install-UpdateBatch',
     'Register-UpdateResume', 'Read-UpdateProgress', 'Remove-UpdateResume', 'Request-UpdateRestart'
 foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
@@ -318,32 +318,13 @@ function Test-DisplaySelection {
     Assert-Equal (Test-AmdSetupNeeded $pair $false $null $latest) $false
     $noapps = $false
     Assert-Equal (Test-AmdSetupNeeded @($pair[0]) $false $null $latest) $false
-    $offer = @{ DriverHardwareID='PCI\VEN_1002&DEV_13C0'; DriverManufacturer=$provider }
-    Assert-Equal (Test-SecondaryDisplayOffer $offer $pair) $true
-    function Get-MainGpuVendor { 'AMD' }
-    $offer.Type = 2
-    $offer.DriverClass = 'Display'
-    Assert-Equal @(Select-WindowsUpdates @($offer)).Count 1
-    $offer.Title = 'AMD - Display - 32.0.10.1'
-    $better = $offer.Clone()
-    $better.Title = 'AMD - Display - 32.0.10.20'
-    $better.DriverHardwareID = 'PCI\VEN_1002&DEV_13C0&REV_C1'
-    $optional = $offer.Clone()
-    $optional.BrowseOnly = $true
-    $optional.DriverVerDate = (Get-Date)
-    Assert-Equal (@(Select-WindowsUpdates @($optional,$offer,$better)).Title -join ',') $better.Title
-    $offer.DriverVerDate = (Get-Date)
-    $better.DriverVerDate = $offer.DriverVerDate.AddDays(-1)
-    Assert-Equal (@(Select-WindowsUpdates @($better,$offer)).Title -join ',') $offer.Title
+    $offer = @{ Type=2; DriverClass='Display'; DriverHardwareID='PCI\VEN_1002&DEV_13C0'; DriverManufacturer=$provider }
+    # Even an exact iGPU match next to a healthy dedicated GPU must be skipped.
+    Assert-Equal @(Select-WindowsUpdates @($offer)).Count 0
     $latest.StoreVersions = @([version]'32.0.8.2',[version]'32.0.10.2')
     Assert-Equal (@(Get-AmdDisplays $latest)[1].State) 'older'
     $latest.StoreVersions = @([version]'32.0.8.2',[version]'32.0.11.2')
     Assert-Equal (@(Get-AmdDisplays $latest)[1].State) 'unlisted'
-    $offer.DriverHardwareID = 'PCI\VEN_1002&DEV_7550'
-    Assert-Equal (Test-SecondaryDisplayOffer $offer $pair) $false
-    Assert-Equal @(Select-WindowsUpdates @($offer)).Count 0
-    $offer.DriverHardwareID = 'PCI\VEN_1002'
-    Assert-Equal (Test-SecondaryDisplayOffer $offer $pair) $false
     $latest.StoreVersions = @([version]'32.0.11.2', [version]'32.0.12.3')
     Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays $latest) $true $v $latest) $true
     $signed = $false
@@ -372,6 +353,64 @@ function Test-DisplaySelection {
 }
 Test-DisplaySelection
 
+function Test-DisplayUpdates {
+    function Get-CimInstance($class) {
+        if ($class -eq 'Win32_VideoController') { $gpus }
+        if ($class -eq 'Win32_PnPEntity') {
+            @{ PNPDeviceID='PCI\VEN_10EC&DEV_8125&REV_05'; HardwareID=@('PCI\VEN_10EC&DEV_8125','PCI\VEN_10EC&DEV_8125&REV_05') }
+        }
+    }
+    $rx = @{ Name='Microsoft Basic Display Adapter'; PNPDeviceID='PCI\VEN_1002&DEV_7550'; ConfigManagerErrorCode=0 }
+    $nvidia = @{ Name='NVIDIA'; PNPDeviceID='PCI\VEN_10DE&DEV_1234'; ConfigManagerErrorCode=0 }
+    $display = @{ Type=2; DriverClass='Display'; DriverHardwareID=$rx.PNPDeviceID; IsDownloaded=$true }
+    $offers = @(
+        $display
+        @{ Type=2; DriverClass='Display'; DriverManufacturer='Advanced Micro Devices, Inc.' }
+        @{ Type=2; DriverClass='Display'; DriverProvider='ATI Technologies' }
+        @{ Type=2; DriverClass='Grafikkarte'; DriverHardwareID='PCI\VEN_1002&DEV_164E' }
+        @{ Type=2; DriverClass='Display'; DriverModel='AMD Radeon Graphics' }
+        @{ Type=2; Title='Advanced Micro Devices, Inc. - Display - 32.0.31044.16' }
+        @{ Type=2; DriverHardwareID=$rx.PNPDeviceID }
+        @{ Type=2; Title='Driver bundle'; BundledUpdates=@($display) }
+    )
+    $gpus = @($rx)
+    Assert-Equal (Get-MainGpuVendor) 'AMD'
+    Assert-Equal @(Select-WindowsUpdates $offers).Count 0
+    $Mode = 'apply'
+    $messages = New-Object System.Collections.Generic.List[string]
+    function Info($text) { $messages.Add($text) }
+    $gpus = @()
+    Assert-Equal @(Select-WindowsUpdates $offers).Count 0
+    Assert-Equal $messages.Count $offers.Count
+    Assert-Equal ($messages[0] -like 'Skipping Windows Update display driver*') $true
+    $gpus = @($nvidia,$rx)
+    Assert-Equal (Get-MainGpuVendor) 'NVIDIA'
+    Assert-Equal @(Select-WindowsUpdates $offers).Count 0
+    $intel = @{ Type=2; DriverClass='Display'; DriverManufacturer='Intel Corporation'; Title='Intel graphics' }
+    $geforce = @{ Type=2; DriverClass='Display'; DriverManufacturer='NVIDIA Corporation'; Title='NVIDIA graphics' }
+    Assert-Equal (@(Select-WindowsUpdates @($intel,$geforce)).Title -join ',') 'Intel graphics'
+
+    $gpus = @($rx)
+    $system = @{ Type=2; DriverClass='System'; Title='Advanced Micro Devices, Inc - System - 2.2.0.130' }
+    $audio = @{ Type=2; DriverClass='MEDIA'; DriverHardwareID='PCI\VEN_1002&DEV_AB40'; Title='AMD Display Audio' }
+    $unclassified = $audio.Clone()
+    $unclassified.Remove('DriverClass')
+    Assert-Equal @(Select-WindowsUpdates @($unclassified)).Count 1
+    $lan = @{ Type=2; DriverClass='Net'; DriverHardwareID='PCI\VEN_10EC&DEV_8125'; Title='Realtek - Net - 1.0.0.1' }
+    $better = $lan.Clone()
+    $better.Title = 'Realtek - Net - 1.0.0.20'
+    $better.DriverHardwareID = 'PCI\VEN_10EC&DEV_8125&REV_05'
+    $optional = $lan.Clone()
+    $optional.BrowseOnly = $true
+    $optional.DriverVerDate = (Get-Date)
+    $kept = @(Select-WindowsUpdates ($offers + @($system,$audio,$optional,$lan,$better)))
+    Assert-Equal ($kept.Title -join ',') "$($system.Title),$($audio.Title),$($better.Title)"
+    $lan.DriverVerDate = (Get-Date)
+    $better.DriverVerDate = $lan.DriverVerDate.AddDays(-1)
+    Assert-Equal (@(Select-WindowsUpdates @($better,$lan)).Title -join ',') $lan.Title
+}
+Test-DisplayUpdates
+
 function Test-Servicing {
     function Info {}
     function Warn {}
@@ -385,10 +424,14 @@ function Test-Servicing {
         $script:scans++
         if ($broken) { throw 'scan failed' }
         if ($repeat) { return $system }
-        if ($script:scans -eq 1) { return @($driver, $system) }
-        if ($script:scans -eq 2) { return $driver }
+        # The same display offer persists across sign-in and the final scan.
+        $display = @{ Type=2; DriverClass='Display'; DriverManufacturer='AMD'; Title='AMD - Display' }
+        if ($script:scans -eq 1) { return Select-WindowsUpdates @($display,$driver,$system) }
+        if ($script:scans -eq 2) { return Select-WindowsUpdates @($display,$driver) }
+        Select-WindowsUpdates @($display)
     }
     function Install-UpdateBatch($batch,$progress) {
+        Assert-Equal @($batch | Where-Object { $_.DriverClass -eq 'Display' }).Count 0
         if ($badInstall) { throw 'install failed' }
         Save-InstallAttempt $progress $batch
         $script:installed += $batch[0].Type
