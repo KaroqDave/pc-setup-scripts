@@ -86,6 +86,8 @@ More apps with flags (run from a terminal in this folder, combine freely):
                                Tools, CMake, Ninja, ripgrep, fd, jq,
                                Claude Code, OpenCode, Codex CLI
   windows-setup.cmd -all       all of the above
+  windows-setup.cmd -firefox   Mozilla Firefox via WinGet, separate from -all.
+  windows-setup.cmd -chrome    Google Chrome via WinGet, separate from -all.
   windows-setup.cmd -lghub     Logitech G HUB via WinGet, separate from -all.
                                Follow the installer. Update in G HUB.
   windows-setup.cmd -magician  Samsung Magician, separate from -all.
@@ -111,12 +113,14 @@ every matching device using metadata from verified archives.
 Skip parts:                  -noupdate  -nodrivers  -noapps
 -noupdate skips update rounds and automatic restarts.
 -nodrivers also skips Windows Update drivers.
--noapps skips apps including 7-Zip, G HUB, Armoury Crate and Samsung Magician.
+-noapps skips all apps, including both browsers and hardware utilities.
+Use -firefox and -chrome together for both. Browsers update themselves.
+Choose your default browser in Settings > Apps > Default apps.
 On NVIDIA, setup can use an existing 7-Zip or open the vendor installer.
 The app list is at the top of windows-setup.ps1 and easy to edit.
 
 Files the script writes, all in this folder:
-  windows-setup-guide.txt   the guide: every step, BIOS checklist, settings
+  windows-setup-guide.txt   the guide: browser options, BIOS checklist, settings
                             changed and how to undo them, and at the end the
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide

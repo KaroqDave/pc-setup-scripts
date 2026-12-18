@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with validated sign-in recovery, BIOS checklist, signed Radeon driver checks, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with validated sign-in recovery, BIOS checklist, signed Radeon driver checks, AMD chipset driver, ASUS driver checks per device, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -198,6 +198,7 @@ Other examples
 windows-setup.cmd -check              :: look only
 windows-setup.cmd                     :: set up
 windows-setup.cmd -gaming -tuning     :: plus more launchers and tuning tools
+windows-setup.cmd -firefox            :: default setup plus Mozilla Firefox
 windows-setup.cmd -hwinfo -magician   :: default setup plus hardware and SSD monitoring
 windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 ```
@@ -219,10 +220,16 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-riot` | Also install Valorant, League of Legends |
 | `-other` | Also install Display Driver Uninstaller, OBS Studio |
 | `-dev` | Also install Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python, Node.js, Rust with the C++ Build Tools, CMake, Ninja, ripgrep, fd, jq, Claude Code, OpenCode, Codex CLI |
-| `-all` | All app groups above. Gaming settings, G HUB, Samsung Magician and Armoury Crate stay opt-in |
+| `-all` | All app groups above. Gaming settings, browsers, G HUB, Samsung Magician and Armoury Crate stay opt-in |
+| `-firefox` | Install Mozilla Firefox through WinGet |
+| `-chrome` | Install Google Chrome through WinGet |
 | `-lghub` | Install Logitech G HUB through WinGet. Follow the installer and update in G HUB |
 | `-magician` | Open Samsung Magician setup if missing. The script checks Samsung’s signature and the installer’s SHA-256 hash |
 | `-armoury` | Run the interactive ASUS Armoury Crate installer through WinGet |
+
+Use either browser flag or combine them. Both browsers manage their own
+updates. Setup leaves your default browser unchanged. To choose Firefox,
+open Settings > Apps > Default apps > Firefox and select **Set default**.
 
 The default run includes Windows updates, GPU and chipset drivers, ASUS mainboard
 drivers, game runtimes, 7-Zip, Steam, Battle.net. The script compares each
@@ -297,7 +304,7 @@ old path and delete that folder's `windows-setup-resume.json`.
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions for `--undo-eac` |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide with optional G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints and adapter versions<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Cleanup preserves files for installers that may still be running |
+| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints and adapter versions<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 

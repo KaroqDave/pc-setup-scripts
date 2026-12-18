@@ -123,6 +123,7 @@ if ($failure -notlike '*exit 5*') { throw 'Unexpected WinGet errors must stop in
 
 # Use the actual app list and switches, with no downloads or installer processes.
 function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tuning,
+                              [switch]$firefox, [switch]$chrome,
                               [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
     foreach ($stmt in $ast.EndBlock.Statements) {
         if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -137,6 +138,11 @@ function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tunin
     Install-SelectedApps
 }
 Assert-Equal (@(Get-OptionalInstalls -gaming) -contains 'Logitech.GHUB') $false
+Assert-Equal ((Get-OptionalInstalls -firefox) -join ',') 'Mozilla.Firefox'
+Assert-Equal ((Get-OptionalInstalls -chrome) -join ',') 'Google.Chrome'
+Assert-Equal ((Get-OptionalInstalls -firefox -chrome) -join ',') 'Mozilla.Firefox,Google.Chrome'
+Assert-Equal ((Get-OptionalInstalls -firefox -chrome -noapps) -join ',') ''
+Assert-Equal ((Get-OptionalInstalls -firefox -chrome -offline) -join ',') ''
 Assert-Equal ((Get-OptionalInstalls -lghub) -join ',') 'Logitech.GHUB'
 Assert-Equal ((Get-OptionalInstalls -lghub -noapps) -join ',') ''
 Assert-Equal ((Get-OptionalInstalls -lghub -offline) -join ',') ''
@@ -152,6 +158,11 @@ Assert-Equal $tuningIds.Count 5
 Assert-Equal @($tuningIds -eq 'REALiX.HWiNFO').Count 1
 $allIds = @(Get-OptionalInstalls -all)
 Assert-Equal @($allIds -eq 'REALiX.HWiNFO').Count 1
+foreach ($id in 'Mozilla.Firefox','Google.Chrome') {
+    Assert-Equal ($allIds -contains $id) $false
+    Assert-Equal (@(Get-OptionalInstalls -gaming) -contains $id) $false
+    Assert-Equal @((Get-OptionalInstalls -all -firefox -chrome) -eq $id).Count 1
+}
 Assert-Equal ($allIds -contains 'Logitech.GHUB') $false
 Assert-Equal ($allIds -contains 'Magician') $false
 
@@ -392,8 +403,8 @@ function Test-ResumeLifecycle {
     }
     $optionsBlock = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n" +
         $assignment.Extent.Text + "`n" + 'return $SetupOptions')
-    $SetupOptions = & $optionsBlock -armoury -gaming -hwinfo -lghub -magician -norestart -tweaks
-    Assert-Equal $SetupOptions '-armoury -gaming -hwinfo -lghub -magician -norestart -tweaks'
+    $SetupOptions = & $optionsBlock -firefox -armoury -chrome -gaming -hwinfo -lghub -magician -norestart -tweaks
+    Assert-Equal $SetupOptions '-armoury -chrome -firefox -gaming -hwinfo -lghub -magician -norestart -tweaks'
     $bootStamp = '1'
     $norestart = $true
     try {

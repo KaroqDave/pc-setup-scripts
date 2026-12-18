@@ -23,6 +23,8 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -cancelresume  remove this folder's pending task and progress, then exit
   -nodrivers  skip the GPU, chipset and mainboard drivers
   -noapps     skip all apps, including optional hardware utilities
+  -firefox    install Mozilla Firefox through WinGet (separate from -all)
+  -chrome     install Google Chrome through WinGet (separate from -all)
   -lghub      install Logitech G HUB through WinGet (separate from -all)
   -magician   run Samsung Magician setup for SSDs (separate from -all)
   -armoury    run the optional ASUS Armoury Crate installer (separate from -all)
@@ -50,6 +52,8 @@ param(
   [switch]$noapps,
   [switch]$armoury,
   [switch]$lghub,
+  [switch]$firefox,
+  [switch]$chrome,
   [switch]$utc,
   [switch]$tweaks,
   [switch]$notweaks,  # old flag, tweaks are off by default now; kept so old commands still run
@@ -74,7 +78,7 @@ $Mode = 'apply'
 if ($guide) { $Mode = 'guide' }
 if ($check) { $Mode = 'check' }
 $SetupOptions = ($PSBoundParameters.Keys | Where-Object {
-  $_ -in 'noupdate','norestart','nodrivers','noapps','armoury','lghub','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','riot','other','dev','all' -and $PSBoundParameters[$_]
+  $_ -in 'noupdate','norestart','nodrivers','noapps','armoury','lghub','firefox','chrome','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','riot','other','dev','all' -and $PSBoundParameters[$_]
 } | Sort-Object | ForEach-Object { "-$($_.ToLowerInvariant())" }) -join ' '
 $DoTweaks = [bool]($tweaks -and -not $notweaks)
 
@@ -144,6 +148,11 @@ $Apps = @(
      Fallback = @{ Url = 'https://downloader.battle.net/download/getInstaller?os=win&installer=Battle.net-Setup.exe'; Signer = 'Blizzard'
                    Args = "--lang=enUS --installpath=`"$PF86\Battle.net`"" } }
 
+  @{ Group = 'firefox'; Name = 'Mozilla Firefox'; Id = 'Mozilla.Firefox'
+     Path = "$env:ProgramFiles\Mozilla Firefox\firefox.exe" }
+  @{ Group = 'chrome';  Name = 'Google Chrome';   Id = 'Google.Chrome'
+     Path = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" }
+
   @{ Group = 'gaming'; Name = 'Epic Games Launcher'; Id = 'EpicGames.EpicGamesLauncher' }
   @{ Group = 'gaming'; Name = 'EA app';              Id = 'ElectronicArts.EADesktop' }
   @{ Group = 'gaming'; Name = 'Ubisoft Connect';     Id = 'Ubisoft.Connect' }
@@ -193,7 +202,7 @@ $MagicianSha256 = 'D46CF61AA5B5073138E9D063E91F1861776315A14DFCA3FFD8724611C2158
 # Apps that update themselves. winget often reports an "update" for them that
 # isn't one (the launcher already updated itself), so they are only installed.
 $SelfUpdating = @(
-  'Asus.ArmouryCrate', 'Logitech.GHUB',
+  'Asus.ArmouryCrate', 'Logitech.GHUB', 'Mozilla.Firefox', 'Google.Chrome',
   'Valve.Steam', 'Blizzard.BattleNet', 'EpicGames.EpicGamesLauncher', 'ElectronicArts.EADesktop',
   'Ubisoft.Connect', 'GOG.Galaxy', 'RiotGames.Valorant.EU', 'RiotGames.LeagueOfLegends.EUW',
   'Microsoft.VisualStudioCode', 'Anysphere.Cursor', 'Anthropic.ClaudeCode',
@@ -202,6 +211,8 @@ $SelfUpdating = @(
 # Which flag turns on which group, and the heading in the report.
 $AppGroups = [ordered]@{
   base   = @{ On = $true;            Title = 'Runtimes and launchers' }
+  firefox = @{ On = [bool]$firefox;         Title = 'Mozilla Firefox (-firefox)' }
+  chrome  = @{ On = [bool]$chrome;          Title = 'Google Chrome (-chrome)' }
   gaming = @{ On = [bool]($gaming -or $all); Title = 'More launchers (-gaming)' }
   lghub  = @{ On = [bool]$lghub;            Title = 'Logitech G HUB (-lghub)' }
   hwinfo = @{ On = [bool]($hwinfo -or $tuning -or $all); Title = 'HWiNFO (-hwinfo or -tuning)' }
@@ -1197,6 +1208,10 @@ In this order, skipping everything that is already up to date:
   - Base apps (skip all apps with -noapps)
       Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime, .NET 10,
       7-Zip, Steam and Battle.net.
+  - Optional browsers via WinGet (excluded from -all and -noapps)
+      Use -firefox for Mozilla Firefox, -chrome for Google Chrome or both.
+      Each browser handles its own updates. To choose a default, open
+      Settings > Apps > Default apps. Remove browsers under Installed apps.
   - Logitech G HUB (-lghub only, excluded from -all and -noapps)
       Follow the WinGet installer and update in G HUB. To remove it, use
       Settings > Apps > Installed apps. For a manual install, visit
