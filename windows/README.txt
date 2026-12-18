@@ -21,10 +21,11 @@ Fresh Windows 11 setup
    skips feature upgrades, optional updates, firmware-class drivers and
    all AMD display drivers (including the iGPU). Primary NVIDIA display
    drivers are also skipped. Setup waits up to one hour while servicing
-   is busy and retries failed scans for five minutes.
+   is busy and retries failed scans for five minutes. Bundles containing
+   an excluded driver are skipped as a unit.
    Setup takes one driver per identified device and class per scan.
    Partial failures are rescanned after any required restart.
-4. Update and driver restarts have a 60-second countdown. Press P to
+4. Scripted restarts have a 60-second countdown. Press P to
    postpone or R to restart now. Add -norestart for manual restarts.
    Vendor installers may initiate their own restart.
    Sign in with the same administrator account. Allow about 30 seconds
@@ -42,6 +43,10 @@ Recovery
     revision. Resolve the cause before resetting the counters. Setup
     checks the sign-in task, trigger, account, script and flags before
     automatic restarts. Keep the original setup folder in place.
+  - Rerun the same command to rebuild a missing or expired sign-in task
+    from saved progress. Disabled or altered tasks require manual review.
+    Setup keeps recovery through app setup. If WinGet requests a restart,
+    setup checks the app again after sign-in. One restart per package.
   - Closing AMD Chipset Software after installation can return code 2.
     Setup checks the target version, requests a restart if verified or
     Windows has one pending, and verifies again at sign-in. If the version
@@ -63,9 +68,12 @@ The default .NET Desktop Runtime is 10. Install 8 only for apps that need it.
 
 On a Radeon PC, setup starts AMD Software Adrenalin Edition even when
 Windows has already installed a signed display driver. Choose Default
-in the installer and leave Factory Reset off. Setup checks the app and
-the same primary GPU after installation. On Windows 11 with an identified
-RX 9070 XT, setup prefers the full WHQL package for the selected release.
+in the installer and leave Factory Reset off. Setup checks the app version
+and the same primary GPU after installation. A healthy driver
+can stay unchanged when adding Adrenalin. Setup checks Windows Update and
+the active GPU again after downloading. Resolve device errors before retrying.
+On Windows 11 with an identified RX 9070 XT, setup prefers the full WHQL
+package for the selected release.
 AMD Auto-Detect is the fallback. Review unlisted drivers in AMD Software.
 A missing secondary iGPU alone never triggers another Adrenalin install.
 Check unresolved devices in Device Manager after restarting.
@@ -85,8 +93,10 @@ skips downloads without published checksums. Vendor requests have timeouts
 and limited retries. Other boards get a link to their support page.
 
 For a generic USB Bluetooth adapter with Code 43, setup can try PnPUtil once.
-It checks for an exact hardware ID in the ASUS package and one Bluetooth INF
-with a signed catalog. Setup verifies the adapter after install or restart.
+It checks the USB ID and interface in a single Bluetooth INF with a signed
+catalog, even when ASUS omits the model from its setup list. Setup checks
+the same adapter, provider, driver health, signature, version and published
+INF checksum after installation or restart.
 Use -nodrivers to skip recovery. Check pairing after restarting. If Code 43
 persists, see Device Manager and the troubleshooting section of the guide.
 Other device errors and unverified signatures still need manual review.
@@ -112,7 +122,7 @@ More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -armoury   ASUS Armoury Crate, separate from -all.
                                Follow the installer. To remove it, use the
                                ASUS uninstall tool linked in the guide.
-                               For detected Corsair RAM, follow the separate
+                               For known Corsair RGB kits, follow the
                                Aura Sync memory plugin installer. This works
                                with an existing Armoury Crate install too.
                                Setup does not install iCUE. After a restart,
@@ -127,6 +137,13 @@ Gaming settings:             windows-setup.cmd -tweaks   (off by default)
 Hardware clock in UTC:       windows-setup.cmd -utc   (opt-in for dual boot)
 Gaming settings require the signed-in desktop account. If elevation uses
 another account, setup skips those settings. The clock changes only with -utc.
+-tweaks leaves GPU scheduling, windowed optimizations and VRR alone.
+Optional cleanup for older versions, run alone and restart afterward:
+  windows-setup.cmd -resetgraphics
+This clears enabled overrides for GPU scheduling on this PC and the other
+two preferences for this account. This includes identical manual overrides.
+Older releases saved no previous values. Explicit Off values stay unchanged.
+Use Settings > System > Display > Graphics to change preferences again.
 
 Setup and check return nonzero for failed, unverified or incomplete steps,
 including updates and manual tasks. A reboot notice alone is fine.
@@ -136,7 +153,8 @@ Skip parts:                  -noupdate  -nodrivers  -noapps
 -noupdate skips update rounds and automatic restarts.
 -nodrivers also skips Windows Update drivers.
 -noapps skips both browsers and hardware utilities. It allows a driver-only
-Radeon setup. Use -nodrivers to skip the AMD installer entirely.
+Radeon setup and ignores Adrenalin app updates. Use -nodrivers to skip the
+AMD installer entirely.
 Use -firefox and -chrome together for both. Browsers update themselves.
 Choose your default browser in Settings > Apps > Default apps.
 On NVIDIA, setup can use an existing 7-Zip or open the vendor installer.
@@ -148,8 +166,8 @@ Files the script writes, all in this folder:
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide
   windows-setup.log         setup log across update restarts
-  windows-setup-resume.json progress, driver targets, prior Adrenalin state
-                            and any Bluetooth recovery attempt
+  windows-setup-resume.json progress, driver targets, prior Adrenalin state,
+                            Bluetooth attempt, task ID and WinGet restarts
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
                             and the Corsair Aura Sync plugin

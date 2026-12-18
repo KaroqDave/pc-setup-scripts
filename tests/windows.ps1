@@ -6,6 +6,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
 $names = 'Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+    'Get-WingetResult','Request-WingetRestart','Test-ExcludedDriver','Test-RadeonInstall',
+    'Get-BluetoothTarget','Get-BluetoothIds','Get-BluetoothProvider','Test-BluetoothBinding','Reset-GraphicsPreferences',
     'Test-BluetoothTarget','Get-BluetoothInf','Confirm-BluetoothRecovery','Invoke-BluetoothRecovery',
     'Test-ResumeAccount','Get-AsusPackages','Get-DeviceInventory','Select-DeviceIds', 'Get-AsusState', 'Save-AsusMetadata', 'ConvertTo-Version',
     'Get-DriverStatus', 'Get-AsusStatus', 'Get-AsusPending', 'Test-AsusOverlap', 'Find-Devices', 'Test-WingetList',
@@ -25,6 +27,45 @@ foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Lan
 
 function Assert-Equal($actual, $expected) {
     if ($actual -ne $expected) { throw "Expected $expected, got $actual (line $($MyInvocation.ScriptLineNumber))" }
+}
+
+function Test-GraphicsReset {
+    $tweaksBlock = $ast.FindAll({param($n)
+        $n -is [System.Management.Automation.Language.IfStatementAst] -and
+        $n.Extent.Text.StartsWith('if ($DoTweaks) {') -and $n.Extent.Text.Contains("Step 'Gaming settings'")
+    }, $true)
+    Assert-Equal $tweaksBlock.Count 1
+    Assert-Equal ($tweaksBlock[0].Extent.Text -match 'RegGfx|RegDxUser|HwSchMode|DirectXUserGlobalSettings|Reset-GraphicsPreferences') $false
+    $fixture = @{ Hags=2; User='VRROptimizeEnable=1;Other=3;SwapEffectUpgradeEnable=0;'; Writes=0 }
+    function Test-DesktopOwner { $owner }
+    function Get-Reg($path,$name) {
+        if ($name -eq 'HwSchMode') { return $fixture.Hags }
+        return $fixture.User
+    }
+    function Info {}
+    function Remove-ItemProperty($Name) {
+        if ($Name -eq 'HwSchMode') { $fixture.Hags=$null } else { $fixture.User=$null }
+        $fixture.Writes++
+    }
+    function Set-ItemProperty($Name,$Value) {
+        Assert-Equal $Name 'DirectXUserGlobalSettings'
+        $fixture.User=$Value
+        $fixture.Writes++
+    }
+    $owner=$false
+    Assert-Throws { Reset-GraphicsPreferences } '*administrator*'
+    Assert-Equal $fixture.Writes 0
+    $owner=$true
+    Reset-GraphicsPreferences
+    Assert-Equal $fixture.Hags $null
+    Assert-Equal $fixture.User 'Other=3;SwapEffectUpgradeEnable=0;'
+    $fixture.Hags=1
+    Reset-GraphicsPreferences
+    Assert-Equal $fixture.Writes 2
+    $fixture.User='SwapEffectUpgradeEnable=1;VRROptimizeEnable=1;'
+    Reset-GraphicsPreferences
+    Assert-Equal $fixture.Hags 1
+    Assert-Equal $fixture.User $null
 }
 
 function Test-Catalog {
@@ -79,6 +120,10 @@ function Test-BluetoothRecovery {
     }
     function Get-AsusPackages { $pkg }
     function Get-AsusState { $cache }
+    function Get-FileHash($LiteralPath) {
+        if ($fixture.BadInf -and (Split-Path -Leaf $LiteralPath) -eq 'oem1.inf') { return @{ Hash='b'*64 } }
+        @{ Hash='a'*64 }
+    }
     function Get-AuthenticodeSignature($LiteralPath) {
         Assert-Equal (Split-Path -Leaf $LiteralPath) 'bt.cat'
         @{ Status=$fixture.Trust }
@@ -123,7 +168,9 @@ function Test-BluetoothRecovery {
     $noRecord.Provider = ''
     $noRecord.Inf = $null
     Assert-Equal (Test-BluetoothTarget $pkg @($noRecord)) $true
-    $noRecord.Name = 'Vendor radio'
+    $noRecord.Name = 'Generischer Bluetooth-Adapter'
+    Assert-Equal (Test-BluetoothTarget $pkg @($noRecord)) $true
+    $noRecord.Inf = 'oem1.inf'
     Assert-Equal (Test-BluetoothTarget $pkg @($noRecord)) $false
     $pkg.Category='Wireless'
     Assert-Equal @(Get-AsusPending).Count 0
@@ -140,6 +187,7 @@ function Test-BluetoothRecovery {
     $text = @"
 [Version]
 Class = Bluetooth
+Provider = %ProviderName%
 ClassGuid = {e0cbf06c-cd8b-4647-bb8a-263b43f0f974}
 DriverVer = 06/08/2026,1.1147.0.610
 CatalogFile.NTamd64 = bt.cat
@@ -148,6 +196,8 @@ CatalogFile.NTamd64 = bt.cat
 [Test.NTamd64.10.0...16299]
 %Name%=Install, $id
 %Other%=Install, $other
+[Strings]
+ProviderName = "MediaTek Inc."
 "@
     try {
         if (-not $root) { $env:SystemRoot=$dir }
@@ -161,6 +211,14 @@ CatalogFile.NTamd64 = bt.cat
             Assert-Equal @(Get-BluetoothInf $dir $target @($id) $want).Count 0
         }
         Set-Content -LiteralPath $path -Value $text -Encoding Unicode
+        $rev = $target.PSObject.Copy()
+        $rev.Hw = @($id.Replace('&MI_00','&REV_0100&MI_00'))
+        Assert-Equal @(Get-BluetoothInf $dir $rev @($other) $want).Count 1
+        Assert-Equal @(Get-BluetoothInf $dir $rev @($id.Replace('MI_00','MI_01')) $want).Count 0
+        Assert-Equal @(Get-BluetoothInf $dir $rev @($id.Replace('&MI_00','&REV_0200&MI_00')) $want).Count 0
+        $cache[$hash].Ids = @($other)
+        Assert-Equal @(Get-AsusPending).Count 1
+        $cache[$hash].Ids = @($id)
         function Try-Recovery {
             Invoke-BluetoothRecovery $pkg $dir @($id) $want @{} (New-UpdateProgress)
         }
@@ -201,9 +259,32 @@ CatalogFile.NTamd64 = bt.cat
         Assert-Equal @(Get-AsusPending).Count 0
         Assert-Equal (Try-Recovery) $false
         Assert-Equal $fixture.Launches 4
-        $vendor.IsSigned = $false
+        $fixture.BadInf = $true
         Confirm-BluetoothRecovery $saved.BluetoothAttempt
         Assert-Equal $fixture.Failures 3
+        $fixture.BadInf = $false
+        $vendor.DriverProviderName = 'Realtek'
+        Confirm-BluetoothRecovery $saved.BluetoothAttempt
+        Assert-Equal $fixture.Failures 4
+        $vendor.DriverProviderName = 'MediaTek'
+        $vendor.IsSigned = $false
+        Confirm-BluetoothRecovery $saved.BluetoothAttempt
+        Assert-Equal $fixture.Failures 5
+
+        # A package may list the adapter only in the signed INF.
+        $fixture.Driver = $generic
+        $radio.ConfigManagerErrorCode = 43
+        $vendor.IsSigned = $true
+        $cache[$hash].Ids = @($other)
+        $script:DevInv = $null
+        function Save-AsusMetadata($package,$ids,$version) {
+            Assert-Equal $ids[0] $id
+            $cache[$hash].Ids += $ids
+        }
+        Assert-Equal (Invoke-BluetoothRecovery $pkg $dir @($other) $want @{} (New-UpdateProgress) -Probe) $false
+        Assert-Equal $fixture.Launches 5
+        Assert-Equal $fixture.Failures 5
+        Assert-Equal @(Get-AsusPending).Count 0
     } finally {
         $env:SystemRoot = $root
         $script:DevInv = $null
@@ -369,6 +450,10 @@ function Test-CorsairInstall {
     $memory = @($memory, @{ Manufacturer='Unknown'; PartNumber=' CMH64GX5M2B6000Z30 ' })
     Assert-Equal (Test-CorsairMemory) $true
     $memory = @{ Manufacturer='Corsair' }
+    Assert-Equal (Test-CorsairMemory) $false
+    $memory.PartNumber = 'CMK64GX5M2B6000Z30'
+    Assert-Equal (Test-CorsairMemory) $false
+    $memory.PartNumber = 'CMH64GX5M2B6000Z30'
     $installed = $false
     Assert-Equal ((Install-CorsairAura) -like '*Finish Armoury Crate*') $true
     $installed = $true
@@ -445,6 +530,35 @@ function Assert-Throws($action, $pattern) {
     throw "Expected an error matching $pattern"
 }
 
+Test-GraphicsReset
+
+function Test-WingetRestarts {
+    foreach ($code in 0,0x8A150061,0x8A15002B,0x8A15010D) { Assert-Equal (Get-WingetResult $code) 'done' }
+    foreach ($code in 3010,0x8A150109) { Assert-Equal (Get-WingetResult $code) 'finish' }
+    foreach ($code in 1641,0x8A15010B) { Assert-Equal (Get-WingetResult $code) 'restarting' }
+    Assert-Equal (Get-WingetResult 0x8A15010A) 'retry'
+    Assert-Equal (Get-WingetResult 5) 'failed'
+    $progress = New-UpdateProgress
+    function Register-UpdateResume($progress) {
+        Assert-Equal $progress.WinGetRestarts[0] $app.Id
+    }
+    function Request-UpdateRestart { throw 'Simulated WinGet restart' }
+    function Info {}
+    Assert-Throws { Request-WingetRestart $app.Id 'retry' $progress } 'Simulated WinGet restart'
+    Assert-Throws { Request-WingetRestart $app.Id 'retry' $progress } '*another restart*'
+    function Test-App { $exists }
+    function Test-AppUpdate { $true }
+    function winget { $script:LASTEXITCODE = $code }
+    function Request-WingetRestart($id, $result, $progress) { return "$id $result" }
+    $exists=$true
+    $code=3010
+    Assert-Equal (Install-App $app) 'Example.App finish'
+    $exists=$false
+    $code=0x8A15010A
+    Assert-Equal (Install-App $app) 'Example.App retry'
+}
+Test-WingetRestarts
+
 function Test-DisplaySelection {
     function Get-CimInstance($class) {
         if ($class -eq 'Win32_PnPSignedDriver') {
@@ -482,14 +596,24 @@ function Test-DisplaySelection {
     Assert-Equal (@(Get-AmdDisplays $latest)[1].State) 'unlisted'
     $latest.StoreVersions = @([version]'32.0.11.2', [version]'32.0.12.3')
     Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays $latest) $true $v $latest) $true
+    $noapps = $true
+    Assert-Equal (Test-AmdSetupNeeded $pair $true ([version]'25.1') $latest) $false
+    Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays $latest) $false $null $latest) $true
+    $noapps = $false
+    $rx.ConfigManagerErrorCode = 43
+    Assert-Equal (Get-AmdDisplays)[1].State 'problem'
+    Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays) $false $null $latest) $false
+    $rx.ConfigManagerErrorCode = 0
     $signed = $false
-    Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays) $true $v $latest) $true
+    Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays) $true $v $latest) $false
     $signed = $true
     $provider = 'Microsoft'
     Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays) $true $v $latest) $true
     $provider = 'Advanced Micro Devices, Inc.'
     Assert-Equal (Test-AmdSetupNeeded $pair $true ([version]'25.1') $latest) $true
     $rx.Name = 'Microsoft Basic Display Adapter'
+    Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays) $true $v $latest) $false
+    $provider = 'Microsoft'
     Assert-Equal (Test-AmdSetupNeeded @(Get-AmdDisplays) $true $v $latest) $true
     $igpu.ConfigManagerErrorCode = 22
     Assert-Equal @(Get-AmdDisplays).Count 1
@@ -546,6 +670,17 @@ function Test-DisplayUpdates {
     Assert-Equal (@(Select-WindowsUpdates @($intel,$geforce)).Title -join ',') 'Intel graphics'
 
     $gpus = @($rx)
+    $localized = @{ Type=2; DriverClass='Carte graphique'; DriverHardwareID=$rx.PNPDeviceID + '&REV_01' }
+    $bundle = @{ Type=1; BundledUpdates=@(@{Type=1; BundledUpdates=@($localized)}) }
+    Assert-Equal @(Select-WindowsUpdates @($bundle)).Count 0
+    Assert-Equal @(Select-WindowsUpdates @($intel)).Count 1
+    $bundle.BundledUpdates = @(@{ Type=2; DriverClass='Firmware' })
+    Assert-Equal @(Select-WindowsUpdates @($bundle)).Count 0
+    $bundle.BundledUpdates = @(@{ Type=2; DriverClass='Net' })
+    Assert-Equal @(Select-WindowsUpdates @($bundle)).Count 1
+    $nodrivers = $true
+    Assert-Equal @(Select-WindowsUpdates @($bundle)).Count 0
+    $nodrivers = $false
     $system = @{ Type=2; DriverClass='System'; Title='Advanced Micro Devices, Inc - System - 2.2.0.130' }
     $audio = @{ Type=2; DriverClass='MEDIA'; DriverHardwareID='PCI\VEN_1002&DEV_AB40'; Title='AMD Display Audio' }
     $unclassified = $audio.Clone()
@@ -567,6 +702,7 @@ function Test-DisplayUpdates {
 Test-DisplayUpdates
 
 function Test-Servicing {
+    function Get-Gpus {}
     function Info {}
     function Warn {}
     function Start-Sleep {}
@@ -741,6 +877,24 @@ function Test-ResumeLifecycle {
         Assert-Equal $restored.Options $SetupOptions
         Register-UpdateResume $restored -Checkpoint
         Assert-Equal (Read-UpdateProgress).Waiting $false
+        $restored.WinGetRestarts += 'Microsoft.AppInstaller'
+        Register-UpdateResume $restored -Checkpoint
+        $savedTask.Settings.Enabled = $false
+        Assert-Throws { Register-UpdateResume $restored -Checkpoint -Recover } '*task changed*'
+        $savedTask.Settings.Enabled = $true
+        $savedTask.Triggers[0].EndBoundary = (Get-Date).AddDays(-1).ToString('s')
+        $command = $savedTask.Actions[0].Arguments
+        $savedTask.Actions[0].Arguments = 'changed'
+        Assert-Throws { Register-UpdateResume $restored -Checkpoint -Recover } '*task changed*'
+        $savedTask.Actions[0].Arguments = $command
+        Register-UpdateResume $restored -Checkpoint -Recover
+        Assert-Equal (Test-ResumeReady $restored) $true
+        $script:savedTask = $null
+        Assert-Throws { Register-UpdateResume $restored -Checkpoint } '*unavailable*'
+        Register-UpdateResume $restored -Checkpoint -Recover
+        Assert-Equal (Test-ResumeReady $restored) $true
+        Assert-Equal (Read-UpdateProgress).Restarts 1
+        Assert-Equal (Read-UpdateProgress).WinGetRestarts[0] 'Microsoft.AppInstaller'
         $duringTimer = 'cancel'
         Request-UpdateRestart $restored
         Assert-Equal $script:reboots 1
@@ -825,8 +979,10 @@ function Test-RadeonSetup {
     function Warn {}
     function Start-Sleep {}
     function Start-Process { throw 'Unexpected manual fallback' }
-    function Test-RebootPending { $false }
-    function Request-UpdateRestart {}
+    function Test-UpdateBusy { [bool]$fixture.Busy }
+    function Wait-UpdateIdle { $fixture.Waits++ }
+    function Test-RebootPending { [bool]$fixture.Pending }
+    function Request-UpdateRestart { $fixture.Restart++ }
     function Register-UpdateResume {}
     function Test-Path($LiteralPath) { $fixture.App -and $LiteralPath -like '*\CNext\CNext\RadeonSoftware.exe' }
     function Get-Reg { $fixture.Version }
@@ -847,6 +1003,7 @@ function Test-RadeonSetup {
     function Get-Installer($url,$signer) {
         Assert-Equal $signer 'Advanced Micro Devices'
         $fixture.Downloads += $url
+        if ($fixture.Replace) { $device.DriverVersion = $fixture.Replace }
         if ($failFull -and $url -eq $full) { return $null }
         return 'verified.exe'
     }
@@ -904,6 +1061,41 @@ function Test-RadeonSetup {
     Assert-Equal $script:Manual.Count 1
     $script:Manual.Clear()
     $script:AmdSwLatest = $null
+    $device.DriverVersion = '32.0.31044.16'
+    $fixture.Replace = '32.0.33000.1'
+    Assert-Equal (Invoke-RadeonSetup (New-UpdateProgress)) $false
+    $fixture.Replace = $null
+    $device.ConfigManagerErrorCode = 43
+    Assert-Equal (Invoke-RadeonSetup (New-UpdateProgress)) $false
+    $device.ConfigManagerErrorCode = 0
+    $device.DriverVersion = '32.0.31044.16'
+    $fixture.Busy = $true
+    $state = New-UpdateProgress
+    Assert-Throws { Invoke-RadeonSetup $state } '*Windows Update started*'
+    Assert-Equal $state.Driver ''
+    Assert-Equal $fixture.Launches 2
+    Assert-Equal $fixture.Waits 4
+    $fixture.Busy = $false
+    $fixture.Pending = $true
+    Assert-Equal (Invoke-RadeonSetup $state) $true
+    Assert-Equal $fixture.Launches 2
+    Assert-Equal $fixture.Restart 3
+    $fixture.Pending = $false
+    Assert-Equal (Invoke-RadeonSetup $state) $true
+    $fixture.App = $true
+    $fixture.Version = 'unreadable'
+    Assert-Equal (Test-AmdCompletion $state) $false
+    $fixture.Version = '26.12.1'
+    Assert-Equal (Test-AmdCompletion $state) $true
+    $fixture.Version = '26.11.1'
+    $state = New-UpdateProgress
+    Assert-Equal (Invoke-RadeonSetup $state) $true
+    $state = $state | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+    Assert-Equal (Test-AmdCompletion $state) $false
+    $fixture.Version = '26.12.1'
+    Assert-Equal (Test-AmdCompletion $state) $true
+    $script:AmdSwLatest = $null
+    $script:Manual.Clear()
     $OsBuild = 19045
     Assert-Equal (Get-AmdSoftwareLatest).Url $web
     $script:AmdSwLatest = $null
@@ -915,6 +1107,7 @@ function Test-RadeonSetup {
 Test-RadeonSetup
 
 function Test-DriverStages {
+    function Test-UpdateBusy { $false }
     function Register-UpdateResume($progress, [switch]$Checkpoint) {
         $script:steps += "save-$($progress.Driver)-$Checkpoint"
     }

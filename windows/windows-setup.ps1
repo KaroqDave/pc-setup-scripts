@@ -1,6 +1,6 @@
 <#
 Windows 10/11 setup
-Installs: Windows updates in rounds with recovery through driver setup,
+Installs: Windows updates in rounds with recovery through WinGet setup,
           NVIDIA drivers or AMD Software Adrenalin Edition, the AMD chipset
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
           that match this PC's hardware, game runtimes, Steam, Battle.net.
@@ -10,7 +10,7 @@ Installs: Windows updates in rounds with recovery through driver setup,
           Skips AMD display drivers in all Windows Update rounds, including
           integrated graphics. Rechecks eligible updates at the end.
           More apps and the gaming settings with the flags below.
-Save work first. Update and driver restarts use a 60-second timer. P postpones.
+Save work first. Scripted restarts use a 60-second timer. P postpones.
 A vendor installer can also initiate its own restart.
 Sign in again and approve UAC. Keep the setup folder in place until finished.
 It compares what is installed with the newest version first and only installs
@@ -29,10 +29,11 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -chrome     install Google Chrome through WinGet (separate from -all)
   -lghub      install Logitech G HUB through WinGet (separate from -all)
   -magician   run Samsung Magician setup for SSDs (separate from -all)
-  -armoury    ASUS Armoury Crate and Aura Sync plugin for detected Corsair RAM
+  -armoury    ASUS Armoury Crate and Aura Sync for known Corsair RGB kits
               (separate from -all)
   -utc        use UTC for the hardware clock (dual boot, independent of -tweaks)
-  -tweaks     also apply the gaming settings (off by default, see the guide)
+  -tweaks     gaming settings without changing GPU scheduling, VRR or windowed games
+  -resetgraphics  clear enabled graphics overrides and exit (run alone)
   App flags (combine as you like, -all for all groups):
   -gaming     more launchers: Epic Games, EA app, Ubisoft Connect, GOG Galaxy
   -hwinfo     HWiNFO without the other tuning tools
@@ -59,6 +60,7 @@ param(
   [switch]$chrome,
   [switch]$utc,
   [switch]$tweaks,
+  [switch]$resetgraphics,
   [switch]$notweaks,  # old flag, tweaks are off by default now; kept so old commands still run
   [switch]$gaming,
   [switch]$tuning,
@@ -90,10 +92,14 @@ function Test-Admin {
   ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+if ($resetgraphics -and ($SetupOptions -or $resume -or $cancelresume -or $guide -or $check)) {
+  throw 'Run -resetgraphics by itself. It does not run setup.'
+}
 if ($Mode -eq 'apply' -and -not (Test-Admin)) {
   Write-Host 'Asking for admin rights...'
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-elevated')
   if ($elevated) { Write-Error 'Administrator rights are required for setup.'; exit 1 }
+  if ($resetgraphics) { $argList += '-resetgraphics' }
   if ($resume) { $argList += '-resume' }
   if ($cancelresume) { $argList += '-cancelresume' }
   if ($SetupOptions) { $argList += $SetupOptions }
@@ -232,12 +238,31 @@ $AppGroups = [ordered]@{
   dev    = @{ On = [bool]($dev -or $all);    Title = 'Dev tools (-dev)' }
 }
 
-# winget exit codes that mean "fine": already installed, no newer version,
-# installed but needs a reboot to finish.
-$WingetOk     = @(0, -1978335135, -1978335189)
-$WingetReboot = @(-1978334967, -1978334966)
+# WinGet distinguishes a restart needed before installation from one
+# needed to finish it. A restarted run always checks the app again.
+function Get-WingetResult($code) {
+  switch ($code) {
+    { $_ -in 0,0x8A150061,0x8A15002B,0x8A15010D } { return 'done' }
+    { $_ -in 3010,0x8A150109 } { return 'finish' }
+    { $_ -eq 0x8A15010A } { return 'retry' }
+    { $_ -in 1641,0x8A15010B } { return 'restarting' }
+    default { return 'failed' }
+  }
+}
 
-# Facts the checks and the setup steps share ------------------------------
+function Request-WingetRestart($id, $result, $progress) {
+  if ($progress.WinGetRestarts -contains $id) {
+    throw "$id requested another restart. Check the installation manually before retrying."
+  }
+  $progress.WinGetRestarts += $id
+  Register-UpdateResume $progress
+  if ($result -eq 'retry') { Info "$id requires a restart before installation. Setup will recheck and retry it." }
+  else { Info "Setup will recheck $id after restart." }
+  if ($result -ne 'restarting') { Request-UpdateRestart $progress }
+  exit 0
+}
+
+# Hardware and registry ----------------------------------------------------
 function Get-Reg($path, $name) { (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name }
 
 function Get-Board {
@@ -320,13 +345,13 @@ function Get-Gpus {
     # Without a vendor driver the name is "Microsoft Basic Display Adapter" (translated
     # on non-English Windows), so a real driver shows as the vendor's name.
     $named = $_.Name -match 'NVIDIA|AMD|Radeon|Intel|Arc'
-    [pscustomobject]@{ Vendor = $vendor; Name = $_.Name; Id = $_.PNPDeviceID; DriverVersion = $_.DriverVersion; HasDriver = ($named -and $_.ConfigManagerErrorCode -in $null, 0); Hz = $_.CurrentRefreshRate }
+    [pscustomobject]@{ Vendor = $vendor; Name = $_.Name; Id = $_.PNPDeviceID; DriverVersion = $_.DriverVersion; Problem = $_.ConfigManagerErrorCode; HasDriver = ($named -and $_.ConfigManagerErrorCode -in $null, 0); Hz = $_.CurrentRefreshRate }
   }
 }
 # The GPU this script installs a driver for. NVIDIA wins over AMD so the iGPU of
 # a Ryzen CPU next to a GeForce card does not trigger a second GPU installer.
-function Get-MainGpuVendor {
-  $v = @(Get-Gpus | ForEach-Object { $_.Vendor })
+function Get-MainGpuVendor($cards = @(Get-Gpus)) {
+  $v = @($cards | ForEach-Object { $_.Vendor })
   foreach ($x in 'NVIDIA', 'AMD', 'Intel') { if ($v -contains $x) { return $x } }
   return 'None'
 }
@@ -410,10 +435,12 @@ function Get-AmdDisplays($release) {
     $version = ConvertTo-Version $row.DriverVersion
     $provider = "$($row.DriverProviderName)"
     $state = 'unknown'
-    if ($known) {
-      if (-not $device.HasDriver -or ($row -and ($provider -match '^Microsoft' -or $row.IsSigned -eq $false))) {
+    if ($device.Problem -and $device.Problem -ne 28) { $state = 'problem' }
+    elseif ($known) {
+      if ($row -and $row.IsSigned -eq $false) { $state = 'unsigned' }
+      elseif ($provider -match '^Microsoft' -or (-not $row -and (-not $device.HasDriver -or $device.Problem -eq 28))) {
         $state = 'missing'
-      } elseif ($row.IsSigned -eq $true -and $provider -match '^(Advanced Micro Devices|AMD|ATI)\b' -and
+      } elseif ($device.HasDriver -and $row.IsSigned -eq $true -and $provider -match '^(Advanced Micro Devices|AMD|ATI)\b' -and
                 $version -and $version -eq (ConvertTo-Version $device.DriverVersion)) {
         $state = 'signed'
         # Adrenalin release numbers and Windows driver versions use different
@@ -443,11 +470,12 @@ function Get-AmdDisplays($release) {
 
 function Test-AmdSetupNeeded($displays, $installed, $have, $new) {
   $primary = @($displays | Where-Object { -not $_.Secondary })
-  if (-not $primary.Count) { return $false }
+  if (-not $primary.Count -or @($primary | Where-Object { $_.State -in 'problem','unsigned','unknown' }).Count) { return $false }
   if (@($primary | Where-Object { $_.State -in 'missing','older' }).Count) { return $true }
   # Windows can supply a signed driver without installing the control panel.
   # Check for the app separately, regardless of the driver source or version.
-  if (-not $installed -and -not $noapps) { return $true }
+  if ($noapps) { return $false }
+  if (-not $installed) { return $true }
   return [bool]($installed -and $have -and $new -and $have -lt $new.Version)
 }
 
@@ -459,6 +487,8 @@ function Show-AmdDisplays($release) {
     elseif ($display.State -in 'signed','unlisted') {
       Unverified "$label signed and loaded. Confirm the driver branch in AMD Software."
     }
+    elseif ($display.State -eq 'problem') { Unverified "$label Device Manager code $($g.Problem). Check the device before replacing its driver." }
+    elseif ($display.State -eq 'unsigned') { Unverified "$label unsigned driver. Review in Device Manager." }
     elseif ($display.Secondary) { Unverified "$label ($($g.Id)). Check Device Manager after reboot. See section 5." }
     elseif ($display.State -eq 'older') { Outdated "$label older than AMD's listed driver versions" }
     elseif ($display.State -eq 'unknown') { Unverified "$label check driver signature and version in Device Manager" }
@@ -654,7 +684,11 @@ function Get-AsusState {
 }
 function Save-AsusMetadata($package, $ids, $version) {
   $cache = Get-AsusState
-  if ($cache.ContainsKey($package.Sha256)) { return }
+  if ($cache.ContainsKey($package.Sha256)) {
+    $old = $cache[$package.Sha256].Ids
+    if (-not @($ids | Where-Object { $old -notcontains $_ }).Count) { return }
+    $ids = @($old) + @($ids | Where-Object { $old -notcontains $_ })
+  }
   $line = "$($package.Sha256)`t$version`t$($ids -join ',')"
   try { Add-Content -LiteralPath $AsusStateFile -Value $line -Encoding ASCII -ErrorAction Stop }
   catch { Fail "Could not cache ASUS hardware IDs: $($_.Exception.Message)" }
@@ -717,11 +751,15 @@ function Test-BluetoothTarget($package, $devices) {
       @($devices).Count -ne 1) { return $false }
   $d = $devices[0]
   # A failed device can be missing from Win32_PnPSignedDriver.
-  $generic = $d.Inf -eq 'bth.inf' -or ($d.Service -eq 'BTHUSB' -and $d.Name -eq 'Generic Bluetooth Adapter')
+  $generic = $d.Inf -eq 'bth.inf' -or ($d.Service -eq 'BTHUSB' -and -not $d.Inf)
   return [bool]($d.Present -eq $true -and $d.Problem -eq 43 -and $d.Class -eq 'Bluetooth' -and
     $d.Id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\b' -and
-    ($d.Service -eq 'BTHUSB' -or $d.Inf -eq 'bth.inf') -and
-    ($d.Provider -match '^Microsoft\b' -or (-not $d.Provider -and $generic)))
+    $generic -and (-not $d.Provider -or $d.Provider -match '^Microsoft\b'))
+}
+
+function Get-BluetoothTarget($package) {
+  $radios = @(Get-DeviceInventory | Where-Object { Test-BluetoothTarget $package @($_) })
+  if ($radios.Count -eq 1) { return $radios[0] }
 }
 
 $script:AsusStatus = $null
@@ -766,7 +804,10 @@ function Get-AsusStatus([switch]$AllCandidates) {
 function Get-AsusPending {
   # Reporting needs one row per device group. Installation must retain other
   # applicable packages in case the preferred package fails.
-  @(Get-AsusStatus -AllCandidates | Where-Object { $_.Status -in 'update', 'missing', 'unknown', 'repair' } |
+  @(Get-AsusStatus -AllCandidates | Where-Object {
+    $_.Status -in 'update', 'missing', 'unknown', 'repair' -or
+      ($_.Status -eq 'notpc' -and $_.Package.Category -eq 'Bluetooth' -and (Get-BluetoothTarget $_.Package))
+  } |
     Sort-Object Want -Descending | ForEach-Object { $_.Package })
 }
 
@@ -796,40 +837,51 @@ function Get-WindowsUpdates {
   Select-WindowsUpdates $result.Updates
 }
 
-function Test-SkipDisplayUpdate($offer, $mainVendor) {
-  # An update bundle installs as a unit. Its outer title can omit the GPU.
+function Test-SkipDisplayUpdate($offer, $mainVendor, $gpuIds) {
+  # Software-classified bundles can contain drivers. WUA installs the
+  # bundle as a unit, so inspect its children before trusting its type.
   foreach ($child in $offer.BundledUpdates) {
-    if (Test-SkipDisplayUpdate $child $mainVendor) { return $true }
+    if (Test-SkipDisplayUpdate $child $mainVendor $gpuIds) { return $true }
   }
-
-  # WUA can omit the class or manufacturer. Check the package title and
-  # PCI ID even while Windows is using Microsoft Basic Display Adapter.
+  if ($offer.Type -eq 1) { return $false }
   $class = "$($offer.DriverClass)".Trim()
-  # HDMI audio can share the GPU vendor and include "Display Audio" in its name.
-  if ($class -in 'MEDIA','AudioEndpoint','Monitor') { return $false }
+  if ($class -in 'MEDIA','AudioEndpoint','Monitor','System','Net','Bluetooth','Firmware','USB') { return $false }
   if (-not $class -and $offer.Title -match '\b(Audio|MEDIA|Monitor)\b') { return $false }
-  $amdId = $offer.DriverHardwareID -match '^PCI\\VEN_1002(&|$)'
-  $display = $class -match '^(Display( adapters?)?|Grafikkarten?|\{4d36e968-e325-11ce-bfc1-08002be10318\})$' -or
-             $offer.Title -match '\b(Display|Grafikkarten?)\b'
-  if (-not $display) {
-    return [bool](-not $class -and ($amdId -or "$($offer.DriverModel) $($offer.Title)" -match '\bRadeon\b'))
+  $id = "$($offer.DriverHardwareID)".Trim()
+  $text = "$($offer.DriverManufacturer) $($offer.DriverProvider) $($offer.Title) $($offer.DriverModel)"
+  $pci = if ($id -match '^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})\b') { $Matches[1] }
+  $amdId = $id -match '^PCI\\VEN_1002(&|$)'
+  $amd = $amdId -or $text -match '\b(Advanced Micro Devices|AMD|ATI|Radeon)\b'
+  $display = ($pci -and $gpuIds -contains $pci) -or $id -match '&CC_03[0-9a-f]{2,4}\b' -or
+             $class -match '^(Display( adapters?)?|Grafikkarten?|\{4d36e968-e325-11ce-bfc1-08002be10318\})$' -or
+             $text -match '\b(Display|Grafikkarten?|Radeon)\b'
+  if ($amd -and ($display -or ($amdId -and -not $class))) { return $true }
+  if (-not $display) { return $false }
+  if ($mainVendor -eq 'NVIDIA') { return ($id -match '^PCI\\VEN_10DE\b' -or $text -match '\bNVIDIA\b') }
+  # Do not let an unidentified display offer replace the primary Radeon.
+  return ($mainVendor -eq 'AMD' -and $id -notmatch '^PCI\\VEN_(8086|10DE)\b' -and $text -notmatch '\b(Intel|NVIDIA)\b')
+}
+
+function Test-ExcludedDriver($offer) {
+  if ($offer.Type -eq 2 -and ($nodrivers -or $offer.DriverClass -eq 'Firmware')) { return $true }
+  foreach ($child in $offer.BundledUpdates) {
+    if (Test-ExcludedDriver $child) { return $true }
   }
-  # AMD packages can cover both adapters. Never accept one just because
-  # WUA lists the iGPU, even on a system with a different primary vendor.
-  if ($mainVendor -eq 'AMD' -or $amdId -or
-      "$($offer.DriverManufacturer) $($offer.DriverProvider) $($offer.Title) $($offer.DriverModel)" -match
-        '\b(Advanced Micro Devices|AMD|ATI|Radeon)\b') { return $true }
-  return [bool]($mainVendor -eq 'NVIDIA' -and $offer.DriverManufacturer -match '^NVIDIA\b')
+  return $false
 }
 
 function Select-WindowsUpdates($offers) {
-  $mainVendor = Get-MainGpuVendor
+  $cards = @(Get-Gpus)
+  $mainVendor = Get-MainGpuVendor $cards
+  $gpuIds = @($cards | ForEach-Object {
+    if ($_.Id -match '^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})\b') { $Matches[1] }
+  })
   $drivers = [ordered]@{}
   $hardware = $null
   foreach ($u in $offers) {
     if ($u.BrowseOnly) { continue }
-    if ($u.Type -eq 2 -and ($nodrivers -or $u.DriverClass -eq 'Firmware')) { continue }
-    if ($u.Type -eq 2 -and (Test-SkipDisplayUpdate $u $mainVendor)) {
+    if (Test-ExcludedDriver $u) { continue }
+    if (Test-SkipDisplayUpdate $u $mainVendor $gpuIds) {
       if ($Mode -eq 'apply') { Info "Skipping Windows Update display driver: $($u.Title)" }
       continue
     }
@@ -882,10 +934,10 @@ function Test-RebootPending {
 
 # Apps ---------------------------------------------------------------------
 function Test-CorsairMemory {
-  # Some boards expose a vendor code instead of the name, but keep the kit number.
+  # SMBIOS can expose a vendor code. Use known RGB kit families, never
+  # infer lighting from the manufacturer alone (CMK Vengeance is non-RGB).
   foreach ($stick in (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)) {
-    if ($stick.Manufacturer -match '^\s*Corsair\b' -or
-        $stick.PartNumber -match '^\s*CM[A-Z0-9]{1,5}\d+GX[345]') { return $true }
+    if ($stick.PartNumber -match '^\s*CM(H|T|P|W|N|R)\d+GX[45]M\d+') { return $true }
   }
   return $false
 }
@@ -958,16 +1010,28 @@ function Get-GraphicsPreference($value, $on, $minimum) {
   return 'disabled'
 }
 function Show-GraphicsPreference($name, $state) {
-  switch ($state) {
-    'enabled' { Setting "$name preference enabled" { $true } }
-    'disabled' { Setting "$name preference enabled" { $false } }
-    'unsupported' { Note "$name unavailable on this Windows build" }
-    default {
-      if ($DoTweaks) { Unverified "$name uses a Windows default. Check Graphics settings." }
-      else { Note "$name uses a Windows default. Check Graphics settings." }
+  Note "$name preference: $state (managed in Windows Graphics settings)"
+}
+
+function Reset-GraphicsPreferences {
+  if (-not (Test-DesktopOwner)) { throw 'Run this from your signed-in administrator account.' }
+  # Earlier releases did not save previous settings. Only clear the enabled
+  # values they wrote. Keep explicit Off values and unrelated DirectX entries.
+  if ((Get-Reg $RegGfx 'HwSchMode') -eq 2) {
+    Remove-ItemProperty -LiteralPath $RegGfx -Name HwSchMode -ErrorAction Stop
+  }
+  $name = 'DirectXUserGlobalSettings'
+  $raw = Get-Reg $RegDxUser $name
+  if ($raw) {
+    $remaining = @($raw.Split(';') | Where-Object { $_ -notmatch '^(SwapEffectUpgradeEnable|VRROptimizeEnable)=1$' }) -join ';'
+    if ($remaining -cne $raw) {
+      if ($remaining.Trim(';')) { Set-ItemProperty -LiteralPath $RegDxUser -Name $name -Value $remaining -ErrorAction Stop }
+      else { Remove-ItemProperty -LiteralPath $RegDxUser -Name $name -ErrorAction Stop }
     }
   }
+  Info 'Enabled graphics overrides cleared. Restart Windows for changes to take effect.'
 }
+
 function Test-MouseAccelOff { (Get-Reg $RegMouse 'MouseSpeed') -eq '0' -and (Get-Reg $RegMouse 'MouseThreshold1') -eq '0' -and (Get-Reg $RegMouse 'MouseThreshold2') -eq '0' }
 function Test-DvrOff { (Get-Reg $RegDvr1 'GameDVR_Enabled') -eq 0 -and (Get-Reg $RegDvr2 'AppCaptureEnabled') -eq 0 }
 function Get-ActivePlan { if ((powercfg /getactivescheme) -match '([0-9a-f]{8}-[0-9a-f-]{27})') { $Matches[1] } }
@@ -1090,10 +1154,8 @@ function Report([switch]$BeforeSetup) {
       'AMD' {
         $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
         Show-AmdDisplays $new
-        if (-not (Test-AmdSoftware)) {
-          if ($noapps) { Note 'Driver-only Radeon installation allowed by -noapps.' }
-          else { Absent 'AMD Software: Adrenalin Edition (select Default in the AMD installer)' }
-        }
+        if ($noapps) { Note 'Driver-only Radeon check. Adrenalin is optional with -noapps.' }
+        elseif (-not (Test-AmdSoftware)) { Absent 'AMD Software: Adrenalin Edition (select Default in the AMD installer)' }
         elseif (-not (Get-AmdSoftwareInstalled)) {
           Unverified "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
         } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
@@ -1129,6 +1191,10 @@ function Report([switch]$BeforeSetup) {
             'unknown' { Unverified "$name $($s.Want) (no hardware ids from ASUS, the setup run checks it)" }
           }
         }
+        if (-not @($st | Where-Object { $_.Status -eq 'repair' }).Count -and
+            @(Get-DeviceInventory | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Problem -eq 43 }).Count) {
+          Unverified 'Bluetooth Code 43. Check Device Manager for the active driver and hardware ID.'
+        }
         $notPc = @($st | Where-Object { $_.Status -eq 'notpc' }).Count
         if ($notPc) { Note "$notPc ASUS package(s) are for hardware this PC doesn't have" }
       }
@@ -1147,7 +1213,7 @@ function Report([switch]$BeforeSetup) {
           $version = ConvertTo-Version $plugin.DisplayVersion
           if ($plugin -and -not $version) { Unverified "$($CorsairAura.Name) version unknown" }
           else { Compare-Version $CorsairAura.Name $version $CorsairAura.Version }
-        } else { Note 'No Corsair RAM detected. Skipping the Aura Sync memory plugin.' }
+        } else { Note 'No recognized Corsair RGB kit. See the guide for manual Aura Sync setup.' }
       }
     }
     if ($magician -or -not $BeforeSetup) {
@@ -1245,7 +1311,8 @@ In this order, skipping everything that is already up to date:
   - Finish Windows system updates first. Check again after each round.
     Eligible drivers follow. Firmware-class updates, feature upgrades,
     optional updates, AMD display drivers (including integrated graphics)
-    and primary NVIDIA display drivers stay out of every round.
+    and primary NVIDIA display drivers stay out of every round. Setup also
+    skips bundles containing an excluded driver.
     Use -nodrivers to skip drivers or -noupdate to skip Windows
     Update and script-initiated restarts. The final report scans again.
     Setup waits up to an hour per busy period and retries failed scans for
@@ -1254,12 +1321,15 @@ In this order, skipping everything that is already up to date:
     separate limits of three failed downloads and two install attempts.
     Setup checks the task, trigger, account and command before restarting.
     Save work. Press P during the 60-second countdown to postpone a restart.
-    -norestart disables the script's update and driver restart countdowns.
+    -norestart disables all scripted restart countdowns.
     Vendor installers can request or start restarts themselves. Sign back in
     with the same administrator account and approve UAC. Keep this folder
     in place. Setup retains its sign-in task and windows-setup-resume.json
-    through driver setup, then removes both before installing apps.
-    The file records a Bluetooth repair attempt to avoid a restart loop.
+    through app installation, then removes both. The file records one
+    Bluetooth repair attempt and at most one WinGet restart per package.
+    After a restart, setup checks the app again before trying to install it.
+    Rerun the same command to restore a missing or expired task from the
+    saved progress. A changed or disabled task requires manual review.
     If interrupted, use the same flags. If a driver cannot be verified,
     inspect it before cancelling recovery and starting a new attempt.
     Run windows-setup.cmd -cancelresume here to cancel a pending resume.
@@ -1298,7 +1368,7 @@ In this order, skipping everything that is already up to date:
       Follow the Armoury Crate installer. Skip Aura Creator if you do not
       need it. Update in Armoury Crate. To remove it, use the uninstall tool:
       $ArmouryPage
-      With Corsair RAM, follow the separate RGB Memory Plugin installer,
+      For recognized Corsair RGB kits, follow the memory plugin installer,
       even if Armoury Crate was already installed. Setup checks the ZIP hash
       and Corsair's signature. It does not install iCUE. After restarting,
       check Armoury Crate > Aura Sync for your memory. Remove the plugin in
@@ -1363,10 +1433,12 @@ installs it silently with ASUS's own install command, but only if:
     or a MediaTek Wi-Fi chip; only the one you have is installed), and
   - the installed driver is older, or is Windows' generic driver.
 For a generic USB Bluetooth adapter with Code 43, setup tries PnPUtil once
-with a single Bluetooth INF. The hardware ID must match both the ASUS package
-and the INF exactly. Setup checks the catalog signature and skips ambiguous
-matches. It verifies the same adapter and signed vendor driver after install
-or restart. Use -nodrivers to skip recovery. For rollback, open Device
+with a single Bluetooth INF in the verified ASUS archive. If ASUS omits
+a model from its setup list, setup checks the INF for a matching USB ID
+and interface. It checks the catalog signature and skips ambiguous matches.
+After install or restart, setup checks the same adapter, driver signature,
+provider, version and published INF checksum. Check pairing in Windows.
+Use -nodrivers to skip recovery. For rollback, open Device
 Manager > Bluetooth > adapter > Properties > Driver > Roll Back Driver.
 Left out on purpose: chipset (comes from AMD directly and is newer), GPU
 drivers, BIOS, RAID, and the ASUS utilities (Armoury Crate, AI Advisor).
@@ -1408,16 +1480,18 @@ NVIDIA (NVIDIA App and NVIDIA Control Panel):
   - Instant replay / recording: NVIDIA App overlay (Alt+Z).
 AMD (AMD Software):
   - Setup checks the provider, signature and loaded version per adapter.
-    Setup verifies the Adrenalin app and the same primary adapter after
-    installation. Use -noapps to allow a driver-only setup. Compare loaded
-    driver versions with AMD release notes when available.
+    After downloading, setup rechecks the primary GPU, driver version and
+    Windows Update activity. Resolve device errors before trying again.
+    Setup verifies the same primary adapter and Adrenalin version after
+    installation. Adding the app can leave a healthy driver unchanged.
+    With -noapps, only the driver matters. Choose Driver Only if wanted.
     Check unlisted versions in AMD Software and Device Manager.
     A missing secondary iGPU alone never triggers another full install.
     Check any unresolved iGPU in Device Manager after restarting.
     Setup leaves Windows Update policies alone. Windows can still install
     drivers independently, including while setup waits for a restart.
-  - FreeSync on (Display tab), Radeon Anti-Lag on, Radeon Chill off for testing.
-  - HYPR-RX profile for a quick "everything on" setup, or set per game.
+  - If a display driver times out, leave tuning at defaults. Check Device
+    Manager and Reliability Monitor (perfmon /rel) before another install.
 Both: Settings > Display > Advanced display: pick the highest refresh rate.
 The report shows the refresh rate the display runs at now.
 
@@ -1461,21 +1535,22 @@ Dev tools (-dev):
 8. GAMING SETTINGS (-tweaks) AND HOW TO UNDO THEM
 -------------------------------------------------
 Gaming settings require -tweaks and the signed-in desktop account.
-Missing graphics preferences are reported as Windows defaults. Setup sets
-explicit preferences on eligible Windows builds. Verify GPU and monitor
-support in Graphics settings. A saved preference alone cannot prove support.
+Setup leaves GPU scheduling, windowed optimizations and variable refresh rate
+alone. Check these under Settings > System > Display > Graphics.
+To remove enabled overrides used by older releases, run this by itself:
+  windows-setup.cmd -resetgraphics
+This clears enabled GPU scheduling for the PC and the two enabled DirectX
+preferences for your account. Earlier versions did not save previous values.
+Manually enabled overrides can look identical and will also be cleared.
+Explicit Off values and other settings stay. Restart Windows. To re-enable
+a preference, use Graphics settings.
   Game Mode on
       Settings > Gaming > Game Mode.
-  Hardware-accelerated GPU scheduling on (needs a reboot)
-      Settings > System > Display > Graphics > Advanced graphics settings.
-      Needed for DLSS Frame Generation.
-  Optimizations for windowed games + Variable refresh rate on
-      Settings > System > Display > Graphics > Advanced graphics settings.
-      Gives windowed/borderless DX10/11 games the low latency of full screen.
   Background game recording off (Game Bar and its overlay stay)
       Settings > Gaming > Captures > "Record what happened".
   Mouse acceleration off ("Enhance pointer precision", after sign-out)
-      Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointer Options.
+      Settings > Bluetooth & devices > Mouse > Additional mouse settings
+      > Pointer Options.
   Fast Startup off
       Control Panel > Power Options > Choose what the power buttons do.
       Fast Startup is half-hibernation: drivers do not fully reload on shutdown
@@ -1549,7 +1624,7 @@ function New-UpdateProgress {
   [pscustomobject]@{
     Rounds = 0; Restarts = 0; Tried = @(); Boot = ''; Owner = ''; Options = ''
     RunId = [guid]::NewGuid().ToString('N'); Waiting = $false
-    Driver = ''; Target = ''; PreviousDisplays = @(); TargetVersions = @()
+    Driver = ''; Target = ''; TaskKey = $ResumeTask; WinGetRestarts = @(); PreviousDisplays = @(); TargetVersions = @()
     HadAdrenalin = $false
     DownloadFailures = @()
   }
@@ -1700,10 +1775,29 @@ function Remove-UpdateResume {
 function Read-UpdateProgress([switch]$Inspect) {
   $saved = Get-Content -LiteralPath $ResumeFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
   if ($saved.Owner -ne $ResumeOwner -or $saved.Options -ne $SetupOptions -or
+      ($saved.TaskKey -and $saved.TaskKey -ne $ResumeTask) -or
       "$($saved.Restarts)" -notmatch '^[0-6]$' -or "$($saved.Rounds)" -notmatch '^([0-9]|1[012])$' -or
       $saved.RunId -notmatch '^[a-f0-9]{32}$' -or $saved.Waiting -isnot [bool] -or
       $saved.Driver -notin '', 'chipset', 'graphics' -or -not $saved.Boot -or $null -eq $saved.Tried) {
     throw 'Resume details differ. Use the same account and flags or run -cancelresume.'
+  }
+  if ($saved.Driver -and -not ($saved.Target -as [version])) { throw 'Invalid driver checkpoint.' }
+  if ($saved.Driver -eq 'graphics' -and (-not $saved.PreviousDisplays -or
+      ($saved.PreviousAdrenalin -and -not ($saved.PreviousAdrenalin -as [version])) -or
+      @($saved.TargetVersions | Where-Object { -not ($_ -as [version]) }).Count -or
+      @($saved.PreviousDisplays | Where-Object { $_.Version -and -not ($_.Version -as [version]) }).Count -or
+      @($saved.PreviousDisplays | Where-Object { $_.Id -notmatch '^PCI\\VEN_1002&DEV_[0-9A-F]{4}\b' }).Count)) {
+    throw 'Invalid Radeon checkpoint.'
+  }
+  if ($saved.PSObject.Properties['HadAdrenalin'] -and $saved.HadAdrenalin -isnot [bool]) {
+    throw 'Invalid Adrenalin checkpoint.'
+  }
+  if ($saved.BluetoothAttempt -and ($saved.BluetoothAttempt.Id -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\b' -or
+      -not ($saved.BluetoothAttempt.Version -as [version]))) { throw 'Invalid Bluetooth checkpoint.' }
+  if ($saved.PSObject.Properties['WinGetRestarts'] -and
+      ($saved.WinGetRestarts -isnot [array] -or $saved.WinGetRestarts.Count -gt 6 -or
+       @($saved.WinGetRestarts | Where-Object { $_ -notmatch '^[a-z0-9._-]+$' }).Count)) {
+    throw 'Invalid WinGet restart history.'
   }
   if (-not $Inspect -and $saved.Waiting -and $saved.Boot -eq (Get-BootStamp)) {
     throw 'Still waiting for a restart. Restart Windows and sign in again.'
@@ -1712,7 +1806,7 @@ function Read-UpdateProgress([switch]$Inspect) {
     # Old checkpoints cannot prove a new app installation.
     $saved | Add-Member -NotePropertyName HadAdrenalin -NotePropertyValue $true
   }
-  foreach ($field in 'DownloadFailures','PreviousDisplays','TargetVersions') {
+  foreach ($field in 'DownloadFailures','PreviousDisplays','TargetVersions','WinGetRestarts') {
     if (-not $saved.PSObject.Properties[$field]) {
       $saved | Add-Member -NotePropertyName $field -NotePropertyValue @()
     }
@@ -1730,7 +1824,7 @@ function Test-ResumeAccount($user) {
     return ([Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value -eq $ResumeOwner)
   } catch { return $false }
 }
-function Test-ResumeReady($progress) {
+function Test-ResumeReady($progress, [switch]$IgnoreExpiry) {
   if (-not (Test-Path -LiteralPath $ResumeFile -PathType Leaf)) { return $false }
   $saved = Read-UpdateProgress -Inspect
   $task = Get-ResumeTask
@@ -1748,7 +1842,9 @@ function Test-ResumeReady($progress) {
   try {
     $now = [datetimeoffset]::Now
     if ($trigger.StartBoundary -and [datetimeoffset]$trigger.StartBoundary -gt $now) { return $false }
-    return ([datetimeoffset]$trigger.EndBoundary -gt $now.AddMinutes(10))
+    if (-not $trigger.EndBoundary) { return $false }
+    $end = [datetimeoffset]$trigger.EndBoundary
+    return ($IgnoreExpiry -or $end -gt $now.AddMinutes(10))
   } catch { return $false }
 }
 
@@ -1765,7 +1861,7 @@ function Save-UpdateProgress($progress, [switch]$Create) {
   }
 }
 
-function Register-UpdateResume($progress, [switch]$Checkpoint) {
+function Register-UpdateResume($progress, [switch]$Checkpoint, [switch]$Recover) {
   $ErrorActionPreference = 'Stop'
   if (-not (Test-DesktopOwner)) { throw 'Run setup from your own signed-in administrator account to resume.' }
   if (-not $Checkpoint) {
@@ -1774,11 +1870,29 @@ function Register-UpdateResume($progress, [switch]$Checkpoint) {
   }
   $progress.Waiting = -not $Checkpoint
   $progress.Boot = Get-BootStamp
-  if ($progress.Owner) {
-    if (-not (Test-ResumeReady $progress)) { throw 'Resume cancelled or unavailable. Check Task Scheduler.' }
-    Save-UpdateProgress $progress
-    return
+  $existing = [bool]$progress.Owner
+  if ($existing) {
+    if (Test-ResumeReady $progress) {
+      Save-UpdateProgress $progress
+      return
+    }
+    # Only a manual relaunch can recover a missing or expired task. Never
+    # recreate a task during a countdown or after explicit cancellation.
+    if (-not $Recover -or -not $Checkpoint -or $resume -or
+        -not (Test-Path -LiteralPath $SetupScript -PathType Leaf)) {
+      throw 'Resume cancelled or unavailable. Check Task Scheduler.'
+    }
+    $saved = Read-UpdateProgress -Inspect
+    if ($saved.RunId -ne $progress.RunId -or $saved.TaskKey -ne $ResumeTask) {
+      throw 'Resume state changed or belongs to an older setup folder. Check the original task before retrying.'
+    }
+    if (Get-ResumeTask) {
+      if (-not (Test-ResumeReady $progress -IgnoreExpiry)) { throw 'Resume task changed. Inspect Task Scheduler.' }
+      Unregister-ScheduledTask -TaskName $ResumeTask -TaskPath '\' -Confirm:$false -ErrorAction Stop
+    }
+    Info 'Restoring the sign-in task from validated setup progress.'
   }
+  $progress | Add-Member -NotePropertyName TaskKey -NotePropertyValue $ResumeTask -Force
   $progress.Owner = $ResumeOwner
   $progress.Options = $SetupOptions
   $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument (Get-ResumeArguments)
@@ -1788,11 +1902,11 @@ function Register-UpdateResume($progress, [switch]$Checkpoint) {
   $trigger.Delay = 'PT30S'
   $trigger.EndBoundary = (Get-Date).AddDays(7).ToString('s')
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 5)
-  Save-UpdateProgress $progress -Create
+  Save-UpdateProgress $progress -Create:(-not $existing)
   try {
     Register-ScheduledTask -TaskName $ResumeTask -TaskPath '\' -Description $ResumeDescription -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null
   } catch {
-    Remove-Item -LiteralPath $ResumeFile -Force -ErrorAction SilentlyContinue
+    if (-not $existing) { Remove-Item -LiteralPath $ResumeFile -Force -ErrorAction SilentlyContinue }
     throw
   }
 }
@@ -1860,6 +1974,11 @@ $script:KeepDownloads = $false
 $logging = $false
 try {
 $pendingResume = Test-Path -LiteralPath $ResumeFile -PathType Leaf
+if ($resetgraphics) {
+  if ($pendingResume) { throw 'Finish or cancel pending setup before resetting graphics.' }
+  Reset-GraphicsPreferences
+  exit 0
+}
 if ($resume -and -not $pendingResume) {
   try { Remove-UpdateResume } catch { Write-Error $_ }
   Write-Error 'Resume file missing. Start setup manually.'
@@ -1869,7 +1988,7 @@ try { Start-Transcript -Path $LogFile -Append:$pendingResume -Force -ErrorAction
 try {
   if ($pendingResume) {
     $progress = Read-UpdateProgress
-    Register-UpdateResume $progress -Checkpoint
+    Register-UpdateResume $progress -Checkpoint -Recover:(-not $resume)
     Info "Continuing after restart $($progress.Restarts)."
   } else { $progress = New-UpdateProgress }
   if (-not $noupdate) {
@@ -1948,8 +2067,30 @@ function Invoke-Installer($file, $arguments, $workDir, $timeoutSec = 1800, [swit
 # Only support explicit USB models in the manufacturer's x64 sections.
 # PnPUtil /install can update every matching device, including siblings
 # outside the list in AsusSetup.ini. Reject ambiguous or broader models.
+function Get-BluetoothProvider($name) {
+  # Only normalize common suffixes. Never accept a different vendor.
+  ("$name" -replace '(?i)[,\s]+(Inc|Corp|Corporation|Ltd)\.?$', '').Trim()
+}
+
+# USB devices normally expose both forms. Never discard an interface or
+# manufacture a revision when Windows only reports the shorter form.
+function Get-BluetoothIds($ids) {
+  foreach ($id in $ids) {
+    if (-not $id) { continue }
+    $id
+    if ($id -match '&REV_[0-9A-F]{4}(?=&MI_|$)') { $id -replace '&REV_[0-9A-F]{4}(?=&MI_|$)', '' }
+  }
+}
+
 function Get-BluetoothInf($dir, $target, $ids, $want) {
-  $exact = @($target.Hw | Where-Object { $ids -contains $_ })
+  # Some ASUS INIs omit models or list only a revision-specific alias.
+  # Respect any listed interface/revision for this VID/PID. Always require
+  # an exact Windows hardware ID in the signed INF itself.
+  if ($target.Id -notmatch '^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})\b') { return }
+  $baseId = $Matches[1]
+  $listed = @($ids | Where-Object { $_ -eq $baseId -or $_ -like "$baseId&*" })
+  $exact = @(Get-BluetoothIds $target.Hw | Where-Object { $_ -eq $baseId -or $_ -like "$baseId&*" })
+  if ($listed.Count -and -not @($exact | Where-Object { $listed -contains $_ }).Count) { return }
   if (-not $exact.Count -or -not $want) { return }
   foreach ($inf in Get-ChildItem -LiteralPath $dir -Filter '*.inf' -Recurse -File -ErrorAction Stop) {
     $sections = @{}
@@ -1968,6 +2109,16 @@ function Get-BluetoothInf($dir, $target, $ids, $want) {
     }
     if ($version.Class -ne 'Bluetooth' -or $version.ClassGuid -ne '{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}' -or
         (ConvertTo-Version ($version.DriverVer -split ',')[-1]) -ne $want) { continue }
+    $provider = $version.Provider
+    if ($provider -match '^%([^%]+)%$') {
+      $key = [regex]::Escape($Matches[1])
+      $provider = $null
+      foreach ($line in $sections['Strings']) {
+        if ($line -match "^$key\s*=\s*(.+)$") { $provider = $Matches[1].Trim('"'); break }
+      }
+    }
+    $provider = Get-BluetoothProvider $provider
+    if (-not $provider -or $provider -match '^Microsoft\b') { continue }
     $catalog = $version['CatalogFile.NTamd64']
     if (-not $catalog) { $catalog = $version.CatalogFile }
     if ($catalog -notmatch '^[\w.-]+\.cat$') { continue }
@@ -1990,13 +2141,30 @@ function Get-BluetoothInf($dir, $target, $ids, $want) {
     }
     if ($unsupported -or -not @($exact | Where-Object { $models -contains $_ }).Count) { continue }
     $others = @(Get-DeviceInventory | Where-Object { $_.Id -ne $target.Id } |
-      ForEach-Object { $_.Hw; $_.Compatible } | Where-Object { $_ -and $models -contains $_ })
+      ForEach-Object { Get-BluetoothIds $_.Hw; Get-BluetoothIds $_.Compatible } | Where-Object { $_ -and $models -contains $_ })
     if ($others.Count) { continue }
     # The ASUS archive hash covers the INF and payload. Windows also checks
     # package membership against the signed catalog when staging the driver.
     $cat = Join-Path $inf.DirectoryName $catalog
-    if ((Get-AuthenticodeSignature -LiteralPath $cat -ErrorAction Stop).Status -eq 'Valid') { $inf }
+    if ((Get-AuthenticodeSignature -LiteralPath $cat -ErrorAction Stop).Status -eq 'Valid') {
+      [pscustomobject]@{
+        Name = $inf.Name; FullName = $inf.FullName; Provider = $provider
+        Hash = (Get-FileHash -LiteralPath $inf.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+        HardwareId = ($exact | Where-Object { $models -contains $_ } | Select-Object -First 1)
+      }
+    }
   }
+}
+
+function Test-BluetoothBinding($device, $attempt) {
+  # Windows publishes third-party INFs as oemNN.inf. Compare file content,
+  # never a filename or command taken from the resume file.
+  if (-not $attempt.Provider -or "$($attempt.InfHash)" -notmatch '^[a-f0-9]{64}$' -or
+      $device.Inf -notmatch '^oem\d+\.inf$' -or
+      (Get-BluetoothProvider $device.Provider) -ne $attempt.Provider) { return $false }
+  $published = Join-Path $env:SystemRoot "INF\$($device.Inf)"
+  try { return (Get-FileHash -LiteralPath $published -Algorithm SHA256 -ErrorAction Stop).Hash -eq $attempt.InfHash }
+  catch { return $false }
 }
 
 function Confirm-BluetoothRecovery($attempt) {
@@ -2008,7 +2176,7 @@ function Confirm-BluetoothRecovery($attempt) {
     $d = Get-DeviceInventory | Where-Object { $_.Id -eq $attempt.Id } | Select-Object -First 1
     if ($d.Present -eq $true -and $d.Class -eq 'Bluetooth' -and $d.Problem -eq 0 -and
         $d.Signed -eq $true -and $d.Provider -and $d.Provider -notmatch '^Microsoft\b' -and
-        $d.Version -ge [version]$attempt.Version) {
+        $d.Version -ge [version]$attempt.Version -and (Test-BluetoothBinding $d $attempt)) {
       Info "Verified Bluetooth adapter: $($d.Name), $($d.Provider) $($d.Version)"
       return
     }
@@ -2016,11 +2184,12 @@ function Confirm-BluetoothRecovery($attempt) {
   Fail 'Bluetooth recovery unverified. Restart and check the adapter in Device Manager before retrying.'
 }
 
-function Invoke-BluetoothRecovery($package, $dir, $ids, $want, $handled, $progress) {
+function Invoke-BluetoothRecovery($package, $dir, $ids, $want, $handled, $progress, [switch]$Probe) {
   # Recheck after the download. Never rely on cached IDs or a device that
   # Windows may have fixed, removed or disabled in the meantime.
   $script:DevInv = $null
   $devices = @(Find-Devices $ids)
+  if ($Probe -and -not $devices.Count) { $devices = @(Get-BluetoothTarget $package) }
   if (-not (Test-BluetoothTarget $package $devices)) {
     Warn 'Bluetooth device changed during setup. Skipping recovery.'
     return $false
@@ -2029,13 +2198,15 @@ function Invoke-BluetoothRecovery($package, $dir, $ids, $want, $handled, $progre
   if ($handled.ContainsKey($target.Id) -or $progress.BluetoothAttempt) { return $false }
   try {
     $infs = @(Get-BluetoothInf $dir $target $ids $want)
+    if ($Probe -and -not $infs.Count) { return $false }
     if ($infs.Count -ne 1) { throw 'No unique, signed Bluetooth INF matched the hardware.' }
   } catch {
     $script:Manual.Add("Bluetooth Code 43: $($_.Exception.Message) Check Device Manager.")
     return $false
   }
   $handled[$target.Id] = $true
-  $attempt = @{ Id = $target.Id; Version = "$want" }
+  if ($Probe) { Save-AsusMetadata $package @($infs[0].HardwareId) $want }
+  $attempt = @{ Id = $target.Id; Version = "$want"; Provider = $infs[0].Provider; InfHash = $infs[0].Hash }
   $progress | Add-Member -NotePropertyName BluetoothAttempt -NotePropertyValue $attempt
   Register-UpdateResume $progress -Checkpoint
   Info "Bluetooth Code 43: installing $($infs[0].Name) $want with PnPUtil."
@@ -2081,13 +2252,14 @@ function Test-AmdCompletion($progress) {
     $chip = Get-AmdChipsetInstalled
     return [bool]($chip -and $chip -ge [version]$progress.Target)
   }
-  $appPresent = Test-AmdSoftware
-  if (-not $noapps -and -not $appPresent) { return $false }
-  $software = Get-AmdSoftwareInstalled
-  if ($software -and $software -lt [version]$progress.Target) { return $false }
-  # The driver may already be current when the installer adds only the app.
-  $addedApp = $appPresent -and $progress.HadAdrenalin -eq $false -and $software -and
-              $software -ge [version]$progress.Target
+  $appChanged = $false
+  if (-not $noapps) {
+    $software = Get-AmdSoftwareInstalled
+    if (-not $software -or $software -lt [version]$progress.Target -or
+        ($progress.PreviousAdrenalin -and $software -lt [version]$progress.PreviousAdrenalin)) { return $false }
+    $previous = $progress.PreviousAdrenalin -as [version]
+    $appChanged = $progress.HadAdrenalin -eq $false -or ($previous -and $software -gt $previous)
+  }
   # Compare the same physical adapters against the release requested before
   # launch. A catalog update between boots must not change the target.
   $release = @{ StoreVersions = @($progress.TargetVersions | Where-Object { $_ } | ForEach-Object { [version]$_ }) }
@@ -2095,11 +2267,14 @@ function Test-AmdCompletion($progress) {
   if (-not $primary.Count -or -not $progress.PreviousDisplays) { return $false }
   foreach ($old in $progress.PreviousDisplays) {
     $now = @($primary | Where-Object { $_.Device.Id -eq $old.Id })
-    if ($now.Count -ne 1 -or $now[0].State -notin 'signed','listed') { return $false }
-    if ($release.StoreVersions.Count -and $now[0].State -ne 'listed') { return $false }
+    if ($now.Count -ne 1 -or $now[0].State -notin 'signed','listed','unlisted') { return $false }
     if ($old.Version -and $old.State -ne 'missing' -and $now[0].Version -lt [version]$old.Version) { return $false }
-    if (-not $addedApp -and $now[0].State -eq 'signed' -and $old.State -ne 'missing' -and
-        "$($now[0].Version)" -eq "$($old.Version)") { return $false }
+    # An app update can leave a healthy driver unchanged. An unlisted
+    # driver branch still needs manual review.
+    $same = $old.Version -and $old.State -in 'listed','signed','unlisted' -and $now[0].Version -eq [version]$old.Version
+    if ($same -and $appChanged) { continue }
+    if ($release.StoreVersions.Count -and $now[0].State -ne 'listed') { return $false }
+    if ($same -and $now[0].State -ne 'listed') { return $false }
   }
   return $true
 }
@@ -2121,26 +2296,37 @@ function Complete-AmdStage($progress) {
     }
     throw "AMD $($progress.Driver) could not be verified. Check the installer and restart. Use -cancelresume before a fresh attempt."
   }
-  Info "Verified AMD $($progress.Driver) installation."
+  if ($progress.Driver -eq 'graphics') {
+    Info 'Verified the signed primary Radeon driver and requested installation mode. Check driver currency in the report.'
+  } else { Info "Verified AMD $($progress.Driver) installation." }
   $progress.Driver = ''
   $progress.Target = ''
   Register-UpdateResume $progress -Checkpoint
 }
 
-function Invoke-AmdInstaller($file, $label, $target, $progress) {
+function Invoke-AmdInstaller($file, $label, $target, $progress, $verifiedDisplays) {
   # Save the stage before launch in case the installer initiates a reboot.
   $progress.Driver = $label
   $progress.Target = "$target"
   if ($label -eq 'graphics') {
-    $progress.HadAdrenalin = [bool](Test-AmdSoftware)
+    $progress.HadAdrenalin = [bool](-not $noapps -and (Test-AmdSoftware))
+    $previous = if ($progress.HadAdrenalin) { Get-AmdSoftwareInstalled }
+    $progress | Add-Member -NotePropertyName PreviousAdrenalin -NotePropertyValue "$previous" -Force
     $release = Get-AmdSoftwareLatest
     $progress.TargetVersions = @($release.StoreVersions | Where-Object { $_ } | ForEach-Object { "$_" })
-    $progress.PreviousDisplays = @(Get-AmdDisplays $release | Where-Object { -not $_.Secondary } | ForEach-Object {
+    if (-not $verifiedDisplays) { $verifiedDisplays = @(Get-AmdDisplays $release) }
+    $progress.PreviousDisplays = @($verifiedDisplays | Where-Object { -not $_.Secondary } | ForEach-Object {
       @{ Id = $_.Device.Id; Version = "$($_.Version)"; State = $_.State }
     })
     if (-not $progress.PreviousDisplays) { throw 'Cannot identify the primary Radeon before installation.' }
   }
   Register-UpdateResume $progress -Checkpoint
+  if ($label -eq 'graphics' -and ((Test-UpdateBusy) -or (Test-RebootPending))) {
+    $progress.Driver = ''
+    $progress.Target = ''
+    Register-UpdateResume $progress -Checkpoint
+    throw 'Windows Update started or needs a restart. Finish servicing Windows before retrying Radeon setup.'
+  }
   $rc = Invoke-Installer $file -Driver
   # Closing a successful chipset install instead of restarting in AMD's
   # window can return 2. Never treat it as a generic success code.
@@ -2173,27 +2359,36 @@ function Invoke-AmdInstaller($file, $label, $target, $progress) {
   return $false
 }
 
-function Invoke-RadeonSetup($progress) {
-  $installed = Test-AmdSoftware
-  $have = Get-AmdSoftwareInstalled
-  $new = Get-AmdSoftwareLatest
-  $displays = @(Get-AmdDisplays $new)
+function Test-RadeonInstall($displays, $new) {
+  $primary = @($displays | Where-Object { -not $_.Secondary })
+  if (-not $primary.Count -or @($primary | Where-Object { $_.State -in 'problem','unsigned','unknown' }).Count) {
+    $script:Manual.Add('Radeon device or driver health is uncertain. Check Device Manager before installing.')
+    return $false
+  }
+  $installed = -not $noapps -and (Test-AmdSoftware)
+  $have = if ($installed) { Get-AmdSoftwareInstalled }
   if (-not (Test-AmdSetupNeeded $displays $installed $have $new)) {
-    if (@($displays | Where-Object { -not $_.Secondary -and $_.State -ne 'listed' }).Count) {
+    if (@($primary | Where-Object { $_.State -ne 'listed' }).Count) {
       Warn 'Primary Radeon version unverified. Check AMD Software before replacing a signed driver.'
-    } elseif ($new -and $have) { Skip "AMD Software: Adrenalin Edition $have" }
-    elseif ($noapps -and -not $installed) { Skip 'Radeon driver present (-noapps)' }
+    } elseif ($noapps) { Skip 'Radeon driver present (-noapps)' }
+    elseif ($have) { Skip "AMD Software: Adrenalin Edition $have" }
     else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
     return $false
   }
-  # Avoid launching an older package when every advertised branch is older.
-  foreach ($display in $displays) {
-    if ($display.Secondary -or $display.State -eq 'missing' -or -not $display.Version) { continue }
+  foreach ($display in $primary) {
+    if ($display.State -eq 'missing' -or -not $display.Version) { continue }
     if ($new.StoreVersions -and -not @($new.StoreVersions | Where-Object { $_ -ge $display.Version }).Count) {
       $script:Manual.Add("Radeon $($display.Version) is newer than all listed drivers. Review $(Get-AmdGpuPage) before replacing it.")
       return $false
     }
   }
+  return $true
+}
+
+function Invoke-RadeonSetup($progress) {
+  $new = Get-AmdSoftwareLatest
+  $displays = @(Get-AmdDisplays $new)
+  if (-not (Test-RadeonInstall $displays $new)) { return $false }
   $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' }
   if (-not $exe -and $new.FallbackUrl) {
     Warn 'Full package unavailable. Trying the same Adrenalin release through AMD Auto-Detect.'
@@ -2204,15 +2399,31 @@ function Invoke-RadeonSetup($progress) {
     $script:Manual.Add('AMD graphics: download AMD Software from the support page and run its installer.')
     return $false
   }
+  # Windows can install a driver independently during a multi-GB download.
+  # Re-evaluate the live adapters, including downgrade guards, before launch.
+  Wait-UpdateIdle
+  if (Test-RebootPending) {
+    Register-UpdateResume $progress
+    Request-UpdateRestart $progress
+    return $true
+  }
+  $fresh = @(Get-AmdDisplays $new)
+  $before = @($displays | Where-Object { -not $_.Secondary } | ForEach-Object { $_.Device.Id } | Sort-Object)
+  $after = @($fresh | Where-Object { -not $_.Secondary } | ForEach-Object { $_.Device.Id } | Sort-Object)
+  if (($before -join '|') -ne ($after -join '|') -or (Get-MainGpuVendor) -ne 'AMD') {
+    $script:Manual.Add('Display adapters changed during download. Check Device Manager before trying again.')
+    return $false
+  }
+  if (-not (Test-RadeonInstall $fresh $new)) { return $false }
   Info "Starting AMD Software: Adrenalin Edition $($new.Version)."
   if ($noapps) { Info 'Follow the installer. Driver Only is allowed with -noapps.' }
   else { Info 'Choose Default installation to include Adrenalin. Leave Factory Reset unchecked.' }
-  return Invoke-AmdInstaller $exe 'graphics' $new.Version $progress
+  return Invoke-AmdInstaller $exe 'graphics' $new.Version $progress $fresh
 }
 
 function Install-CorsairAura {
   if (-not (Test-CorsairMemory)) {
-    Info "No Corsair RAM detected. For manual setup see $($CorsairAura.Page)"
+    Info "No recognized Corsair RGB kit. For manual setup see $($CorsairAura.Page)"
     return
   }
   $name = $CorsairAura.Name
@@ -2274,8 +2485,9 @@ function Install-App($app) {
     Info "updating $($app.Name)"
     & winget upgrade --id $app.Id --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
     $code = $LASTEXITCODE
-    if ($WingetReboot -contains $code) { $script:NeedReboot = $true }
-    elseif ($WingetOk -notcontains $code) { Fail "$($app.Name) did not update (winget code $code)" }
+    $result = Get-WingetResult $code
+    if ($result -eq 'failed') { Fail "$($app.Name) did not update (winget code $code)" }
+    elseif ($result -ne 'done') { Request-WingetRestart $app.Id $result $progress }
     return
   }
   if (-not (Test-Winget)) { Fail "$($app.Name): winget is missing"; return }
@@ -2287,8 +2499,9 @@ function Install-App($app) {
   if ($app.Args) { $a += $app.Args }
   & winget @a
   $code = $LASTEXITCODE
-  if ($WingetOk -contains $code) { return }
-  if ($WingetReboot -contains $code) { $script:NeedReboot = $true; return }
+  $result = Get-WingetResult $code
+  if ($result -eq 'done') { return }
+  if ($result -ne 'failed') { Request-WingetRestart $app.Id $result $progress; return }
   if ($app.Fallback) {
     Warn "winget failed ($code), using the download from the vendor"
     $exe = Get-Installer $app.Fallback.Url $app.Fallback.Signer
@@ -2345,8 +2558,10 @@ if (-not $noapps -or (-not $nodrivers -and ((Get-MainGpuVendor) -eq 'Intel' -or 
       Info 'winget ready'
       if (-not $noupdate -and -not $noapps) {
         & winget upgrade --id Microsoft.AppInstaller --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-        if ($WingetReboot -contains $LASTEXITCODE) { $script:NeedReboot = $true }
-        elseif ($WingetOk -notcontains $LASTEXITCODE -and $LASTEXITCODE -ne 0x8A150014) {
+        $code = $LASTEXITCODE
+        $result = Get-WingetResult $code
+        if ($result -in 'finish','retry','restarting') { Request-WingetRestart 'Microsoft.AppInstaller' $result $progress }
+        elseif ($result -eq 'failed' -and $code -ne 0x8A150014) {
           Warn 'Check App Installer updates in Microsoft Store > Library.'
         }
       }
@@ -2461,13 +2676,18 @@ if (-not $nodrivers) {
         $want = ConvertTo-Version $cfg['Version']
         if (-not $want) { $want = ConvertTo-Version $p.Version }
         if ($ids.Count) { Save-AsusMetadata $p $ids $want }
+        $match = @(Find-Devices $ids)
+        if (-not $match.Count -and $p.Category -eq 'Bluetooth' -and (Get-BluetoothTarget $p)) {
+          if (Invoke-BluetoothRecovery $p $dir $ids $want $handled $progress -Probe) { exit 0 }
+          Remove-Item -LiteralPath $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+          continue
+        }
         if ($ids.Count -eq 0) {
           Info '  no automatic install in this package, skipped'
           $script:Manual.Add("ASUS $($p.Title): install it from $(Get-BoardSupportUrl)")
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
           continue
         }
-        $match = @(Find-Devices $ids)
         if ($match.Count -eq 0) {
           Info '  not for the hardware in this PC'
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
@@ -2535,8 +2755,6 @@ if (-not $nodrivers) {
   }
 }
 
-if ($progress.Owner) { Remove-UpdateResume }
-
 function Install-SelectedApps {
   if ($noapps) { return }
   Step 'Runtimes, launchers and apps'
@@ -2548,6 +2766,7 @@ function Install-SelectedApps {
   if ($magician) { Install-Magician }
 }
 Install-SelectedApps
+if ($progress.Owner) { Remove-UpdateResume }
 
 if ($DoTweaks -or $utc) {
   function Set-Reg($path, $name, $value, $type, $label) {
@@ -2563,24 +2782,6 @@ if ($DoTweaks) {
   Step 'Gaming settings'
   if ((Get-Reg $RegGameBar 'AutoGameModeEnabled') -ne 0) { Skip 'Game Mode on' }
   else { Set-Reg $RegGameBar 'AutoGameModeEnabled' 1 DWord 'Game Mode on' }
-  $hags = Get-GraphicsPreference (Get-Reg $RegGfx 'HwSchMode') 2 19041
-  if ($hags -in 'default','disabled') {
-    $script:NeedReboot = $true
-    Set-Reg $RegGfx 'HwSchMode' 2 DWord 'Hardware-accelerated GPU scheduling preference'
-  } else { Skip "Hardware-accelerated GPU scheduling ($hags)" }
-  $dx = Get-DxSettings
-  $changed = $false
-  $minimum = @{ SwapEffectUpgradeEnable = 22621; VRROptimizeEnable = 18362 }
-  foreach ($key in $minimum.Keys) {
-    if ((Get-GraphicsPreference $dx[$key] 1 $minimum[$key]) -in 'default','disabled') {
-      $dx[$key] = '1'
-      $changed = $true
-    }
-  }
-  if ($changed) {
-    $dxValue = (($dx.Keys | ForEach-Object { "$_=$($dx[$_])" }) -join ';') + ';'
-    Set-Reg $RegDxUser 'DirectXUserGlobalSettings' $dxValue String 'Windowed optimizations and VRR preferences'
-  } else { Skip 'Supported windowed optimizations and VRR preferences' }
   Set-Reg $RegDvr1 'GameDVR_Enabled' 0 DWord 'Background game recording off'
   Set-Reg $RegDvr2 'AppCaptureEnabled' 0 DWord 'Game Bar captures off'
   Set-Reg $RegMouse 'MouseSpeed' '0' String 'Mouse acceleration off (1/3)'

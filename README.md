@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged |
 
 ## Download
 
@@ -172,7 +172,7 @@ this example in PowerShell from the extracted folder.
 .\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
 ```
 
-**Windows Update and driver setup can restart the PC automatically.** Press **P** during the
+**Windows Update, drivers and WinGet can request automatic restarts.** Press **P** during the
 60-second countdown to postpone. Keep the folder in place. Sign back in with
 the same administrator account and accept UAC after about 30 seconds. Setup
 resumes with your flags. It uses a temporary sign-in task with normal user
@@ -181,7 +181,8 @@ rights and saves no password. Vendor installers may need confirmation.
 Setup installs system updates in rounds, then eligible Windows Update drivers.
 It skips feature upgrades, optional updates, firmware-class drivers
 and primary NVIDIA display drivers. It excludes AMD display drivers for both
-dedicated and integrated graphics, including after restarts. Other eligible
+dedicated and integrated graphics, including after restarts. Setup skips
+bundles containing an excluded driver. Other eligible
 drivers, including AMD system drivers, remain available. Setup waits until
 no eligible updates or restarts are pending before installing vendor drivers
 and applications.
@@ -191,7 +192,10 @@ Setup selects one driver offer per identified device and class per scan.
 Limits are 12 install rounds, six restarts, three failed downloads and two
 install attempts per update revision. Setup checks the task, trigger, account,
 script path and flags before a scripted restart.
-After an interruption run the same command. Resolve persistent failures in
+After an interruption, rerun the same command. With valid progress, a
+manual run can restore a missing or expired task. A disabled or modified task
+needs review. Setup allows one WinGet restart per package and checks the
+app again at sign-in. Resolve persistent failures in
 Settings before using `-cancelresume` to reset recovery. Restart when prompted
 and add `-check` to the original command to verify.
 
@@ -211,12 +215,13 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-check` | Show what is installed, what has a newer version, change nothing (no admin needed) |
 | `-guide` | Only write the guide (no admin needed) |
 | `-noupdate` | Skip the script’s Windows Update rounds and automatic restarts. Windows can still update independently |
-| `-norestart` | Disable scripted update and driver restarts. Resume still runs at sign-in. Vendor installers may initiate their own restarts |
+| `-norestart` | Disable scripted restarts. Resume still runs at sign-in. Vendor installers may initiate their own restarts |
 | `-cancelresume` | Remove the pending sign-in task and progress. Setup rechecks cancellation and servicing activity after the countdown |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers and Bluetooth recovery |
-| `-noapps` | Skip apps including 7-Zip, G HUB, Armoury Crate and Samsung Magician. Allow a driver-only Radeon setup. NVIDIA setup can run interactively |
+| `-noapps` | Skip apps including 7-Zip, G HUB, Armoury Crate and Samsung Magician. Allow driver-only Radeon setup and ignore Adrenalin app updates. NVIDIA setup can run interactively |
 | `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
-| `-tweaks` | From the signed-in desktop account, apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
+| `-tweaks` | Enable Game Mode, disable background recording, mouse acceleration and Fast Startup, and select Balanced on dual-CCD X3D. Leaves GPU scheduling, windowed optimizations and VRR alone |
+| `-resetgraphics` | Run alone to clear enabled overrides used by older releases. Includes identical manual settings. Keeps explicit Off values. Restart afterward |
 | `-gaming` | Also install Epic Games, EA app, Ubisoft Connect, GOG Galaxy |
 | `-hwinfo` | Add HWiNFO through WinGet without the other tuning tools |
 | `-tuning` | Also install MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z |
@@ -228,14 +233,14 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-chrome` | Install Google Chrome through WinGet |
 | `-lghub` | Install Logitech G HUB through WinGet. Follow the installer and update in G HUB |
 | `-magician` | Open Samsung Magician setup if missing. The script checks Samsung’s signature and the installer’s SHA-256 hash |
-| `-armoury` | Install ASUS Armoury Crate through WinGet and offer the Aura Sync memory plugin on systems with Corsair RAM |
+| `-armoury` | Install ASUS Armoury Crate through WinGet and offer the Aura Sync memory plugin for recognized Corsair RGB kits |
 
 Use either browser flag or combine them. Both browsers manage their own
 updates. Setup leaves your default browser unchanged. To choose Firefox,
 open Settings > Apps > Default apps > Firefox and select **Set default**.
 
-With `-armoury`, setup checks the RAM manufacturer and part number. If it detects
-Corsair memory, it opens the [Corsair RGB Memory Plugin for ASUS Aura Sync](https://www.corsair.com/de/de/s/downloads#more-downloads)
+With `-armoury`, setup checks memory part numbers. For recognized Corsair
+RGB kits, it opens the [Corsair RGB Memory Plugin for ASUS Aura Sync](https://www.corsair.com/de/de/s/downloads#more-downloads)
 installer after verifying the ZIP checksum and Corsair's signature. This also
 works if Armoury Crate is already installed. Setup skips plugin version 2.2.115
 or newer and leaves iCUE alone. After restarting, check **Armoury Crate > Aura
@@ -266,9 +271,11 @@ is missing, setup still starts AMD's installer. Choose **Default** and leave
 
 On Windows 11 with a recognized RX 9070 XT, setup prefers AMD's full WHQL
 package for the selected release and can fall back to AMD Auto-Detect.
-If the installed driver is newer than every published version for that
-release, setup asks for manual review. Setup checks the app and the same
-primary adapter after installation, including across restarts. Disabled
+After downloading, setup checks Windows Update activity and the live driver
+again. A device error, an unsigned driver or a driver newer than all listed
+versions requires manual review. Setup checks the app version and the same
+primary adapter after installation, including across restarts. Adding
+Adrenalin can leave a healthy signed driver unchanged. Disabled
 adapters are skipped. A missing secondary iGPU alone never triggers a
 second Adrenalin installation. Check unresolved devices in Device Manager.
 
@@ -304,11 +311,13 @@ gets them straight from ASUS. No DriverHub or Armoury Crate needed.
 - Setup normally runs the silent install command from ASUS.
 - **Bluetooth Code 43** on a generic USB adapter can trigger one recovery
   attempt per setup run, including across restarts. Setup requires an exact
-  hardware ID in both the ASUS package and a single Bluetooth INF with a
-  signed catalog. It skips ambiguous matches and uses PnPUtil without
-  removing devices or forcing a driver. It checks the same adapter for a
-  healthy, signed vendor driver after installation or restart. Verify pairing
-  in Windows. If the error persists, see Device Manager and the setup guide.
+  USB ID and interface match in one Bluetooth INF with a signed catalog in
+  the verified ASUS archive. This also covers models omitted from ASUS's
+  setup list. It skips ambiguous matches and uses PnPUtil without removing
+  devices or forcing a driver. After installation or restart it checks the
+  same adapter, driver health, signature, provider, version and published
+  INF checksum. Verify pairing in Windows. If the error persists, see
+  Device Manager and the setup guide.
 - **Left out:** chipset (installed from AMD directly, which is newer), the GPU
   driver for the CPU's built-in graphics, BIOS, RAID, and utilities such as
   Armoury Crate. Use `-armoury` to install it separately.
@@ -326,8 +335,8 @@ script links to the board's support page instead.
 ## Files the scripts create
 
 The scripts keep their files in their own folders. Windows also uses a temporary
-`PC-Setup-Resume-*` task in Task Scheduler through update and driver restarts. Setup removes
-the task and progress after driver setup or on cancellation. The task expires after
+`PC-Setup-Resume-*` task in Task Scheduler through updates, drivers and apps. Setup removes
+the task and progress after app setup or on cancellation. The task expires after
 seven days. If the folder moved, remove the task whose description shows the
 old path and delete that folder's `windows-setup-resume.json`.
 
@@ -335,7 +344,7 @@ old path and delete that folder's `windows-setup-resume.json`.
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions for `--undo-eac` |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints, adapter versions, prior Adrenalin state and any Bluetooth recovery attempt<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
+| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints, adapter versions, prior Adrenalin state, Bluetooth recovery attempt, task identity and WinGet restart history<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 
