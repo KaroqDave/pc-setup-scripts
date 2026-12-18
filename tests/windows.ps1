@@ -6,6 +6,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
 $names = 'Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+    'Test-BluetoothTarget','Get-BluetoothInf','Confirm-BluetoothRecovery','Invoke-BluetoothRecovery',
     'Test-ResumeAccount','Get-AsusPackages','Get-DeviceInventory','Select-DeviceIds', 'Get-AsusState', 'Save-AsusMetadata', 'ConvertTo-Version',
     'Get-DriverStatus', 'Get-AsusStatus', 'Get-AsusPending', 'Test-AsusOverlap', 'Find-Devices', 'Test-WingetList',
     'Test-App', 'Test-AppUpdate', 'Get-SetupExitCode', 'Install-App', 'Test-DesktopOwner',
@@ -59,6 +60,160 @@ function Test-Catalog {
     }
 }
 Test-Catalog
+
+function Test-BluetoothRecovery {
+    $id = 'USB\VID_13D3&PID_3588&MI_00'
+    $other = 'USB\VID_0489&PID_E11E&MI_00'
+    $pkg = @{ Category='Bluetooth'; File='bt.zip'; Sha256='A'*64; Version='1.1147.0.610' }
+    $want = [version]$pkg.Version
+    $radio = @{ PNPDeviceID="$id\123"; HardwareID=@($id); PNPClass='Bluetooth'; Present=$true
+        Service='BTHUSB'; Name='Generic Bluetooth Adapter'; ConfigManagerErrorCode=43 }
+    $generic = @{ DeviceID=$radio.PNPDeviceID; DriverProviderName='Microsoft'; InfName='bth.inf'
+        IsSigned=$true; DriverVersion='10.0.26100.1' }
+    $vendor = @{ DeviceID=$radio.PNPDeviceID; DriverProviderName='MediaTek'; InfName='oem1.inf'
+        IsSigned=$true; DriverVersion=$pkg.Version }
+    $fixture = @{ Driver=$generic; Launches=0; Failures=0; Restarts=0; Checkpoints=0; Trust='Valid'; Exit=0 }
+    function Get-CimInstance($class) {
+        if ($class -eq 'Win32_PnPSignedDriver') { $fixture.Driver }
+        else { $radio; if ($sibling) { $sibling } }
+    }
+    function Get-AsusPackages { $pkg }
+    function Get-AsusState { $cache }
+    function Get-AuthenticodeSignature($LiteralPath) {
+        Assert-Equal (Split-Path -Leaf $LiteralPath) 'bt.cat'
+        @{ Status=$fixture.Trust }
+    }
+    function Info {}
+    function Warn {}
+    function Fail { $fixture.Failures++ }
+    function Start-Sleep {}
+    function Register-UpdateResume($progress,[switch]$Checkpoint) {
+        Assert-Equal $progress.BluetoothAttempt.Id $radio.PNPDeviceID
+        if ($Checkpoint) { $fixture.Checkpoints++ }
+    }
+    function Request-UpdateRestart { $fixture.Restarts++ }
+    function Invoke-Installer($file,$arguments,$workDir,$timeoutSec,[switch]$Driver) {
+        Assert-Equal (Split-Path -Leaf $file) 'pnputil.exe'
+        Assert-Equal $arguments ('/add-driver "' + $path + '" /install')
+        Assert-Equal $Driver.IsPresent $true
+        $fixture.Launches++
+        Assert-Equal $fixture.Checkpoints $fixture.Launches
+        if ($fixture.Fixed) { $fixture.Driver=$vendor; $radio.ConfigManagerErrorCode=0 }
+        return $fixture.Exit
+    }
+    $script:Manual = New-Object System.Collections.Generic.List[string]
+    $script:DevInv = $null
+    $cache = @{}
+    Assert-Equal (Get-AsusStatus -AllCandidates).Status 'unknown'
+    $cache[$pkg.Sha256] = @{Ids=@($id); Version=$want}
+    Assert-Equal (Get-AsusStatus -AllCandidates).Status 'repair'
+    Assert-Equal @(Get-AsusPending).Count 1
+    $target = Get-DeviceInventory
+    Assert-Equal (Get-DriverStatus @($target) $want).Status 'problem'
+    foreach ($change in @(
+        @{Problem=10}, @{Problem=22}, @{Problem=0}, @{Present=$false}, @{Class='Net'},
+        @{Provider='MediaTek'}, @{Inf='oem1.inf';Service='Other'}, @{Id='PCI\VEN_1002&DEV_7550'}
+    )) {
+        $copy = $target.PSObject.Copy()
+        foreach ($k in $change.Keys) { $copy.$k = $change[$k] }
+        Assert-Equal (Test-BluetoothTarget $pkg @($copy)) $false
+    }
+    Assert-Equal (Test-BluetoothTarget $pkg @($target,$target)) $false
+    $noRecord = $target.PSObject.Copy()
+    $noRecord.Provider = ''
+    $noRecord.Inf = $null
+    Assert-Equal (Test-BluetoothTarget $pkg @($noRecord)) $true
+    $noRecord.Name = 'Vendor radio'
+    Assert-Equal (Test-BluetoothTarget $pkg @($noRecord)) $false
+    $pkg.Category='Wireless'
+    Assert-Equal @(Get-AsusPending).Count 0
+    $pkg.Category='Bluetooth'
+    $hash=$pkg.Sha256
+    $pkg.Sha256=''
+    $pkg.HwIds=@($id)
+    Assert-Equal @(Get-AsusPending).Count 0
+    $pkg.Sha256=$hash
+
+    $root = $env:SystemRoot
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("Bluetooth test " + [guid]::NewGuid())
+    $path = Join-Path $dir 'bt.inf'
+    $text = @"
+[Version]
+Class = Bluetooth
+ClassGuid = {e0cbf06c-cd8b-4647-bb8a-263b43f0f974}
+DriverVer = 06/08/2026,1.1147.0.610
+CatalogFile.NTamd64 = bt.cat
+[Manufacturer]
+%Vendor%=Test,NTamd64.10.0...16299
+[Test.NTamd64.10.0...16299]
+%Name%=Install, $id
+%Other%=Install, $other
+"@
+    try {
+        if (-not $root) { $env:SystemRoot=$dir }
+        [void][IO.Directory]::CreateDirectory($dir)
+        Set-Content -LiteralPath $path -Value $text -Encoding ASCII
+        Assert-Equal @(Get-BluetoothInf $dir $target @('USB\VID_13D3&PID_3588') $want).Count 0
+        Assert-Equal @(Get-BluetoothInf $dir $target @($id) ([version]'1.0')).Count 0
+        foreach ($invalid in @($text.Replace('Bluetooth','MEDIA'), $text.Replace($id,"$id&REV_0001"),
+            $text.Replace('%Name%', ';%Name%'), $text.Replace($other,'USB\Class_E0'))) {
+            Set-Content -LiteralPath $path -Value $invalid -Encoding ASCII
+            Assert-Equal @(Get-BluetoothInf $dir $target @($id) $want).Count 0
+        }
+        Set-Content -LiteralPath $path -Value $text -Encoding Unicode
+        function Try-Recovery {
+            Invoke-BluetoothRecovery $pkg $dir @($id) $want @{} (New-UpdateProgress)
+        }
+        $sibling = @{PNPDeviceID="$other\456"; HardwareID=@($other); ConfigManagerErrorCode=22}
+        Assert-Equal (Try-Recovery) $false
+        $sibling.HardwareID = @()
+        $sibling.CompatibleID = @($other)
+        Assert-Equal (Try-Recovery) $false
+        $sibling = $null
+        $fixture.Trust='NotTrusted'
+        Assert-Equal (Try-Recovery) $false
+        $fixture.Trust='Valid'
+        $extra = Join-Path $dir 'copy.inf'
+        Copy-Item -LiteralPath $path -Destination $extra
+        Assert-Equal (Try-Recovery) $false
+        Remove-Item -LiteralPath $extra
+        Assert-Equal $fixture.Launches 0
+        Assert-Equal $script:Manual.Count 4
+        $state = New-UpdateProgress
+        $fixture.Exit = 3010
+        Assert-Equal (Invoke-BluetoothRecovery $pkg $dir @($id) $want @{} $state) $true
+        Assert-Equal $fixture.Restarts 1
+        $saved = $state | ConvertTo-Json | ConvertFrom-Json
+        Assert-Equal (Invoke-BluetoothRecovery $pkg $dir @($id) $want @{} $saved) $false
+        Assert-Equal $fixture.Launches 1
+        $fixture.Exit = 5
+        Assert-Equal (Try-Recovery) $false
+        Assert-Equal $fixture.Failures 1
+        $fixture.Exit = 0
+        Assert-Equal (Try-Recovery) $false
+        Assert-Equal $fixture.Failures 2
+        $fixture.Fixed = $true
+        Assert-Equal (Try-Recovery) $false
+        Assert-Equal $fixture.Launches 4
+        Assert-Equal $fixture.Failures 2
+        Confirm-BluetoothRecovery $saved.BluetoothAttempt
+        Assert-Equal $fixture.Failures 2
+        Assert-Equal @(Get-AsusPending).Count 0
+        Assert-Equal (Try-Recovery) $false
+        Assert-Equal $fixture.Launches 4
+        $vendor.IsSigned = $false
+        Confirm-BluetoothRecovery $saved.BluetoothAttempt
+        Assert-Equal $fixture.Failures 3
+    } finally {
+        $env:SystemRoot = $root
+        $script:DevInv = $null
+        $script:AsusStatus = $null
+        $script:Manual.Clear()
+        Remove-Item -LiteralPath $dir -Recurse -Force
+    }
+}
+Test-BluetoothRecovery
+
 
 $package = [pscustomobject]@{ File = 'driver.zip'; Version = '2.0'; Sha256 = ('A' * 64) }
 $hardware = 'PCI\VEN_10EC&DEV_8125'

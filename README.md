@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks per device, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -213,7 +213,7 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-noupdate` | Skip the script’s Windows Update rounds and automatic restarts. Windows can still update independently |
 | `-norestart` | Disable scripted update and driver restarts. Resume still runs at sign-in. Vendor installers may initiate their own restarts |
 | `-cancelresume` | Remove the pending sign-in task and progress. Setup rechecks cancellation and servicing activity after the countdown |
-| `-nodrivers` | Skip all driver steps, including Windows Update drivers |
+| `-nodrivers` | Skip all driver steps, including Windows Update drivers and Bluetooth recovery |
 | `-noapps` | Skip apps including 7-Zip, G HUB, Armoury Crate and Samsung Magician. Allow a driver-only Radeon setup. NVIDIA setup can run interactively |
 | `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
 | `-tweaks` | From the signed-in desktop account, apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
@@ -301,7 +301,14 @@ gets them straight from ASUS. No DriverHub or Armoury Crate needed.
   script installs a package only if that hardware is in the PC and the installed
   driver is older or Windows' generic one. For example, if a board can come
   with Realtek or MediaTek Wi-Fi, only the chip you have gets a driver.
-- **How:** silently, with ASUS's own install command from the package.
+- Setup normally runs the silent install command from ASUS.
+- **Bluetooth Code 43** on a generic USB adapter can trigger one recovery
+  attempt per setup run, including across restarts. Setup requires an exact
+  hardware ID in both the ASUS package and a single Bluetooth INF with a
+  signed catalog. It skips ambiguous matches and uses PnPUtil without
+  removing devices or forcing a driver. It checks the same adapter for a
+  healthy, signed vendor driver after installation or restart. Verify pairing
+  in Windows. If the error persists, see Device Manager and the setup guide.
 - **Left out:** chipset (installed from AMD directly, which is newer), the GPU
   driver for the CPU's built-in graphics, BIOS, RAID, and utilities such as
   Armoury Crate. Use `-armoury` to install it separately.
@@ -328,7 +335,7 @@ old path and delete that folder's `windows-setup-resume.json`.
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions for `--undo-eac` |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints, adapter versions and prior Adrenalin state<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
+| Windows | `windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: separate download and install counts, driver checkpoints, adapter versions, prior Adrenalin state and any Bluetooth recovery attempt<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 

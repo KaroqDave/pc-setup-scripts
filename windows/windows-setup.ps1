@@ -5,6 +5,7 @@ Installs: Windows updates in rounds with recovery through driver setup,
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
           that match this PC's hardware, game runtimes, Steam, Battle.net.
           Checks task recovery, device health and Radeon driver changes.
+          Tries a matching ASUS driver for generic USB Bluetooth Code 43.
           See the BIOS checklist.
           Skips AMD display drivers in all Windows Update rounds, including
           integrated graphics. Rechecks eligible updates at the end.
@@ -668,12 +669,14 @@ function Get-DeviceInventory {
   if ($null -ne $script:DevInv) { return $script:DevInv }
   $drv = @{}
   Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop | ForEach-Object {
-    if ($_.DeviceID) { $drv[$_.DeviceID] = [pscustomobject]@{ Version = (ConvertTo-Version $_.DriverVersion); Provider = "$($_.DriverProviderName)"; Signed = $_.IsSigned } } }
+    if ($_.DeviceID) { $drv[$_.DeviceID] = [pscustomobject]@{ Version = (ConvertTo-Version $_.DriverVersion); Provider = "$($_.DriverProviderName)"; Signed = $_.IsSigned; Inf = $_.InfName } } }
   $script:DevInv = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.Present -ne $false -and $_.ConfigManagerErrorCode -ne 45 } | ForEach-Object {
     $d = $drv[$_.PNPDeviceID]
     [pscustomobject]@{
       Id = $_.PNPDeviceID; Name = "$($_.Name)"
-      Problem = $_.ConfigManagerErrorCode; Signed = $d.Signed
+      Problem = $_.ConfigManagerErrorCode; Signed = $d.Signed; Inf = $d.Inf
+      Class = $_.PNPClass; Service = $_.Service; Present = $_.Present
+      Compatible = $_.CompatibleID  # Only to exclude siblings from Bluetooth recovery.
       Hw = @(@($_.HardwareID) | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
       Version = $(if ($d) { $d.Version } else { $null }); Provider = $(if ($d) { $d.Provider } else { '' }) } })
   return $script:DevInv
@@ -707,6 +710,20 @@ function Get-DriverStatus($devices, $want) {
   [pscustomobject]@{ Status = $status; Have = $have; Detail = ($issues -join ', ') }
 }
 
+# Do not generalize a Code 43 to "missing". A working vendor driver can
+# report a hardware fault too. Identify Windows' USB stack across languages.
+function Test-BluetoothTarget($package, $devices) {
+  if ($package.Category -ne 'Bluetooth' -or $package.Sha256 -notmatch '^[a-f0-9]{64}$' -or
+      @($devices).Count -ne 1) { return $false }
+  $d = $devices[0]
+  # A failed device can be missing from Win32_PnPSignedDriver.
+  $generic = $d.Inf -eq 'bth.inf' -or ($d.Service -eq 'BTHUSB' -and $d.Name -eq 'Generic Bluetooth Adapter')
+  return [bool]($d.Present -eq $true -and $d.Problem -eq 43 -and $d.Class -eq 'Bluetooth' -and
+    $d.Id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\b' -and
+    ($d.Service -eq 'BTHUSB' -or $d.Inf -eq 'bth.inf') -and
+    ($d.Provider -match '^Microsoft\b' -or (-not $d.Provider -and $generic)))
+}
+
 $script:AsusStatus = $null
 function Get-AsusStatus([switch]$AllCandidates) {
   if (-not $AllCandidates -and $null -ne $script:AsusStatus) { return $script:AsusStatus }
@@ -723,6 +740,7 @@ function Get-AsusStatus([switch]$AllCandidates) {
       $devices = @(Find-Devices $ids)
       $result = Get-DriverStatus $devices $s.Want
       $s.Status = $result.Status
+      if (Test-BluetoothTarget $p $devices) { $s.Status = 'repair' }
       $s.Detail = $result.Detail
       $s.Have = $result.Have
       if ($devices.Count) { $s.Key = ($devices.Id | Sort-Object) -join '|' }
@@ -748,7 +766,7 @@ function Get-AsusStatus([switch]$AllCandidates) {
 function Get-AsusPending {
   # Reporting needs one row per device group. Installation must retain other
   # applicable packages in case the preferred package fails.
-  @(Get-AsusStatus -AllCandidates | Where-Object { $_.Status -in 'update', 'missing', 'unknown' } |
+  @(Get-AsusStatus -AllCandidates | Where-Object { $_.Status -in 'update', 'missing', 'unknown', 'repair' } |
     Sort-Object Want -Descending | ForEach-Object { $_.Package })
 }
 
@@ -1104,6 +1122,7 @@ function Report([switch]$BeforeSetup) {
             'ok'      { Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
             'update'  { Outdated "$name $($s.Have), newer: $($s.Want)" }
             'missing' { Absent "$name $($s.Want) (the device has no driver or only Windows' generic one)" }
+            'repair'  { Unverified "$name - $($s.Detail). Generic Bluetooth driver. Setup checks for an exact INF match." }
             'problem' { Unverified "$name - $($s.Detail). Check Device Manager." }
             'catalog' { Note "$name skipped. ASUS lists no checksum or matching hardware IDs." }
             'manual'  { Unverified "$name : no automatic install, get it from the support page" }
@@ -1240,6 +1259,7 @@ In this order, skipping everything that is already up to date:
     with the same administrator account and approve UAC. Keep this folder
     in place. Setup retains its sign-in task and windows-setup-resume.json
     through driver setup, then removes both before installing apps.
+    The file records a Bluetooth repair attempt to avoid a restart loop.
     If interrupted, use the same flags. If a driver cannot be verified,
     inspect it before cancelling recovery and starting a new attempt.
     Run windows-setup.cmd -cancelresume here to cancel a pending resume.
@@ -1342,6 +1362,12 @@ installs it silently with ASUS's own install command, but only if:
   - the package is for hardware this PC has (a board can come with a Realtek
     or a MediaTek Wi-Fi chip; only the one you have is installed), and
   - the installed driver is older, or is Windows' generic driver.
+For a generic USB Bluetooth adapter with Code 43, setup tries PnPUtil once
+with a single Bluetooth INF. The hardware ID must match both the ASUS package
+and the INF exactly. Setup checks the catalog signature and skips ambiguous
+matches. It verifies the same adapter and signed vendor driver after install
+or restart. Use -nodrivers to skip recovery. For rollback, open Device
+Manager > Bluetooth > adapter > Properties > Driver > Roll Back Driver.
 Left out on purpose: chipset (comes from AMD directly and is newer), GPU
 drivers, BIOS, RAID, and the ASUS utilities (Armoury Crate, AI Advisor).
 The check compares versions with the hardware ids from the ASUS list, without
@@ -1472,6 +1498,11 @@ support in Graphics settings. A saved preference alone cannot prove support.
       Run the line by hand to see the reason:
         winget install --id <Id> --exact --source winget
       The ids are in the app list at the top of the script.
+  Bluetooth still reports Code 43
+      Restart and check Device Manager. If the error remains, download the
+      Bluetooth package for your adapter from the board support page.
+      Extract it, then use Update driver > Browse my computer for drivers
+      and include subfolders. Check pairing after the next restart.
   An ASUS driver shows UPDATE although it is current
       ASUS and the driver sometimes number the same version differently.
       The row shows both numbers; compare them on the ASUS support page.
@@ -1914,6 +1945,115 @@ function Invoke-Installer($file, $arguments, $workDir, $timeoutSec = 1800, [swit
   return $proc.ExitCode
 }
 
+# Only support explicit USB models in the manufacturer's x64 sections.
+# PnPUtil /install can update every matching device, including siblings
+# outside the list in AsusSetup.ini. Reject ambiguous or broader models.
+function Get-BluetoothInf($dir, $target, $ids, $want) {
+  $exact = @($target.Hw | Where-Object { $ids -contains $_ })
+  if (-not $exact.Count -or -not $want) { return }
+  foreach ($inf in Get-ChildItem -LiteralPath $dir -Filter '*.inf' -Recurse -File -ErrorAction Stop) {
+    $sections = @{}
+    $section = ''
+    foreach ($line in Get-Content -LiteralPath $inf.FullName -ErrorAction Stop) {
+      $line = ($line -split ';',2)[0].Trim()
+      if ($line -match '^\[([^\]]+)\]$') { $section = $Matches[1]; continue }
+      if ($line -and $section) {
+        if (-not $sections[$section]) { $sections[$section] = New-Object System.Collections.Generic.List[string] }
+        $sections[$section].Add($line)
+      }
+    }
+    $version = @{}
+    foreach ($line in $sections['Version']) {
+      if ($line -match '^([\w.]+)\s*=\s*(.+)$') { $version[$Matches[1]] = $Matches[2].Trim('"') }
+    }
+    if ($version.Class -ne 'Bluetooth' -or $version.ClassGuid -ne '{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}' -or
+        (ConvertTo-Version ($version.DriverVer -split ',')[-1]) -ne $want) { continue }
+    $catalog = $version['CatalogFile.NTamd64']
+    if (-not $catalog) { $catalog = $version.CatalogFile }
+    if ($catalog -notmatch '^[\w.-]+\.cat$') { continue }
+
+    $models = @()
+    $unsupported = $false
+    foreach ($maker in $sections['Manufacturer']) {
+      if ($maker -notmatch '^[^=]+=\s*([\w.-]+)\s*,(.+)$') { $unsupported = $true; break }
+      $base = $Matches[1]
+      foreach ($platform in $Matches[2].Split(',')) {
+        if ($platform.Trim() -notmatch '^NTamd64(\.[0-9.]*)?$') { $unsupported = $true; break }
+        foreach ($line in $sections["$base.$($platform.Trim())"]) {
+          if ($line -notmatch '^[^=]+=\s*[\w.-]+\s*,\s*(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(?:&REV_[0-9A-F]{4})?(?:&MI_[0-9A-F]{2})?)$') {
+            $unsupported = $true
+            break
+          }
+          $models += $Matches[1]
+        }
+      }
+    }
+    if ($unsupported -or -not @($exact | Where-Object { $models -contains $_ }).Count) { continue }
+    $others = @(Get-DeviceInventory | Where-Object { $_.Id -ne $target.Id } |
+      ForEach-Object { $_.Hw; $_.Compatible } | Where-Object { $_ -and $models -contains $_ })
+    if ($others.Count) { continue }
+    # The ASUS archive hash covers the INF and payload. Windows also checks
+    # package membership against the signed catalog when staging the driver.
+    $cat = Join-Path $inf.DirectoryName $catalog
+    if ((Get-AuthenticodeSignature -LiteralPath $cat -ErrorAction Stop).Status -eq 'Valid') { $inf }
+  }
+}
+
+function Confirm-BluetoothRecovery($attempt) {
+  # Staging a package can return success without changing the active driver.
+  for ($i = 0; $i -lt 5; $i++) {
+    if ($i) { Start-Sleep -Seconds 2 }
+    $script:DevInv = $null
+    $script:AsusStatus = $null
+    $d = Get-DeviceInventory | Where-Object { $_.Id -eq $attempt.Id } | Select-Object -First 1
+    if ($d.Present -eq $true -and $d.Class -eq 'Bluetooth' -and $d.Problem -eq 0 -and
+        $d.Signed -eq $true -and $d.Provider -and $d.Provider -notmatch '^Microsoft\b' -and
+        $d.Version -ge [version]$attempt.Version) {
+      Info "Verified Bluetooth adapter: $($d.Name), $($d.Provider) $($d.Version)"
+      return
+    }
+  }
+  Fail 'Bluetooth recovery unverified. Restart and check the adapter in Device Manager before retrying.'
+}
+
+function Invoke-BluetoothRecovery($package, $dir, $ids, $want, $handled, $progress) {
+  # Recheck after the download. Never rely on cached IDs or a device that
+  # Windows may have fixed, removed or disabled in the meantime.
+  $script:DevInv = $null
+  $devices = @(Find-Devices $ids)
+  if (-not (Test-BluetoothTarget $package $devices)) {
+    Warn 'Bluetooth device changed during setup. Skipping recovery.'
+    return $false
+  }
+  $target = $devices[0]
+  if ($handled.ContainsKey($target.Id) -or $progress.BluetoothAttempt) { return $false }
+  try {
+    $infs = @(Get-BluetoothInf $dir $target $ids $want)
+    if ($infs.Count -ne 1) { throw 'No unique, signed Bluetooth INF matched the hardware.' }
+  } catch {
+    $script:Manual.Add("Bluetooth Code 43: $($_.Exception.Message) Check Device Manager.")
+    return $false
+  }
+  $handled[$target.Id] = $true
+  $attempt = @{ Id = $target.Id; Version = "$want" }
+  $progress | Add-Member -NotePropertyName BluetoothAttempt -NotePropertyValue $attempt
+  Register-UpdateResume $progress -Checkpoint
+  Info "Bluetooth Code 43: installing $($infs[0].Name) $want with PnPUtil."
+  $exe = Join-Path $env:SystemRoot 'System32\pnputil.exe'
+  $rc = Invoke-Installer $exe ('/add-driver "' + $infs[0].FullName + '" /install') $dir 300 -Driver
+  $script:DevInv = $null
+  $script:AsusStatus = $null
+  if ($rc -in 3010,1641) {
+    Register-UpdateResume $progress
+    if ($rc -eq 3010) { Request-UpdateRestart $progress }
+    return $true
+  }
+  if ($null -eq $rc) { Fail 'Could not start PnPUtil for Bluetooth recovery.' }
+  elseif ($rc -ne 0) { Fail "Bluetooth Code 43: PnPUtil failed (exit $rc). Check Device Manager." }
+  else { Confirm-BluetoothRecovery $attempt }
+  return $false
+}
+
 function Test-DriverInstallerBusy($parent, $since) {
   # Some AMD self-extractors exit while a child installer is still running.
   # Exclude persistent control panels, services and tray processes.
@@ -2276,6 +2416,11 @@ if (-not $nodrivers) {
 
   if (Test-AsusBoard) {
     Step 'Mainboard drivers (ASUS)'
+    $handled = @{}
+    if ($progress.BluetoothAttempt) {
+      $handled[$progress.BluetoothAttempt.Id] = $true
+      Confirm-BluetoothRecovery $progress.BluetoothAttempt
+    }
     $pending = @(Get-AsusPending)
     if (@(Get-AsusPackages).Count -eq 0) { Fail "could not read the ASUS driver list, get them from $(Get-BoardSupportUrl)" }
     elseif ($pending.Count -eq 0) { Skip 'no automatic ASUS driver updates pending' }
@@ -2283,7 +2428,6 @@ if (-not $nodrivers) {
 
       # Devices a newer package already covered in this run. The list is newest
       # first, so an older package for the same chip is never installed over it.
-      $handled = @{}
       foreach ($p in $pending) {
         Info "$($p.Category): $($p.Title)"
         if (-not $p.Url -or $p.Url -notmatch '^https://[a-z0-9.-]+\.asus\.com/' -or $p.File -match '[\\:]' -or $p.Sha256 -notmatch '^[a-f0-9]{64}$' -or -not $p.Sha256) {
@@ -2302,7 +2446,8 @@ if (-not $nodrivers) {
         }
         # Short folder name: some ASUS zips nest deep enough to pass the 260-char path limit.
         $dir = Join-Path $Downloads 'asus'
-        Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+        # Do not let an INF from an earlier package survive into this one.
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
         try { Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force -ErrorAction Stop }
         catch { Fail "ASUS $($p.Title): could not unpack ($($_.Exception.Message))"; continue }
         $ini = Get-ChildItem $dir -Recurse -Filter 'AsusSetup.ini' | Select-Object -First 1
@@ -2332,6 +2477,11 @@ if (-not $nodrivers) {
         if ($fresh.Count -eq 0) {
           Info '  a newer package for this hardware was already used'
           Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+          continue
+        }
+        if (Test-BluetoothTarget $p $match) {
+          if (Invoke-BluetoothRecovery $p $dir $ids $want $handled $progress) { exit 0 }
+          Remove-Item -LiteralPath $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
           continue
         }
         $result = Get-DriverStatus $fresh $want

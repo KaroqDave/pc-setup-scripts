@@ -80,10 +80,16 @@ firmware versions. The script does not flash firmware.
 
 ASUS boards: the mainboard drivers (LAN, Wi-Fi, Bluetooth, audio, USB-C) come
 straight from your board's ASUS support page, no DriverHub needed. Only the
-packages for the hardware in your PC are installed, and only when they are
-newer. Setup skips downloads without published checksums. Device errors
-and unverified signatures need manual review. Vendor requests have timeouts
+matching packages for missing, generic or older drivers are installed. Setup
+skips downloads without published checksums. Vendor requests have timeouts
 and limited retries. Other boards get a link to their support page.
+
+For a generic USB Bluetooth adapter with Code 43, setup can try PnPUtil once.
+It checks for an exact hardware ID in the ASUS package and one Bluetooth INF
+with a signed catalog. Setup verifies the adapter after install or restart.
+Use -nodrivers to skip recovery. Check pairing after restarting. If Code 43
+persists, see Device Manager and the troubleshooting section of the guide.
+Other device errors and unverified signatures still need manual review.
 
 More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -gaming    Epic Games, EA app, Ubisoft Connect, GOG Galaxy
@@ -142,7 +148,8 @@ Files the script writes, all in this folder:
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide
   windows-setup.log         setup log across update restarts
-  windows-setup-resume.json progress, driver targets and prior Adrenalin state
+  windows-setup-resume.json progress, driver targets, prior Adrenalin state
+                            and any Bluetooth recovery attempt
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
                             and the Corsair Aura Sync plugin
