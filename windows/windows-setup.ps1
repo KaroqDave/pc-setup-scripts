@@ -13,12 +13,14 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -guide      only write the instructions file (no admin needed)
   -noupdate   skip Windows Update
   -nodrivers  skip the GPU, chipset and mainboard drivers
-  -noapps     skip all app groups and Armoury Crate
+  -noapps     skip all apps, including Armoury Crate and Samsung Magician
+  -magician   run Samsung Magician setup for SSDs (separate from -all)
   -armoury    run the optional ASUS Armoury Crate installer (separate from -all)
   -utc        use UTC for the hardware clock (dual boot, independent of -tweaks)
   -tweaks     also apply the gaming settings (off by default, see the guide)
   App flags (combine as you like, -all for all groups):
   -gaming     more launchers: Epic Games, EA app, Ubisoft Connect, GOG Galaxy
+  -hwinfo     HWiNFO without the other tuning tools
   -tuning     MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z
   -riot       Valorant, League of Legends
   -other      Display Driver Uninstaller, OBS Studio
@@ -39,6 +41,8 @@ param(
   [switch]$notweaks,  # old flag, tweaks are off by default now; kept so old commands still run
   [switch]$gaming,
   [switch]$tuning,
+  [switch]$hwinfo,
+  [switch]$magician,
   [switch]$riot,
   [switch]$other,
   [switch]$dev,
@@ -126,7 +130,7 @@ $Apps = @(
 
   @{ Group = 'tuning'; Name = 'MSI Afterburner';     Id = 'Guru3D.Afterburner' }
   @{ Group = 'tuning'; Name = 'RivaTuner Statistics Server (Afterburner overlay)'; Id = 'Guru3D.RTSS' }
-  @{ Group = 'tuning'; Name = 'HWiNFO';              Id = 'REALiX.HWiNFO' }
+  @{ Group = 'hwinfo'; Name = 'HWiNFO';              Id = 'REALiX.HWiNFO' }
   @{ Group = 'tuning'; Name = 'CPU-Z';               Id = 'CPUID.CPU-Z' }
   @{ Group = 'tuning'; Name = 'GPU-Z';               Id = 'TechPowerUp.GPU-Z' }
 
@@ -160,6 +164,9 @@ $Apps = @(
 )
 $ArmouryApp = @{ Name = 'ASUS Armoury Crate'; Id = 'Asus.ArmouryCrate'; Interactive = $true }
 $ArmouryPage = 'https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/'
+$MagicianPage = 'https://semiconductor.samsung.com/consumer-storage/support/tools/'
+$MagicianUrl = 'https://download.semiconductor.samsung.com/resources/software-resources/Samsung_Magician_Installer_Official_9.0.1.950.exe'
+$MagicianSha256 = 'D46CF61AA5B5073138E9D063E91F1861776315A14DFCA3FFD8724611C21588D8'
 # Apps that update themselves. winget often reports an "update" for them that
 # isn't one (the launcher already updated itself), so they are only installed.
 $SelfUpdating = @(
@@ -173,6 +180,7 @@ $SelfUpdating = @(
 $AppGroups = [ordered]@{
   base   = @{ On = $true;            Title = 'Runtimes and launchers' }
   gaming = @{ On = [bool]($gaming -or $all); Title = 'More launchers (-gaming)' }
+  hwinfo = @{ On = [bool]($hwinfo -or $tuning -or $all); Title = 'HWiNFO (-hwinfo or -tuning)' }
   tuning = @{ On = [bool]($tuning -or $all); Title = 'Tuning and monitoring (-tuning)' }
   riot   = @{ On = [bool]($riot -or $all);   Title = 'Riot games (-riot)' }
   other  = @{ On = [bool]($other -or $all);  Title = 'Other tools (-other)' }
@@ -569,6 +577,13 @@ function Test-RebootPending {
 }
 
 # Apps ---------------------------------------------------------------------
+function Test-Magician {
+  # Both 32-bit and 64-bit uninstall entries include custom install locations.
+  $entry = Get-ItemProperty $UninstallKeys -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -match '^Samsung Magician(?:\s|$)' } | Select-Object -First 1
+  return [bool]$entry
+}
+
 function Test-Winget { [bool](Get-Command winget.exe -ErrorAction SilentlyContinue) }
 function Test-WingetList($app, [switch]$Updates) {
   if (-not (Test-Winget)) { throw 'WinGet is unavailable' }
@@ -800,6 +815,12 @@ function Report([switch]$BeforeSetup) {
       Section 'ASUS software (-armoury)'
       AppRow $ArmouryApp $armoury
     }
+    if ($magician -or -not $BeforeSetup) {
+      Section 'SSD tools (-magician)'
+      if ($magician) { Item 'Samsung Magician' { Test-Magician } }
+      elseif (Test-Magician) { Row 'OK' 'Samsung Magician' }
+      else { Row 'off' 'Samsung Magician' }
+    }
     foreach ($grp in $AppGroups.Keys) {
       $info = $AppGroups[$grp]
       # Save dozens of winget processes. The final report includes every group.
@@ -869,21 +890,27 @@ In this order, skipping everything that is already up to date:
     Intel Driver & Support Assistant on Intel.
   - Mainboard drivers (ASUS boards): LAN, Wi-Fi, Bluetooth, audio, USB and
     the rest from the ASUS support page, see section 3.
-  - Always: Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime,
-    .NET 10, 7-Zip, Steam, Battle.net.
+  - Base apps (skip all apps with -noapps)
+      Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime, .NET 10,
+      7-Zip, Steam and Battle.net.
   - Optional ASUS software (-armoury only, excluded from -all and -noapps):
       Follow the Armoury Crate installer. Skip Aura Creator if you do not
       need it. Update in Armoury Crate. To remove it, use the uninstall tool:
       $ArmouryPage
   - App groups (combine them, or -all for all groups):
       -gaming   Epic Games, EA app, Ubisoft Connect, GOG Galaxy
+      -hwinfo   HWiNFO without the other tuning tools
       -tuning   MSI Afterburner + RivaTuner (its overlay), HWiNFO, CPU-Z, GPU-Z
       -riot     Valorant, League of Legends (EU servers, see the app list)
       -other    Display Driver Uninstaller, OBS Studio
       -dev      Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python 3.14,
                 Node.js LTS, C++ Build Tools + Rust, CMake, Ninja, ripgrep,
                 fd, jq, Claude Code, OpenCode, Codex CLI (see section 6)
-    Example:  windows-setup.cmd -gaming -tuning
+  - Samsung Magician (-magician only, separate from -all)
+      Follow Samsung's signed installer. Use the app for updates. To remove
+      it, open Settings > Apps. Setup never flashes SSD firmware.
+      $MagicianPage
+    For the base setup plus both tools, run windows-setup.cmd -hwinfo -magician
   - Gaming settings, only with -tweaks, see section 8.
 
 The app list sits at the top of windows-setup.ps1. Add or remove lines
@@ -1156,6 +1183,21 @@ function Invoke-AmdInstaller($file, $label) {
   else { $script:NeedReboot = $true }
 }
 
+function Install-Magician {
+  if (Test-Magician) { Skip 'Samsung Magician'; return }
+  # Samsung distributes Magician directly. Pin the Windows package as well
+  # as checking its publisher so a different signed utility cannot run.
+  $file = Get-Installer $MagicianUrl '^CN="?Samsung Electronics Co\., Ltd\."?(,|$)'
+  if (-not $file -or (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash -ne $MagicianSha256) {
+    Fail "Could not verify the Samsung Magician installer. Download it from $MagicianPage"
+    return
+  }
+  Info 'Follow the Samsung Magician installer to finish setup.'
+  $rc = Invoke-Installer $file
+  if ($null -eq $rc) { Fail 'Samsung Magician installer did not finish' }
+  elseif ($InstallerOk -notcontains $rc) { Fail "Samsung Magician installer returned $rc" }
+}
+
 function Install-App($app) {
   $src = if ($app.Source) { $app.Source } else { 'winget' }
   try {
@@ -1224,7 +1266,7 @@ if (-not $noapps -or (-not $nodrivers -and ((Get-MainGpuVendor) -in 'NVIDIA','In
     if ($LASTEXITCODE -eq 0) { Info 'winget ready' }
     else { Warn 'Could not refresh the winget catalog. Versions may be outdated.' }
   }
-  else { Fail 'winget is missing: update "App Installer" in the Microsoft Store, then run again'; $noapps = [switch]$true }
+  else { Fail 'winget is missing: update "App Installer" in the Microsoft Store, then run again' }
 }
 
 if (-not $noupdate) {
@@ -1420,13 +1462,16 @@ if (-not $nodrivers) {
   }
 }
 
-if (-not $noapps) {
+function Install-SelectedApps {
+  if ($noapps) { return }
   Step 'Runtimes, launchers and apps'
-  foreach ($a in Get-SelectedApps) { Install-App $a }
-  if ($armoury) {
-    Install-App $ArmouryApp
+  if (Test-Winget) {
+    foreach ($a in Get-SelectedApps) { Install-App $a }
+    if ($armoury) { Install-App $ArmouryApp }
   }
+  if ($magician) { Install-Magician }
 }
+Install-SelectedApps
 
 if ($DoTweaks -or $utc) {
   function Set-Reg($path, $name, $value, $type, $label) {

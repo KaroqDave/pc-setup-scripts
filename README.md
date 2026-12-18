@@ -7,7 +7,7 @@ and only does what is missing, so it is safe to re-run.
 |---|---|---|
 | [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, opt-in LAN sharing, Btrfs snapshots |
 | [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, opt-in LAN sharing, Btrfs snapshots in the boot menu |
-| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS driver checks per device, optional Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
+| [`windows/`](windows/) | Windows 10/11 | Windows updates, NVIDIA/AMD GPU driver, AMD chipset driver, ASUS driver checks per device, optional HWiNFO, Samsung Magician and Armoury Crate, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings by flag |
 
 ## Download
 
@@ -127,6 +127,7 @@ it from a terminal in that folder with flags:
 windows-setup.cmd -check              :: look only
 windows-setup.cmd                     :: set up
 windows-setup.cmd -gaming -tuning     :: plus more launchers and tuning tools
+windows-setup.cmd -hwinfo -magician   :: default setup plus hardware and SSD monitoring
 windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 ```
 
@@ -136,15 +137,17 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-guide` | Only write the guide (no admin needed) |
 | `-noupdate` | Skip Windows Update |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers |
-| `-noapps` | Skip app groups and Armoury Crate |
+| `-noapps` | Skip all apps, including Armoury Crate and Samsung Magician |
 | `-utc` | Use UTC for the hardware clock on a dual-boot PC. Independent of `-tweaks` and `-all` |
 | `-tweaks` | From the signed-in desktop account, apply the gaming settings (Game Mode, GPU scheduling, mouse acceleration off, Fast Startup off, ...). Off by default; `-check` shows them either way |
 | `-gaming` | Also install Epic Games, EA app, Ubisoft Connect, GOG Galaxy |
+| `-hwinfo` | Add HWiNFO through WinGet without the other tuning tools |
 | `-tuning` | Also install MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z |
 | `-riot` | Also install Valorant, League of Legends |
 | `-other` | Also install Display Driver Uninstaller, OBS Studio |
 | `-dev` | Also install Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python, Node.js, Rust with the C++ Build Tools, CMake, Ninja, ripgrep, fd, jq, Claude Code, OpenCode, Codex CLI |
-| `-all` | All app groups above. Gaming settings and Armoury Crate stay opt-in |
+| `-all` | All app groups above. Gaming settings, Samsung Magician and Armoury Crate stay opt-in |
+| `-magician` | Open Samsung Magician setup if missing. The script checks Samsung’s signature and the installer’s SHA-256 hash |
 | `-armoury` | Run the interactive ASUS Armoury Crate installer through WinGet |
 
 The default run includes Windows updates, GPU and chipset drivers, ASUS mainboard
@@ -152,7 +155,8 @@ drivers, game runtimes, 7-Zip, Steam, Battle.net. The script compares each
 driver and app with the newest version: `-check` marks newer ones as `UPDATE`,
 and a normal run installs only what is missing or outdated. On dual-CCD Ryzen
 X3D systems, check the optimizer service and Xbox Game Bar rows after reboot.
-The report also shows Samsung 990 PRO firmware revisions.
+The report also shows Samsung 990 PRO firmware revisions. Setup leaves SSD
+firmware alone. Use Samsung Magician itself for app updates.
 `-dev` is roughly the Windows side of the Fedora dev setup; WSL is left out on
 purpose (see the guide). Details: `windows/README.txt`; the full guide
 (`windows-setup-guide.txt`) is written on the first run.
@@ -192,7 +196,7 @@ Each script writes its own files only into its own folder:
 |---|---|
 | Fedora | `fedora-setup-guide.txt`: the guide with per-game GPU selection on Navi 48 and the `--check` report |
 | CachyOS | `cachyos-setup-guide.txt` with GPU selection and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: only this run's temporary subfolder is removed |
+| Windows | `windows-setup-guide.txt`: the guide, with the `-check` report at the end<br>`windows-setup.log`: everything the last run printed<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician. Setup removes only this run's subfolder |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 

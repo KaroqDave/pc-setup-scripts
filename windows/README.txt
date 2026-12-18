@@ -21,6 +21,7 @@ newer. Other boards: the script shows the support page link.
 
 More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -gaming    Epic Games, EA app, Ubisoft Connect, GOG Galaxy
+  windows-setup.cmd -hwinfo    HWiNFO without the other tuning tools
   windows-setup.cmd -tuning    MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z
   windows-setup.cmd -riot      Valorant, League of Legends
   windows-setup.cmd -other     Display Driver Uninstaller, OBS Studio
@@ -29,10 +30,14 @@ More apps with flags (run from a terminal in this folder, combine freely):
                                Tools, CMake, Ninja, ripgrep, fd, jq,
                                Claude Code, OpenCode, Codex CLI
   windows-setup.cmd -all       all of the above
+  windows-setup.cmd -magician  Samsung Magician, separate from -all.
+                               Setup verifies the hash and Samsung's signature.
+                               Follow the installer. Update in Magician.
   windows-setup.cmd -armoury   ASUS Armoury Crate, separate from -all.
                                Follow the installer. To remove it, use the
                                ASUS uninstall tool linked in the guide.
-  windows-setup.cmd -gaming -tuning
+For the default setup plus hardware and SSD monitoring, run
+  windows-setup.cmd -hwinfo -magician
 
 Only look, change nothing:   windows-setup.cmd -check
                              (OK, UPDATE = newer version exists, MISSING)
@@ -46,7 +51,8 @@ including updates and manual tasks. A reboot notice alone is fine.
 Check again after reboot. Old ASUS outcomes are ignored. Setup compares
 every matching device using metadata from verified archives.
 Skip parts:                  -noupdate  -nodrivers  -noapps
--nodrivers also skips Windows Update drivers. -noapps skips Armoury Crate.
+-nodrivers also skips Windows Update drivers.
+-noapps skips all apps, including Armoury Crate and Samsung Magician.
 The app list is at the top of windows-setup.ps1 and easy to edit.
 
 Files the script writes, all in this folder:
@@ -56,5 +62,6 @@ Files the script writes, all in this folder:
                             or on its own with: windows-setup.cmd -guide
   windows-setup.log         everything the last run printed
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
-  downloads\                only this run's installer subfolder is removed
+  downloads\                temporary installers, including Samsung Magician
+                            Only this run's subfolder is removed.
                             (needs about 3 GB free while running)
