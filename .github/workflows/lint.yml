@@ -28,6 +28,9 @@ jobs:
       - name: Linux behavior checks
         run: bash tests/linux.sh
 
+      - name: Offline vendor audit tests
+        run: python3 -B tests/vendors.py
+
       # Checkout applies .gitattributes, so this checks what users download.
       - name: Line endings
         run: |
@@ -66,3 +69,7 @@ jobs:
       - name: Windows behavior checks
         shell: powershell
         run: ./tests/windows.ps1
+
+      - name: Windows diagnostics checks
+        shell: powershell
+        run: ./tests/diagnostics.ps1

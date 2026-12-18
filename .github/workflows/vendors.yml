@@ -1,0 +1,22 @@
+name: Vendor checks
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check installer pins, download catalogs and WinGet manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/check_vendors.py

@@ -9,6 +9,8 @@
 # safe to re-run at any time.
 #
 # Run as your normal user (not root):  bash fedora-setup.sh
+#   --diagnostics   save local setup, kernel and graphics details without sudo
+#   Setup checks disk and network readiness and summarizes package changes.
 #   --check         show what is installed/active and change nothing (no sudo needed)
 #   --guide         only write the instructions file (no sudo needed)
 #   --no-update     skip the full "dnf upgrade" at the start
@@ -52,6 +54,9 @@ SUNSHINE=false
 LACT=false
 for arg in "$@"; do
   case "$arg" in
+    --diagnostics)
+      if (( $# != 1 )); then echo "Run --diagnostics by itself." >&2; exit 1; fi
+      MODE=diagnostics ;;
     --check)        MODE=check ;;
     --guide)        MODE=guide ;;
     --no-update)    UPDATE=false ;;
@@ -105,7 +110,8 @@ SCRIPT_PATH="$(readlink -f "$0")"
 GUIDE_FILE="$(dirname "$SCRIPT_PATH")/fedora-setup-guide.txt"
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
-skip() { printf '    already done: %s\n' "$*"; }
+SKIPS=0
+skip() { SKIPS=$((SKIPS + 1)); printf '    already done: %s\n' "$*"; }
 note() { printf '    NOTE: %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -143,7 +149,7 @@ verified_installer() (
   shift 2
   file="$(mktemp "$(dirname "$SCRIPT_PATH")/.installer-XXXXXXXX")" || exit 1
   trap 'rm -f -- "$file"' EXIT
-  curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$file" || exit 1
+  curl --connect-timeout 15 --max-time 120 --retry 2 --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$file" || exit 1
   if [[ $(sha256sum < "$file") != "$digest  -" ]]; then
     echo "Installer checksum changed at $url. Skipped. Check for a newer setup release." >&2
     exit 1
@@ -746,6 +752,11 @@ write_guide() {
     printf 'FEDORA SETUP GUIDE\n'
     printf 'Written by fedora-setup.sh on %s\n' "$(date '+%Y-%m-%d %H:%M')"
     printf 'Refresh this file:  bash %s --guide\n' "$SCRIPT_PATH"
+    echo 'Use --diagnostics alone for a local archive with the default checks,'
+    echo 'kernel graphics messages and hardware details. Review it before sharing.'
+    echo 'Delete the diagnostics archive in this folder when finished.'
+    echo 'Setup checks free space, DNS and package tools before installing.'
+    echo 'The final package counts include dependencies and system upgrades.'
     printf 'Check the system:   bash %s --check\n' "$SCRIPT_PATH"
     printf 'Written for: %s, graphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
     local s2="GameMode" s5="Upscaling" s12="Graphics driver updates"
@@ -1225,6 +1236,80 @@ EOF
   } > "$GUIDE_FILE"
 }
 
+# Collect a local archive with the default checks. No privilege elevation.
+diagnostics() (
+  umask 077
+  local dir tmp archive
+  dir="$(dirname "$SCRIPT_PATH")"
+  tmp="$(mktemp -d "$dir/.diagnostics-XXXXXXXX")"
+  trap 'rm -rf -- "$tmp"' EXIT
+  archive="$dir/fedora-diagnostics-$(date +%Y%m%d-%H%M%S)-$RANDOM.tar.gz"
+  {
+    date -Is
+    uname -srmo
+    echo "Graphics: $GPU_LABEL"
+    if have lspci; then lspci -nnk | grep -Ei -A3 'VGA|3D controller|Display controller' || :; fi
+    if have mokutil; then mokutil --sb-state || :; fi
+    if have systemctl; then systemctl --failed --no-pager --no-legend --plain || :; fi
+    df -Ph / /var "$HOME" | awk 'NR > 1 {print "Available on volume " NR-1 ": " $4}'
+  } > "$tmp/system.txt" 2>/dev/null
+  report > "$tmp/setup-check.txt"
+  if ! have journalctl || ! journalctl --quiet --no-pager -k -b -o short-monotonic \
+      --no-hostname -n 5000 2>/dev/null | grep -Ei 'amdgpu|radeon|nvidia|nouveau|i915|drm|pcie.*error|machine check|hardware error|gpu.*(reset|timeout)' |
+      sed -E 's#(/home/)[^/ ]+#\1[user]#g; s/([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}/[address]/g' > "$tmp/kernel.txt"; then
+    echo 'No matching kernel messages available to this account.' > "$tmp/kernel.txt"
+  fi
+  tar -C "$tmp" -czf "$tmp/report.tar.gz" system.txt setup-check.txt kernel.txt
+  mv -n "$tmp/report.tar.gz" "$archive"
+  [[ ! -e $tmp/report.tar.gz ]] || exit 1
+  echo "Created $archive"
+  echo "Review the text for private details before sharing it."
+)
+
+preflight() {
+  local path free
+  if [[ ! -w $(dirname "$SCRIPT_PATH") || ( -e $GUIDE_FILE && ! -w $GUIDE_FILE ) ]]; then
+    echo "Extract setup to a writable folder so it can save the guide." >&2
+    return 1
+  fi
+  for path in / /var "$HOME"; do
+    free="$(df -Pk "$path" | awk 'END {print $4}')"
+    if [[ ! $free =~ ^[0-9]+$ ]] || (( free < 1048576 )); then
+      echo "Need at least 1 GiB free on $path. Check df -h before retrying." >&2
+      return 1
+    fi
+  done
+  # Local mirrors can work without public DNS.
+  if ! timeout 8 getent ahosts mirrors.fedoraproject.org >/dev/null 2>&1; then
+    note "Could not resolve mirrors.fedoraproject.org. Check your connection or local mirror."
+  fi
+  if have pgrep && pgrep -x 'dnf|dnf5|rpm' >/dev/null; then
+    echo "Another package tool is running. Wait for it to finish." >&2
+    return 1
+  fi
+}
+
+# Count changes in the native package database, including dependencies.
+package_inventory() {
+  rpm -qa --qf '%{NAME}.%{ARCH} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' | LC_ALL=C sort -V | awk '{latest[$1]=$2} END {for (p in latest) print p,latest[p]}'
+}
+package_summary() {
+  local after
+  if [[ -z $PKG_BEFORE ]] || ! after="$(package_inventory)" || [[ -z $after ]]; then
+    echo "Package counts unavailable."
+    return
+  fi
+  awk 'FILENAME == ARGV[1] { old[$1]=$2; next }
+       !($1 in old) { added++; next }
+       old[$1] != $2 { changed++ }
+       END { printf "Native packages added %d, versions changed %d\n", added, changed }' \
+    <(printf '%s\n' "$PKG_BEFORE") <(printf '%s\n' "$after")
+}
+
+if [[ $MODE == diagnostics ]]; then
+  diagnostics
+  exit
+fi
 if [[ $EAC != off ]]; then
   if [[ $MODE == check ]]; then eac_check; else eac_change; fi
   exit
@@ -1240,8 +1325,13 @@ if [[ $MODE == guide ]]; then
   exit
 fi
 
+step "Pre-install checks"
+preflight
+START_SECONDS=$SECONDS
+PKG_BEFORE="$(package_inventory)" || PKG_BEFORE=""
 step "Current state"
 report
+INITIAL_MISSING=$N_MISSING
 
 # Set up rollback before the main upgrade, including on the first run.
 if $SNAPSHOTS && root_btrfs; then
@@ -1458,7 +1548,7 @@ EOF
   else
     step "Installing OpenCode"
     verified_installer https://opencode.ai/install \
-      d29b6c2dd5b05c554f9fdf30641f94f5ecdd595ceaafa91b74fa5b352800004a bash || MANUAL=true
+      63662e2a1afe320ec3eda1a52b3ce9dad20af7fe6eb8a5779da8eb3878298f5e bash || MANUAL=true
   fi
 
   # 8b. Codex CLI (OpenAI, terminal) -----------------------------------------
@@ -1671,6 +1761,9 @@ report
 write_guide
 
 step "Done"
+package_summary
+printf 'Checks missing or unverified %d before, %d now. Skipped steps %d. Elapsed %ds.\n' \
+  "$INITIAL_MISSING" "$N_MISSING" "$SKIPS" "$((SECONDS - START_SECONDS))"
 echo " Instructions: $GUIDE_FILE"
 echo " Check again anytime: bash $SCRIPT_PATH --check"
 if $MOK_PENDING; then

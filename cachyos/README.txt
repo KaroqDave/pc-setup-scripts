@@ -81,10 +81,21 @@ changes, install the tool separately or use an updated release.
 Setup and check return nonzero for errors or incomplete work. A reboot
 notice alone is fine. After reboot, check again with the same flags.
 
+Setup checks free space (1 GiB minimum on /, /var and home), folder access
+and package manager activity. DNS problems trigger a warning. Allow more
+room for large updates and development tools. The final summary includes
+native packages added or changed, skipped steps and elapsed time.
+
+Run bash cachyos-setup.sh --diagnostics alone for a local archive with the
+default setup checks, hardware details, failed services and recent kernel
+messages about graphics and hardware. No sudo or upload. Review the text
+for private details before sharing it. Delete the archive when finished.
+
 Only look, change nothing:   bash cachyos-setup.sh --check
 Skip parts:                  --no-update  --no-dev  --no-gaming
 
 Files the script writes, all in this folder:
+  cachyos-diagnostics-*.tar.gz   optional local report from --diagnostics
   .installer-*               temporary download, removed after use
   cachyos-setup-guide.txt   the guide: Steam launch options, GameMode and X3D,
                             MangoHud, DLSS or FSR, Proton, snapshots, updates,

@@ -206,6 +206,18 @@ echo "$*" >> "$HOME/unexpected-sudo"
 exit 1
 STUB
 chmod +x "$tmp/bin/sudo"
+cat > "$tmp/bin/journalctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' 'amdgpu timeout /home/sample/private' 'unrelated-secret'
+STUB
+cat > "$tmp/bin/df" <<'STUB'
+#!/usr/bin/env bash
+echo 'Filesystem Size Used Available Use% Mounted'
+echo "stub 3000000 1 ${FREE_SPACE:-2999999} 0% /"
+STUB
+chmod +x "$tmp/bin/journalctl" "$tmp/bin/df"
+ln -s /usr/bin/false "$tmp/bin/pgrep"
+ln -s /usr/bin/false "$tmp/bin/lspci"
 export HOME="$tmp/home" PATH="$tmp/bin:$PATH"
 for os in fedora cachyos; do
   export HOME="$tmp/home/$os" READY=""
@@ -220,6 +232,24 @@ for os in fedora cachyos; do
   grep -q 'OK .*Navi 48 bound to amdgpu' "$tmp/report"
   if grep -Eq 'snapper root config|ROCm runtime|x3d-mode helper' "$tmp/report"; then exit 1; fi
   [[ ! -e $tmp/$os-setup-guide.txt ]]
+  if bash "$tmp/run.sh" --diagnostics --check; then exit 1; fi
+  bash "$tmp/run.sh" --diagnostics
+  archive="$(find "$tmp" -name "$os-diagnostics-*.tar.gz" -print -quit)"
+  [[ $(tar -tzf "$archive" | wc -l) == 3 && ! -e $tmp/$os-setup-guide.txt ]]
+  [[ $(stat -c '%a' "$archive") == 600 ]]
+  tar -xOzf "$archive" kernel.txt > "$tmp/kernel-log"
+  grep -q 'amdgpu timeout' "$tmp/kernel-log"
+  if grep -Eq 'unrelated-secret|sample' "$tmp/kernel-log"; then exit 1; fi
+  if compgen -G "$tmp/.diagnostics-*" >/dev/null; then exit 1; fi
+  if FREE_SPACE=42 bash "$tmp/run.sh" --no-dev > "$tmp/report" 2>&1; then exit 1; fi
+  grep -q 'at least 1 GiB' "$tmp/report"
+  (
+    # shellcheck disable=SC1090 # Test the package diff with a fake database.
+    source <(sed -n '/^package_summary() {/,/^}/p' "$tmp/run.sh")
+    package_inventory() { printf 'pkg1 2\npkg2 1\npkg3 1\n'; }
+    export PKG_BEFORE=$'pkg1 1\npkg2 1'
+    [[ $(package_summary) == 'Native packages added 1, versions changed 1' ]]
+  )
   bash "$tmp/run.sh" --guide --lan=192.168.10.0/24
   grep -q 'DRI_PRIME=pci-0000_03_00_0!' "$tmp/$os-setup-guide.txt"
   if bash "$tmp/run.sh" --guide --lan=0.0.0.0/0; then exit 1; fi
@@ -232,6 +262,7 @@ for os in fedora cachyos; do
     bash "$tmp/run.sh" --no-dev --no-update "$@" </dev/null > "$tmp/report"
   }
   run_setup
+  grep -q 'Checks missing or unverified' "$tmp/report"
   if grep -Eq 'System tuning|snapper root config|x3d-mode helper' "$tmp/report"; then exit 1; fi
   [[ ! -e $HOME/.config && ! -e $HOME/changes ]]
   if bash "$tmp/run.sh" --check --no-dev --lan=192.168.10.0/24 --sunshine > "$tmp/report"; then exit 1; fi

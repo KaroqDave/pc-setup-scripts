@@ -101,6 +101,26 @@ Use -nodrivers to skip recovery. Check pairing after restarting. If Code 43
 persists, see Device Manager and the troubleshooting section of the guide.
 Other device errors and unverified signatures still need manual review.
 
+Setup checks free space, active installers and network availability first.
+The final summary counts distinct actions across restarts and elapsed time.
+A step completed on one boot can show as skipped on the next. Use -check
+with the same options to verify what is installed.
+
+Maintenance from PowerShell in this folder
+  .\windows-setup.cmd -appsonly -firefox
+  .\windows-setup.cmd -driversonly -nogpu
+Use -appsonly alone for base apps. With app flags, only those selections
+run, including their prerequisites. Use -driversonly for vendor drivers.
+Both modes skip Windows Update rounds, scripted restarts and tweaks. Vendor
+installers can still restart Windows. Sign back in with the same account.
+Use -nogpu to skip graphics setup and display offers in setup's update
+rounds. Windows can still update drivers independently.
+
+Run .\windows-setup.cmd -diagnostics alone to save a local ZIP of hardware,
+drivers and recent events. Keep windows-diagnostics.ps1 beside setup. No
+admin rights are required. The ZIP contains text, including dump metadata.
+Review it for private details before sharing. Delete it when finished.
+
 More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -gaming    Epic Games, EA app, Ubisoft Connect, GOG Galaxy
   windows-setup.cmd -hwinfo    HWiNFO without the other tuning tools
@@ -165,12 +185,15 @@ Files the script writes, all in this folder:
                             changed and how to undo them, and at the end the
                             same report as -check. Refreshed after every run,
                             or on its own with: windows-setup.cmd -guide
+  windows-diagnostics-*.zip optional local report from -diagnostics
   windows-setup.log         setup log across update restarts
   windows-setup-resume.json progress, driver targets, prior Adrenalin state,
-                            Bluetooth attempt, task ID and WinGet restarts
+                            Bluetooth attempt, task ID, WinGet restarts and
+                            action history for the run summary
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
                             and the Corsair Aura Sync plugin
                             Setup removes its own subfolder on exit. Keep
                             files for timed-out installers until they finish.
-                            (needs about 3 GB free while running)
+                            Allow at least 3 GB for GPU downloads plus room
+                            for Windows updates and the apps you select.

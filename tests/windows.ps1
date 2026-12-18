@@ -5,7 +5,7 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
-$names = 'Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+$names = 'Add-RunAction','Get-RunSummary','Test-StorageBudget','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
     'Get-WingetResult','Request-WingetRestart','Test-ExcludedDriver','Test-RadeonInstall',
     'Get-BluetoothTarget','Get-BluetoothIds','Get-BluetoothProvider','Test-BluetoothBinding','Reset-GraphicsPreferences',
     'Test-BluetoothTarget','Get-BluetoothInf','Confirm-BluetoothRecovery','Invoke-BluetoothRecovery',
@@ -360,9 +360,11 @@ Install-App $app
 if ($failure -notlike '*exit 5*') { throw 'Unexpected WinGet errors must stop installation' }
 
 # Use the actual app list and switches, with no downloads or installer processes.
-function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tuning,
+function Get-OptionalInstalls([switch]$appsonly,[switch]$hwinfo, [switch]$magician, [switch]$tuning,
                               [switch]$firefox, [switch]$chrome, [switch]$armoury,
                               [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
+    $flags = ($PSBoundParameters.Keys | ForEach-Object { "-$_" }) -join ' '
+    $scope = Resolve-SetupScope $flags
     foreach ($stmt in $ast.EndBlock.Statements) {
         if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
             $stmt.Left.Extent.Text -in '$Apps', '$AppGroups', '$ArmouryApp') {
@@ -371,11 +373,15 @@ function Get-OptionalInstalls([switch]$hwinfo, [switch]$magician, [switch]$tunin
     }
     function Step {}
     function Test-Winget { -not $offline }
-    function Install-App($app) { if ($app.Group -ne 'base') { $app.Id } }
+    function Install-App($app) { if ($appsonly -or $app.Group -ne 'base') { $app.Id } }
     function Install-Magician { 'Magician' }
     function Install-CorsairAura { 'CorsairAura' }
     Install-SelectedApps
 }
+Assert-Equal ((Get-OptionalInstalls -appsonly -firefox) -join ',') 'Mozilla.Firefox'
+Assert-Equal ((Get-OptionalInstalls -appsonly -magician) -join ',') 'Magician'
+Assert-Equal ((Get-OptionalInstalls -appsonly -armoury) -join ',') 'Asus.ArmouryCrate,CorsairAura'
+Assert-Equal (@(Get-OptionalInstalls -appsonly) -contains 'Valve.Steam') $true
 Assert-Equal (@(Get-OptionalInstalls -gaming) -contains 'Logitech.GHUB') $false
 Assert-Equal ((Get-OptionalInstalls -firefox) -join ',') 'Mozilla.Firefox'
 Assert-Equal ((Get-OptionalInstalls -chrome) -join ',') 'Google.Chrome'
@@ -532,6 +538,64 @@ function Assert-Throws($action, $pattern) {
 
 Test-GraphicsReset
 
+function Test-MaintenancePreflight {
+    $fixture = @{Sleeps=0; ReadyAfter=2; MSI=$false; Driver=$false}
+    function Test-SetupDrives {}
+    function Start-Sleep { $fixture.Sleeps++ }
+    function Test-NetworkReady { $fixture.Sleeps -ge $fixture.ReadyAfter }
+    function Test-Path { $fixture.MSI }
+    function Test-DriverInstallerBusy { $fixture.Driver }
+    $nodrivers = $false
+    $noapps = $false
+    $noupdate = $true
+    Invoke-Preflight
+    Assert-Equal $fixture.Sleeps 2
+    $fixture.MSI = $true
+    Assert-Throws { Invoke-Preflight } '*Windows Installer is busy*'
+    $fixture.MSI = $false
+    $fixture.Driver = $true
+    Assert-Throws { Invoke-Preflight } '*driver installer*'
+    $nodrivers = $true
+    $fixture.ReadyAfter = 100
+    Assert-Throws { Invoke-Preflight } '*No active network*'
+    Assert-Equal $fixture.Sleeps 14
+    $noapps = $true
+    Invoke-Preflight
+    Assert-Equal $fixture.Sleeps 14
+}
+Test-MaintenancePreflight
+
+function Test-Maintenance {
+    $selected = Resolve-SetupScope '-appsonly -chrome'
+    Assert-Equal $selected.SkipBase $true
+    Assert-Equal $selected.SkipApps $false
+    Assert-Equal $selected.SkipUpdates $true
+    Assert-Equal $selected.SkipDrivers $true
+    $selected = Resolve-SetupScope '-driversonly -nogpu'
+    Assert-Equal $selected.SkipApps $true
+    Assert-Equal $selected.SkipDrivers $false
+    Assert-Equal $selected.SkipUpdates $true
+    foreach ($flags in '-appsonly -noapps','-driversonly -nodrivers','-driversonly -gaming',
+        '-appsonly -driversonly','-appsonly -tweaks','-driversonly -utc') {
+        Assert-Throws { Resolve-SetupScope $flags } '*conflicting*'
+    }
+    $nodrivers=$false
+    $nogpu=$false
+    $noupdate=$false
+    Test-StorageBudget 7GB 7GB $true
+    Assert-Throws { Test-StorageBudget 4GB 4GB $true } '*Low disk*'
+    Assert-Throws { Test-StorageBudget 10GB 1GB $false } '*Low disk*'
+    $nogpu=$true
+    Test-StorageBudget 4GB 1GB $false
+    $assign = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$SetupOptions'
+    }
+    $options = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n" + $assign.Extent.Text + "`n" + '$SetupOptions')
+    Assert-Equal (& $options -nogpu -driversonly -resume) '-driversonly -nogpu'
+    Assert-Equal (& $options -appsonly -hwinfo -elevated) '-appsonly -hwinfo'
+}
+Test-Maintenance
+
 function Test-WingetRestarts {
     foreach ($code in 0,0x8A150061,0x8A15002B,0x8A15010D) { Assert-Equal (Get-WingetResult $code) 'done' }
     foreach ($code in 3010,0x8A150109) { Assert-Equal (Get-WingetResult $code) 'finish' }
@@ -674,6 +738,11 @@ function Test-DisplayUpdates {
     $bundle = @{ Type=1; BundledUpdates=@(@{Type=1; BundledUpdates=@($localized)}) }
     Assert-Equal @(Select-WindowsUpdates @($bundle)).Count 0
     Assert-Equal @(Select-WindowsUpdates @($intel)).Count 1
+    $nogpu = $true
+    Assert-Equal @(Select-WindowsUpdates @($intel,$geforce,$display)).Count 0
+    Assert-Equal @(Select-WindowsUpdates @(@{Type=1; BundledUpdates=@($intel)})).Count 0
+    Assert-Equal @(Select-WindowsUpdates @(@{Type=2;DriverClass='System';Title='AMD chipset'})).Count 1
+    $nogpu = $false
     $bundle.BundledUpdates = @(@{ Type=2; DriverClass='Firmware' })
     Assert-Equal @(Select-WindowsUpdates @($bundle)).Count 0
     $bundle.BundledUpdates = @(@{ Type=2; DriverClass='Net' })
@@ -877,6 +946,9 @@ function Test-ResumeLifecycle {
         Assert-Equal $restored.Options $SetupOptions
         Register-UpdateResume $restored -Checkpoint
         Assert-Equal (Read-UpdateProgress).Waiting $false
+        Add-RunAction $restored 'Apps updated' 'Test.App'
+        Add-RunAction $restored 'Apps updated' 'Test.App'
+        $restored.WinGetRestarts += 'Microsoft.VCRedist.2015+.x64'
         $restored.WinGetRestarts += 'Microsoft.AppInstaller'
         Register-UpdateResume $restored -Checkpoint
         $savedTask.Settings.Enabled = $false
@@ -894,7 +966,8 @@ function Test-ResumeLifecycle {
         Register-UpdateResume $restored -Checkpoint -Recover
         Assert-Equal (Test-ResumeReady $restored) $true
         Assert-Equal (Read-UpdateProgress).Restarts 1
-        Assert-Equal (Read-UpdateProgress).WinGetRestarts[0] 'Microsoft.AppInstaller'
+        Assert-Equal (Read-UpdateProgress).WinGetRestarts[1] 'Microsoft.AppInstaller'
+        Assert-Equal ((Get-RunSummary (Read-UpdateProgress)) -match 'Apps updated 1 /') $true
         $duringTimer = 'cancel'
         Request-UpdateRestart $restored
         Assert-Equal $script:reboots 1
@@ -957,6 +1030,7 @@ function Test-PartialUpdates {
     Assert-Equal ($state.Tried -join ',') 'Successful/1,Bad install/1'
     Assert-Equal ($state.DownloadFailures -join ',') 'Bad download/1'
     Assert-Equal $installer.Updates.Count 2
+    Assert-Equal ($state.Actions -join ',') 'Windows updates|Successful'
     Assert-Equal @($warnings -like '*Bad download*').Count 1
     Assert-Equal @($warnings -like '*Bad install*').Count 1
 }
