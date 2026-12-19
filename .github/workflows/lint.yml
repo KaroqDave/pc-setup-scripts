@@ -70,6 +70,10 @@ jobs:
         shell: powershell
         run: ./tests/windows.ps1
 
+      - name: Load vendor catalog and signature checks without network access
+        shell: powershell
+        run: ./tools/check-catalogs.ps1 -CheckDefinitions
+
       - name: Windows diagnostics checks
         shell: powershell
         run: ./tests/diagnostics.ps1

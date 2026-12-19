@@ -1,5 +1,5 @@
 # Exercise the shipping parsers with representative hardware. No setup or installs.
-param([switch]$Signatures)
+param([switch]$Signatures, [switch]$CheckDefinitions)
 $ErrorActionPreference = 'Stop'
 $file = Join-Path $PSScriptRoot '../windows/windows-setup.ps1'
 $errors = $null
@@ -9,12 +9,29 @@ if ($errors) { throw ($errors -join [Environment]::NewLine) }
 $names = 'Get-AmdGpuPage','Get-AmdChipsetPage','Find-AmdLink','Get-AmdSoftwareLatest',
     'Get-AmdChipsetLatest','Get-AsusPackages','Get-NvidiaLatest','Select-DeviceIds',
     'Get-Json','ConvertTo-Version','Invoke-VendorRequest','Get-Installer','Info','Warn'
+# Get-Installer is inside the setup try block. Load only named definitions,
+# never the enclosing statements or the setup entry point.
+$functions = $ast.FindAll({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names
+}, $true)
+foreach ($name in $names) {
+    $matchesForName = @($functions | Where-Object { $_.Name -eq $name })
+    if ($matchesForName.Count -ne 1) { throw "Expected one definition for $name" }
+    . ([scriptblock]::Create($matchesForName[0].Extent.Text))
+}
 foreach ($stmt in $ast.EndBlock.Statements) {
-    if (($stmt -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $stmt.Name) -or
-        ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
-         $stmt.Left.Extent.Text -in '$Apps','$AmdProducts','$AmdSupport','$AsusSkip','$AsusSkipTitle')) {
+    if ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $stmt.Left.Extent.Text -in '$Apps','$AmdProducts','$AmdSupport','$AsusSkip','$AsusSkipTitle') {
         . ([scriptblock]::Create($stmt.Extent.Text))
     }
+}
+if ($CheckDefinitions) {
+    if (-not $AmdProducts -or -not $AsusSkip -or @($Apps | Where-Object { $_.Fallback }).Count -lt 2) {
+        throw 'Missing vendor definitions'
+    }
+    Write-Host 'Vendor audit definitions loaded'
+    return
 }
 if ($Signatures) {
     $Downloads = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
