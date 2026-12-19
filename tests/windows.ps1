@@ -7,6 +7,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors) { throw ($errors -join "`n") }
 $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish-InstallRecord',
     'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Get-LocalConfigPath','Read-SetupConfig','Get-SetupSwitches','Resolve-SetupOptions','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+    'Read-NvidiaSmi','Get-ReBarState','Get-NvidiaCard','Get-NvidiaInstalled','Get-GeForceModel','Get-NvidiaLatest','Install-NvidiaDriver',
+    'Install-NvidiaApp','Get-NvidiaAppDownload','Get-NvidiaAppVersion',
     'Get-WingetResult','Request-WingetRestart','Test-ExcludedDriver','Test-RadeonInstall',
     'Get-BluetoothTarget','Get-BluetoothIds','Get-BluetoothProvider','Test-BluetoothBinding','Reset-GraphicsPreferences',
     'Test-BluetoothTarget','Get-BluetoothInf','Confirm-BluetoothRecovery','Invoke-BluetoothRecovery',
@@ -20,7 +22,7 @@ $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish
     'New-UpdateProgress', 'Get-UpdateBatch', 'Select-WindowsUpdates', 'Invoke-UpdateRounds', 'Get-ResumeTaskName',
     'Wait-UpdateIdle', 'Get-ResumeTask', 'Test-ResumeReady', 'Save-UpdateProgress',
     'Get-GraphicsPreference','Test-SkipDisplayUpdate','Get-MainGpuVendor','Test-AmdCompletion','Complete-AmdStage',
-    'Invoke-AmdInstaller','Wait-DriverInstaller','Clear-RunDownloads','Get-WuPendingCached','Install-UpdateBatch',
+    'Invoke-AmdInstaller','Test-DriverInstallerBusy','Wait-DriverInstaller','Clear-RunDownloads','Get-WuPendingCached','Install-UpdateBatch',
     'Register-UpdateResume', 'Read-UpdateProgress', 'Remove-UpdateResume', 'Request-UpdateRestart'
 foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
     if ($names -contains $fn.Name) { . ([scriptblock]::Create($fn.Extent.Text)) }
@@ -366,7 +368,7 @@ Install-App $app
 if ($failure -notlike '*exit 5*') { throw 'Unexpected WinGet errors must stop installation' }
 
 # Use the actual app list and switches, with no downloads or installer processes.
-function Get-OptionalInstalls([switch]$appsonly,[switch]$hwinfo, [switch]$magician, [switch]$tuning,
+function Get-OptionalInstalls([switch]$nvidiaapp,[switch]$appsonly,[switch]$hwinfo, [switch]$magician, [switch]$tuning,
                               [switch]$firefox, [switch]$chrome, [switch]$armoury,
                               [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
     $flags = ($PSBoundParameters.Keys | ForEach-Object { "-$_" }) -join ' '
@@ -380,10 +382,13 @@ function Get-OptionalInstalls([switch]$appsonly,[switch]$hwinfo, [switch]$magici
     function Step {}
     function Test-Winget { -not $offline }
     function Install-App($app) { if ($appsonly -or $app.Group -ne 'base') { $app.Id } }
+    function Install-NvidiaApp { 'NVIDIA.App' }
     function Install-Magician { 'Magician' }
     function Install-CorsairAura { 'CorsairAura' }
     Install-SelectedApps
 }
+Assert-Equal ((Get-OptionalInstalls -appsonly -nvidiaapp) -join ',') 'NVIDIA.App'
+Assert-Equal ((Get-OptionalInstalls -nvidiaapp -noapps) -join ',') ''
 Assert-Equal ((Get-OptionalInstalls -appsonly -firefox) -join ',') 'Mozilla.Firefox'
 Assert-Equal ((Get-OptionalInstalls -appsonly -magician) -join ',') 'Magician'
 Assert-Equal ((Get-OptionalInstalls -appsonly -armoury) -join ',') 'Asus.ArmouryCrate,CorsairAura'
@@ -659,7 +664,8 @@ function Test-InterruptedInstall {
     Assert-Equal $fixture.Saved.PendingInstall $null
     Assert-Equal ($progress.Actions -contains 'Apps installed|Mozilla.Firefox') $true
     function Get-NvidiaInstalled { [version]'620.1' }
-    Start-InstallRecord 'NVIDIA' 'Drivers' '621.47'
+    Start-InstallRecord 'NVIDIA' 'Drivers' '621.47' 'PCI\VEN_10DE&DEV_2B85'
+    Assert-Equal $fixture.Saved.PendingInstall.DeviceId 'PCI\VEN_10DE&DEV_2B85'
     Assert-Throws { Finish-InstallRecord -Interrupted } '*after interruption*'
     function Get-NvidiaInstalled { [version]'621.47' }
     Finish-InstallRecord -Interrupted
@@ -835,6 +841,12 @@ function Test-DisplayUpdates {
     Assert-Equal (Get-MainGpuVendor) 'NVIDIA'
     Assert-Equal @(Select-WindowsUpdates $offers).Count 0
     $intel = @{ Type=2; DriverClass='Display'; DriverManufacturer='Intel Corporation'; Title='Intel graphics' }
+    $classless = @{ Type=2; DriverHardwareID='PCI\VEN_10DE&DEV_9999' }
+    $unknown = @{ Type=2; DriverClass='Display' }
+    $named = @{ Type=2; DriverClass='Carte graphique'; DriverModel='GeForce RTX 5090' }
+    $audio = @{ Type=2; DriverClass='MEDIA'; DriverManufacturer='NVIDIA'; Title='HD Audio' }
+    Assert-Equal @(Select-WindowsUpdates @($classless,$unknown,@{Type=1;BundledUpdates=@($named)})).Count 0
+    Assert-Equal @(Select-WindowsUpdates @($audio)).Count 1
     $geforce = @{ Type=2; DriverClass='Display'; DriverManufacturer='NVIDIA Corporation'; Title='NVIDIA graphics' }
     Assert-Equal (@(Select-WindowsUpdates @($intel,$geforce)).Title -join ',') 'Intel graphics'
 
@@ -1469,5 +1481,154 @@ Assert-Equal (Get-SetupExitCode) 1
 $NMissing = 0
 $Manual = @('pending')
 Assert-Equal (Get-SetupExitCode) 1
+function Test-NvidiaTelemetry {
+    function Test-Path { $true }
+    function New-Object {
+        $fake = [pscustomobject]@{StartInfo=@{};ExitCode=$fixture.Exit;StandardOutput=$stream;StandardError=$stream}
+        $fake | Add-Member ScriptMethod Start { $true }
+        $fake | Add-Member ScriptMethod WaitForExit { param($ms) $fixture.Wait=$ms; $fixture.Responds }
+        $fake | Add-Member ScriptMethod Kill { $fixture.Killed=$true }
+        $fake | Add-Member ScriptMethod Dispose { $fixture.Disposed=$true }
+        $fake
+    }
+    $fixture = @{Exit=0; Responds=$true}
+    $stream = [pscustomobject]@{}
+    $stream | Add-Member ScriptMethod ReadToEndAsync {
+        $task = [pscustomobject]@{Result='BAR1 Memory Usage  Total : 256 MiB'}
+        $task | Add-Member ScriptMethod Wait { $true }
+        $task
+    }
+    Assert-Equal ((Get-ReBarState) -like '*256 MiB*Confirm*') $true
+    $fixture.Exit = 1
+    Assert-Equal (Get-ReBarState) $null
+    $fixture.Responds = $false
+    $fixture.Disposed = $false
+    Assert-Equal (Get-ReBarState) $null
+    Assert-Equal $fixture.Killed $true
+    Assert-Equal $fixture.Disposed $true
+    Assert-Equal $fixture.Wait 8000
+}
+Test-NvidiaTelemetry
+
+function Test-NvidiaWorkers {
+    $worker = @{Name='setup.exe';ParentProcessId=123;CreationDate=(Get-Date)
+        ExecutablePath='C:\NVIDIA\DisplayDriver\621.47\setup.exe'}
+    function Get-CimInstance { $worker }
+    Assert-Equal (Test-DriverInstallerBusy 456 ([datetime]::MinValue)) $true
+    Assert-Equal (Test-DriverInstallerBusy 456 (Get-Date).AddSeconds(30)) $false
+    $worker.ExecutablePath = 'C:\Downloads\other\setup.exe'
+    Assert-Equal (Test-DriverInstallerBusy 456 ([datetime]::MinValue)) $false
+    $worker.Name = '621.47-notebook-win10-win11-64bit-international-dch-whql.exe'
+    Assert-Equal (Test-DriverInstallerBusy 456 ([datetime]::MinValue)) $true
+}
+Test-NvidiaWorkers
+
+function Test-Nvidia {
+    $OsBuild = 26100
+    $script:NvLatest = $null
+    $script:Manual = New-Object 'System.Collections.Generic.List[string]'
+    $card = @{Vendor='NVIDIA';Id='PCI\VEN_10DE&DEV_2B85&SUBSYS_11941D05';Name='Basic';Problem=0;HasDriver=$false}
+    $row = @{DeviceID=$card.Id;DriverProviderName='Microsoft';IsSigned=$true}
+    $fixture = @{Cards=@(@{Vendor='AMD'},$card); Downloads=0; Runs=0}
+    function Get-Gpus { $fixture.Cards }
+    function Get-CimInstance { $row }
+    function Test-Laptop { $fixture.Notebook }
+    function Warn {}
+    function Skip {}
+    function Info {}
+    function Assert-DriverReady {}
+    function Get-NvidiaExtractor {}
+    function Test-DriverInstallerBusy { $fixture.Busy }
+    function Remove-Item {}
+    function Get-ItemProperty { $fixture.App }
+    function Get-Installer($url,$signer) {
+        Assert-Equal ($signer -match 'NVIDIA Corporation') $true
+        $fixture.Downloads++
+        if ($fixture.Race) { $row.DriverVersion = $card.DriverVersion = '32.0.16.2200' }
+        'mock.exe'
+    }
+    function Invoke-Installer { $fixture.Runs++; 0 }
+    function Start-InstallRecord($id,$group,$version,$deviceId) {
+        $fixture.Job = @{Id=$id;Version=$version;DeviceId=$deviceId}
+    }
+    function Complete-VendorInstall {}
+    $fixture.Table = "| NVIDIA GeForce RTX 5090 | 2B85 |"
+    $fixture.AppUrl = 'https://us.download.nvidia.com/nvapp/client/11.0.9.603/x64/NVIDIA_app_v11.0.9.603_x64.exe'
+    function Invoke-VendorRequest($url) {
+        if ($url -like '*README.md') { return $fixture.Table }
+        if ($url -like '*nvidia-app/*') { return $fixture.AppUrl }
+        "<LookupValueSearch><LookupValues><LookupValue><Name>$model</Name><ParentID>9</ParentID><Value>1</Value></LookupValue></LookupValues></LookupValueSearch>"
+    }
+    $model = 'GeForce RTX 5090'
+    $pkg = @{Name='GeForce%20Game%20Ready%20Driver';Success='1';IsWHQL='1';IsBeta='0';IsCRD='0';Is64Bit='1';Version='621.47'
+        DownloadURL='https://us.download.nvidia.com/Windows/621.47/621.47-desktop-win10-win11-64bit-international-dch-whql.exe'
+        series=@(@{products=@(@{productName='NVIDIA%20GeForce%20RTX%205090'})})}
+    function Get-Json($url) { $fixture.Query=$url; @{IDS=@(@{downloadInfo=$pkg})} }
+
+    Assert-Equal (Get-NvidiaInstalled) $null
+    Assert-Equal (Get-NvidiaLatest).Model $model
+    Assert-Equal ($fixture.Query -match 'osID=135&') $true
+    $script:NvLatest = $null
+    $fixture.Table += "`n| GeForce RTX 3080 | 2B85 |"
+    Assert-Equal (Get-NvidiaLatest) $null
+    $fixture.Table += "`n| GeForce RTX 3060 Laptop GPU | 2B85 1D05 1194 |"
+    Assert-Equal (Get-GeForceModel $card) 'GeForce RTX 3060 Laptop GPU'
+    $fixture.Table = '| NVIDIA GeForce RTX 5090 | 2B85 |'
+    $fixture.Notebook = $true
+    Assert-Equal (Get-NvidiaLatest) $null
+    $fixture.Notebook = $false
+    $pkg.IsBeta = '1'
+    Assert-Equal (Get-NvidiaLatest) $null
+    $pkg.IsBeta = '0'
+    $pkg.DownloadURL = $pkg.DownloadURL.Replace('desktop','notebook')
+    Assert-Equal (Get-NvidiaLatest) $null
+    $pkg.DownloadURL = $pkg.DownloadURL.Replace('notebook','desktop')
+    $pkg.series[0].products[0].productName = 'GeForce RTX 4090'
+    Assert-Equal (Get-NvidiaLatest) $null
+    $pkg.series[0].products[0].productName = $model
+
+    Install-NvidiaDriver
+    Assert-Equal $fixture.Runs 1
+    Assert-Equal $fixture.Job.DeviceId $card.Id
+    Assert-Equal (Test-InstallRecord $fixture.Job) $false
+    $card.Name = "NVIDIA $model"
+    $card.HasDriver = $true
+    $row.DriverProviderName = 'NVIDIA'
+    $row.DriverVersion = $card.DriverVersion = '32.0.16.2147'
+    Assert-Equal (Get-NvidiaInstalled) ([version]'621.47')
+    Assert-Equal (Test-InstallRecord $fixture.Job) $true
+    Install-NvidiaDriver
+    Assert-Equal $fixture.Downloads 1
+    Assert-Throws { Get-NvidiaInstalled 'another' } '*changed*'
+    $row.IsSigned = $false
+    Assert-Throws { Get-NvidiaInstalled } '*unverified*'
+    $row.IsSigned = $true
+    $card.Problem = 43
+    Assert-Throws { Get-NvidiaInstalled } '*43*'
+    $card.Problem = 0
+    $row.DriverVersion = $card.DriverVersion = '32.0.16.2114'
+    $fixture.Busy = $true
+    Assert-Throws { Install-NvidiaDriver } '*Another driver installer*'
+    Assert-Equal $fixture.Runs 1
+    $fixture.Busy = $false
+    $fixture.Race = $true
+    Install-NvidiaDriver
+    Assert-Equal $fixture.Downloads 3
+    Assert-Equal $fixture.Runs 1
+    $fixture.Race = $false
+
+    Install-NvidiaApp
+    Assert-Equal $fixture.Runs 2
+    Assert-Equal $fixture.Job.Id 'NVIDIA.App'
+    $fixture.App = @{DisplayName='NVIDIA app';Publisher='NVIDIA Corporation';DisplayVersion='11.0.9.603'}
+    Assert-Equal (Test-InstallRecord $fixture.Job) $true
+    Install-NvidiaApp
+    Assert-Equal $fixture.Downloads 4
+    $fixture.AppUrl = $fixture.AppUrl.Replace('/11.0.9.603/', '/11.0.9.600/')
+    Assert-Throws { Get-NvidiaAppDownload } '*x64 installer*'
+    $fixture.Cards += $card
+    Assert-Throws { Get-NvidiaCard } '*2 active*'
+}
+Test-Nvidia
 $script:LASTEXITCODE = 0  # Clear the simulated WinGet exit code.
 Write-Host 'Windows behavior checks passed'

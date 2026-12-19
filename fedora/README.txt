@@ -97,6 +97,13 @@ notice alone is fine. After reboot, check again with the same flags.
 The guide and final output include a check command with your setup options.
 NVIDIA module versions must match the installed driver. Resolve a mismatch
 before booting that kernel. Diagnostics filter kernel command lines.
+
+On NVIDIA, use --drivers-only for graphics setup. After reboot, run
+bash fedora-setup.sh --health to check PCI binding, module and library
+versions, nvidia-smi, VRAM, temperature and DRM modesetting. Setup ignores
+NVIDIA devices bound to vfio-pci. If it detects older hardware or a legacy
+driver branch, choose the supported driver manually before graphics setup.
+The guide includes a per-game launch option for hybrid laptops.
 Keep fedora-eac-args.txt until undo succeeds. Missing boot entries stop
 rollback. Check sudo grubby --info=ALL and review changed entries manually.
 

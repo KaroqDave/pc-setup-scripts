@@ -12,7 +12,8 @@
 # safe to re-run at any time.
 #
 # Run as your normal user (not root):  bash cachyos-setup.sh
-# Checks NVIDIA module versions and prints a check command with your options.
+# Checks NVIDIA kernel modules, PCI binding, nvidia-smi and DRM modesetting.
+# Skips VFIO-bound NVIDIA cards and stops for recognized legacy branches.
 #   --diagnostics   save local setup, kernel and graphics details without sudo
 #   Setup checks disk and network readiness and summarizes package changes.
 #   --check         show what is installed/active and change nothing (no sudo needed)
@@ -35,7 +36,7 @@
 #   --config FILE   load local JSON, custom defaults to my-pc.json
 #   --export-config FILE  save options and exit (new file only)
 #   --preview       plan only, no sudo, updates, installs or guide
-#   --health        read-only hardware overview
+#   --health        hardware overview with NVIDIA runtime verification
 #   --drivers-only  essential driver stack without system upgrade or apps
 #   --apps-only     selected apps without full upgrade or driver setup
 #   --dev-core --python --node --rust --editors --ai-tools --containers
@@ -305,25 +306,6 @@ PYSAVE
   echo "Saved $EXPORT_FILE"
   exit
 fi
-if [[ $MODE == health ]]; then
-  overview
-  if command -v mokutil >/dev/null; then mokutil --sb-state || echo "Secure Boot unverified"; fi
-  if [[ -r /sys/class/tpm/tpm0/tpm_version_major ]]; then
-    echo "TPM version $(cat /sys/class/tpm/tpm0/tpm_version_major)"
-  else echo "TPM unverified"; fi
-  if command -v kscreen-doctor >/dev/null; then kscreen-doctor -o || echo "Displays unverified"; fi
-  if [[ -r /sys/devices/system/cpu/amd_pstate/prefcore ]]; then
-    echo "AMD preferred cores $(cat /sys/devices/system/cpu/amd_pstate/prefcore)"
-  else echo "AMD preferred core support unverified"; fi
-  if [[ -d /sys/class/bluetooth/hci0 ]]; then echo "Bluetooth controller detected"
-  else echo "Bluetooth controller unverified"; fi
-  for sensor in /sys/class/nvme/nvme*/device/hwmon/hwmon*/temp1_input /sys/class/nvme/nvme*/hwmon*/temp1_input; do
-    if [[ -r $sensor ]]; then awk '{printf "NVMe temperature %.1f C\n",$1/1000}' "$sensor"; fi
-  done
-  echo "Verify memory speed, EXPO and preferred cores in firmware."
-  exit
-fi
-
 printf -v VERIFY ' %q' "$SCRIPT_PATH" --check "${CHECK_FLAGS[@]}"
 printf -v REFRESH ' %q' "$SCRIPT_PATH" --guide "${CHECK_FLAGS[@]}"
 # The guide lives next to the script, so the folder stays complete.
@@ -487,6 +469,29 @@ put_file() {
 # GeForce card does not count. AMD next to Intel is either a Ryzen iGPU with an
 # Arc card or an Intel iGPU with a Radeon: there the card the firmware starts the
 # screen on (boot_vga) decides, except for a detected discrete Navi 48.
+# Never choose a GPU assigned to a virtual machine as the host driver target.
+NVIDIA_PCI=()
+NV_LEGACY=""
+scan_nvidia() {
+  local d address name
+  for d in /sys/bus/pci/devices/*; do
+    [[ -r $d/class && $(<"$d/class") == 0x03* && $(<"$d/vendor") == 0x10de ]] || continue
+    [[ ! -L $d/driver || $(readlink "$d/driver") != */vfio-pci ]] || continue
+    address="${d##*/}"
+    NVIDIA_PCI+=("$address")
+    name="$(LC_ALL=C lspci -s "$address" 2>/dev/null || true)"
+    # Do not try a Turing-or-newer stack on a known older architecture.
+    if [[ $name =~ (GP|GM|GK|GF|GT|G)[0-9]{2,3}([A-Z]*[[:space:]]|$) ||
+          $name =~ GeForce[[:space:]](GTX|GT)[[:space:]](10[0-9]{2}|[0-9]{3})[^0-9] ]]; then
+      NV_LEGACY="$address"
+    fi
+  done
+  if (( ${#NVIDIA_PCI[@]} )); then
+    if pacman -Qq 2>/dev/null | grep -E '^nvidia-[0-9]+xx(-|$)' >/dev/null; then NV_LEGACY="installed legacy package"; fi
+  fi
+}
+scan_nvidia
+
 detect_gpu() {
   local d v ids="" boot=""
   for d in /sys/bus/pci/devices/*; do
@@ -498,7 +503,7 @@ detect_gpu() {
       RADEON_PCI="${d##*/}"
     fi
   done
-  if [[ $ids == *0x10de* ]]; then GPU=nvidia
+  if (( ${#NVIDIA_PCI[@]} )); then GPU=nvidia
   elif [[ -n $RADEON_PCI ]]; then GPU=amd
   elif [[ $ids == *0x1002* && $ids == *0x8086* ]]; then
     if [[ $boot == 0x8086 ]]; then GPU=intel; else GPU=amd; fi
@@ -512,7 +517,7 @@ detect_gpu
 # never has to pick a Vulkan driver by itself. Without a known card (a VM, a
 # server GPU) that's Mesa's software Vulkan, not some other vendor's driver.
 case $GPU in
-  nvidia) GPU_LABEL="NVIDIA";  STEAM_GPU=(lib32-nvidia-utils) ;;
+  nvidia) GPU_LABEL="NVIDIA (${NVIDIA_PCI[*]})";  STEAM_GPU=(lib32-nvidia-utils) ;;
   amd)
     GPU_LABEL="AMD"
     if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
@@ -606,8 +611,6 @@ nv_mod_all() {
   done < <(kernels)
   "$seen"
 }
-kmod_loaded()   { [[ -r /proc/driver/nvidia/version ]]; }
-driver_live()   { [[ -s /sys/module/nvidia/version && "$(cat /sys/module/nvidia/version 2>/dev/null)" == "$(nv_ver)" ]]; }
 nv_flavour()    {
   case "$(modinfo -F license nvidia 2>/dev/null)" in
     *MIT*) echo "open kernel module" ;;
@@ -615,7 +618,11 @@ nv_flavour()    {
     *)     echo "proprietary kernel module" ;;
   esac
 }
-gl_flatpak()    { local v; v="$(nv_ver)"; flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4; }
+gl_flatpak() {
+  local v
+  v="$(nv_ver)" && [[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]] || return 1
+  flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4
+}
 
 # Only an explicitly requested LAN rule needs the live firewall state.
 ufw_status() {
@@ -770,6 +777,74 @@ pass()   { row OK "$1"; N_OK=$((N_OK + 1)); }
 absent() { row MISSING "$1"; N_MISSING=$((N_MISSING + 1)); }
 wait_reboot() { row REBOOT "$1"; N_REBOOT=$((N_REBOOT + 1)); }
 
+# Module presence alone does not prove that the GPU is usable. Check PCI
+# binding and the management library independently, including hybrid laptops.
+nvidia_runtime() {
+  local address binding version installed="" metrics="" row_text modeset
+  if [[ -n $NV_LEGACY ]]; then
+    unverified "Legacy NVIDIA hardware or driver ($NV_LEGACY). Select the supported branch manually."
+  fi
+  version="$(cat /sys/module/nvidia/version 2>/dev/null || true)"
+  if [[ -n $version ]]; then
+    installed="$(nv_ver 2>/dev/null)" || installed=""
+    if [[ ! $installed =~ ^[0-9]+([.][0-9]+)+$ ]]; then
+      unverified "Cannot determine installed NVIDIA library version."
+    elif [[ $version == "$installed" ]]; then pass "Loaded NVIDIA $version matches installed libraries"
+    else wait_reboot "Loaded NVIDIA $version differs from installed libraries. Verify after reboot."; fi
+    if have nvidia-smi; then
+      metrics="$(timeout 8s nvidia-smi --query-gpu=pci.bus_id,name,driver_version,memory.total,temperature.gpu \
+        --format=csv,noheader,nounits 2>/dev/null)" || metrics=""
+    fi
+  else
+    absent "NVIDIA module not loaded. Check Secure Boot and kernel modules."
+  fi
+  for address in "${NVIDIA_PCI[@]}"; do
+    binding="$(readlink "/sys/bus/pci/devices/$address/driver" 2>/dev/null || true)"
+    binding="${binding##*/}"
+    if [[ $binding != nvidia ]]; then
+      absent "NVIDIA $address uses ${binding:-no driver} (expected nvidia). Check after reboot."
+      continue
+    fi
+    pass "NVIDIA $address bound to nvidia"
+    # nvidia-smi pads the PCI domain to eight hex digits. Match the entire BDF.
+    row_text="$(awk -F ', *' -v pci="$address" -v ver="$version" '
+      $1 ~ /^0000[[:xdigit:]]{4}:/ { $1=substr($1,5) }
+      tolower($1)==tolower(pci) && ("v" $3)==("v" ver) && NF==5 {print $2 ", " $3 ", " $4 " MiB, " $5 " C"}' <<< "$metrics")"
+    if [[ -n $row_text ]]; then pass "nvidia-smi $address $row_text"
+    elif [[ -n $version && $version == "$installed" ]]; then unverified "nvidia-smi could not verify $address. Check the driver and utilities."
+    else row INFO "Recheck nvidia-smi after loading matching modules."; fi
+  done
+  modeset="$(cat /sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
+  case "$modeset" in
+    Y|1) pass "NVIDIA DRM modesetting enabled" ;;
+    N|0) row INFO "NVIDIA DRM modesetting disabled. Check Wayland support." ;;
+    *) row INFO "NVIDIA DRM modesetting unverified" ;;
+  esac
+}
+
+if [[ $MODE == health ]]; then
+  overview
+  if command -v mokutil >/dev/null; then mokutil --sb-state || echo "Secure Boot unverified"; fi
+  if [[ -r /sys/class/tpm/tpm0/tpm_version_major ]]; then
+    echo "TPM version $(cat /sys/class/tpm/tpm0/tpm_version_major)"
+  else echo "TPM unverified"; fi
+  if command -v kscreen-doctor >/dev/null; then kscreen-doctor -o || echo "Displays unverified"; fi
+  if [[ -r /sys/devices/system/cpu/amd_pstate/prefcore ]]; then
+    echo "AMD preferred cores $(cat /sys/devices/system/cpu/amd_pstate/prefcore)"
+  else echo "AMD preferred core support unverified"; fi
+  if [[ -d /sys/class/bluetooth/hci0 ]]; then echo "Bluetooth controller detected"
+  else echo "Bluetooth controller unverified"; fi
+  for sensor in /sys/class/nvme/nvme*/device/hwmon/hwmon*/temp1_input /sys/class/nvme/nvme*/hwmon*/temp1_input; do
+    if [[ -r $sensor ]]; then awk '{printf "NVMe temperature %.1f C\n",$1/1000}' "$sensor"; fi
+  done
+  echo "Verify memory speed, EXPO and preferred cores in firmware."
+  if [[ $GPU == nvidia ]]; then
+    nvidia_runtime
+    (( N_MISSING == 0 )) || exit 1
+  fi
+  exit 0
+fi
+
 # item LABEL TEST...: the test passes or the thing is missing.
 item() {
   local label="$1"; shift
@@ -829,11 +904,16 @@ report() {
     case $GPU in
       nvidia)
         group "NVIDIA $(nv_ver) ($(nv_flavour))"
-        item "Kernel module loaded" kmod_loaded
+        nvidia_runtime
         item "Matching module for every kernel" nv_mod_all
-        if driver_live; then pass "Loaded driver matches the installed packages"
-        else wait_reboot "Loaded driver matches the installed packages"; fi
+        while read -r base ver; do
+          if ! nv_mod_for "$ver"; then
+            if [[ $base == linux-cachyos-eac ]]; then row INFO "Check signed EAC modules with eac-setup."
+            else row INFO "Missing or mismatched NVIDIA module for $base ($ver). Check headers and DKMS."; fi
+          fi
+        done < <(kernels)
         item "CUDA and OpenCL" pkg_ok nvidia-utils opencl-nvidia
+        item "Vulkan diagnostic tools" pkg_ok vulkan-tools
         if $STEAM; then item "32-bit libraries" pkg_ok lib32-nvidia-utils; fi
         item "Video acceleration (VA-API)" pkg_ok libva-nvidia-driver
         if ! $ONLY_DRIVERS && flatpak_apps; then
@@ -1359,6 +1439,15 @@ NVIDIA: the kernel module is either prebuilt for each CachyOS kernel
 Before rebooting after a kernel or driver update, run the --check command from
 the top of this file: "Matching module for every kernel" must say OK.
 
+After reboot, run bash cachyos-setup.sh --health. Check PCI binding, the
+loaded driver and nvidia-smi for each card. Check DRM modesetting for
+Wayland. Setup leaves kernel options alone. Cards bound to vfio-pci are
+ignored. For older cards, check the supported driver branch first.
+
+On a hybrid laptop, try this Steam launch option for one game if it starts
+on integrated graphics. Remove the option to undo it.
+  __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia %command%
+
 If you boot to a black screen: restart, pick another kernel (or a snapshot) in
 the boot menu, run this script again, and it adds the missing module.
 EOF
@@ -1713,6 +1802,10 @@ if [[ $MODE == guide ]]; then
   exit
 fi
 
+if [[ $GPU == nvidia && -n $NV_LEGACY ]] && { ! $ONLY_APPS || $STEAM || $HEROIC; }; then
+  die "Legacy NVIDIA hardware or driver ($NV_LEGACY). Use the distro's legacy driver instructions before setup."
+fi
+
 step "Pre-install checks"
 preflight
 START_SECONDS=$SECONDS
@@ -1782,11 +1875,12 @@ if ! $ONLY_APPS; then
     # module comes per kernel: a prebuilt package (linux-cachyos-nvidia-open) or DKMS.
     # Every kernel needs one, or booting the second kernel ends at a black screen.
     step "Checking the NVIDIA driver"
-    need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver nvtop
+    need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver nvtop vulkan-tools
     # What the existing modules are: the package that ships each (none for DKMS
     # builds), and open or proprietary. A kernel without one gets the same kind, so
     # a card that needs the proprietary module never gets the open one.
     mapfile -t KERNELS < <(kernels)
+    (( ${#KERNELS[@]} )) || die "No installed kernel found. Check /usr/lib/modules before rebooting."
     NV_DKMS="$(pacman -Qq 2>/dev/null | grep -E '^nvidia.*-dkms$' | head -n1 || true)"
     NV_PREBUILT=()
     NV_FL=-open
@@ -2006,13 +2100,18 @@ fi
 # Gaming can install the first Flatpak app on a fresh machine.
 if ! $ONLY_DRIVERS && { ! $ONLY_APPS || $HEROIC; } && [[ $GPU == nvidia ]] && flatpak_apps; then
   flathub_ready
-  NV_DASHED="$(nv_ver)"; NV_DASHED="${NV_DASHED//./-}"
-  for gl in GL GL32; do
-    if ! gl_flatpak "$gl" >/dev/null 2>&1; then
-      flatpak install --user -y flathub "org.freedesktop.Platform.$gl.nvidia-$NV_DASHED//1.4" \
-        || echo "NOTE: Flathub doesn't have $gl for this driver yet; retry later with --check."
-    fi
-  done
+  if NV_VERSION="$(nv_ver)" && [[ $NV_VERSION =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    NV_DASHED="${NV_VERSION//./-}"
+    for gl in GL GL32; do
+      if ! gl_flatpak "$gl" >/dev/null 2>&1; then
+        flatpak install --user -y flathub "org.freedesktop.Platform.$gl.nvidia-$NV_DASHED//1.4" \
+          || echo "NOTE: Flathub doesn't have $gl for this driver yet; retry later with --check."
+      fi
+    done
+  else
+    note "Cannot match Flatpak libraries without a valid NVIDIA driver version."
+    MANUAL=true
+  fi
 fi
 
 # 10. Optional extras

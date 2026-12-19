@@ -44,6 +44,7 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -firefox    install Mozilla Firefox through WinGet (separate from -all)
   -chrome     install Google Chrome through WinGet (separate from -all)
   -lghub      install Logitech G HUB through WinGet (separate from -all)
+  -nvidiaapp  add the NVIDIA App on a GeForce PC (separate from -all)
   -magician   run Samsung Magician setup for SSDs (separate from -all)
   -armoury    ASUS Armoury Crate and Aura Sync for known Corsair RGB kits
               (separate from -all)
@@ -110,6 +111,7 @@ param(
   [switch]$tuning,
   [switch]$hwinfo,
   [switch]$magician,
+  [switch]$nvidiaapp,
   [switch]$riot,
   [switch]$other,
   [switch]$dev,
@@ -128,7 +130,7 @@ $ConfigRoot = $PSScriptRoot
 function Get-SetupSwitches {
   @(
     'appsonly','driversonly','nogpu','noupdate','norestart','nodrivers','noapps','armoury'
-    'lghub','firefox','chrome','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician'
+    'lghub','firefox','chrome','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','nvidiaapp'
     'riot','other','dev','all','nobase','noaura','nochipset','noboard','chipsetonly','gpuonly'
     'boardonly','bluetoothonly','steam','battlenet','epic','ea','ubisoft','gog','discord','obs'
     'vlc','runtimes','vscode','cursor','aitools','sevenzip'
@@ -167,7 +169,7 @@ function Read-SetupConfig($name) {
     drivers = @{ chipset='!nochipset'; graphics='!nogpu'; motherboard='!noboard' }
     applications = @{ armouryCrate='armoury'; corsairAura='!noaura'; logitechGHub='lghub'; samsungMagician='magician' }
   }
-  foreach ($key in 'firefox','chrome','hwinfo','steam','battlenet','epic','ea','ubisoft','gog','discord','obs','vlc','runtimes','vscode','cursor','aitools','sevenzip') {
+  foreach ($key in 'firefox','chrome','hwinfo','nvidiaapp','steam','battlenet','epic','ea','ubisoft','gog','discord','obs','vlc','runtimes','vscode','cursor','aitools','sevenzip') {
     $maps.applications[$key] = $key
   }
   foreach ($prop in $obj.PSObject.Properties) {
@@ -248,6 +250,7 @@ Use -undotweaks and -health alone.
 Run the same command after a pause or use the menu to resume.
   .\windows-setup.cmd -preview -profile gaming -firefox -tweaks
   .\windows-setup.cmd -appsonly -discord -obs -vlc
+  .\windows-setup.cmd -appsonly -nvidiaapp
   .\windows-setup.cmd -exportconfig my-pc.json -profile gaming
   .\windows-setup.cmd -config my-pc.json
 '@
@@ -270,7 +273,7 @@ function Resolve-SetupScope($options) {
     throw 'All drivers excluded. Choose one driver task.'
   }
   $selected = @($flags | Where-Object {
-    $_ -in '-armoury','-lghub','-firefox','-chrome','-gaming','-tuning','-hwinfo','-magician','-riot',
+    $_ -in '-armoury','-lghub','-firefox','-chrome','-gaming','-tuning','-hwinfo','-magician','-nvidiaapp','-riot',
       '-other','-dev','-all','-steam','-battlenet','-epic','-ea','-ubisoft','-gog','-discord','-obs',
       '-vlc','-runtimes','-vscode','-cursor','-aitools','-sevenzip'
   }).Count -gt 0
@@ -722,44 +725,107 @@ function Get-MainGpuVendor($cards = @(Get-Gpus)) {
   return 'None'
 }
 
-# NVIDIA driver version from the Windows one: 32.0.16.2114 -> 621.14
-function Get-NvidiaInstalled {
-  $g = Get-Gpus | Where-Object { $_.Vendor -eq 'NVIDIA' -and $_.HasDriver } | Select-Object -First 1
-  if (-not $g) { return $null }
-  $p = $g.DriverVersion.Split('.')
-  $d = $p[2] + $p[3].PadLeft(4, '0')
-  $d = $d.Substring($d.Length - 5)
-  [version]('{0}.{1}' -f $d.Substring(0, 3), $d.Substring(3))
+# Match one active PCI display. Never infer a model from the chassis alone.
+# Hybrid laptops also have a non-NVIDIA controller.
+function Get-NvidiaCard {
+  $cards = @(Get-Gpus | Where-Object { $_.Vendor -eq 'NVIDIA' })
+  if ($cards.Count -ne 1) { throw "Found $($cards.Count) active NVIDIA adapters. Review drivers individually." }
+  $cards[0]
 }
 
-# Newest Game Ready driver from NVIDIA's own driver search (the same one the
-# website uses). The desktop package is the same for every current GeForce card,
-# so a GPU that has no driver yet (no name) uses the RTX 5090 entry.
+function Get-NvidiaInstalled($expectedId) {
+  $g = Get-NvidiaCard
+  if ($expectedId -and $g.Id -ne $expectedId) { throw 'The NVIDIA adapter changed. Check Device Manager.' }
+  if ($g.Problem -eq 28) { return $null }
+  if ($g.Problem) { throw "NVIDIA device problem (Code $($g.Problem)). Check Device Manager before replacing its driver." }
+  $rows = @(Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY'" -ErrorAction Stop |
+    Where-Object { $_.DeviceID -eq $g.Id })
+  if (-not $g.HasDriver -and ($rows.Count -eq 0 -or
+      ($rows.Count -eq 1 -and $rows[0].DriverProviderName -match '^Microsoft\b'))) { return $null }
+  # Windows 32.0.16.2114 corresponds to NVIDIA 621.14. Require the active
+  # adapter and its signed driver record to agree before comparing versions.
+  if ($rows.Count -ne 1 -or $rows[0].IsSigned -ne $true -or
+      $rows[0].DriverProviderName -notmatch '^NVIDIA\b' -or
+      -not $g.HasDriver -or $rows[0].DriverVersion -ne $g.DriverVersion -or
+      $g.DriverVersion -notmatch '^\d+\.\d+\.1(\d)\.(\d{1,4})$') {
+    throw 'NVIDIA signature, provider or version unverified. Check Device Manager.'
+  }
+  $d = $Matches[1] + $Matches[2].PadLeft(4,'0')
+  [version]('{0}.{1}' -f $d.Substring(0,3), $d.Substring(3))
+}
+
+function Get-GeForceModel($card) {
+  if ($card.Name -match '^(?:NVIDIA )?(GeForce .+)$') { return $Matches[1].Trim() }
+  if ($card.HasDriver -or $card.Id -notmatch '^PCI\\VEN_10DE&DEV_([A-F0-9]{4})\b') { return }
+  $device = $Matches[1]
+  $subsystem = ''
+  if ($card.Id -match '&SUBSYS_([A-F0-9]{4})([A-F0-9]{4})\b') {
+    $subsystem = "$($Matches[2]) $($Matches[1])"
+  }
+  # Before the first driver installation Windows may only know the PCI ID.
+  # NVIDIA publishes device, subsystem vendor, subsystem device in that order.
+  $table = Invoke-VendorRequest 'https://raw.githubusercontent.com/NVIDIA/open-gpu-kernel-modules/main/README.md'
+  $generic = @()
+  $specific = @()
+  foreach ($line in ($table -split '\n')) {
+    if ($line -match "^\|\s*(.+?)\s*\|\s*$device(?:\s+([0-9A-F]{4})\s+([0-9A-F]{4}))?\s*\|\s*$") {
+      if (-not $Matches[2]) { $generic += $Matches[1] }
+      elseif ("$($Matches[2]) $($Matches[3])" -eq $subsystem) { $specific += $Matches[1] }
+    }
+  }
+  if ($specific.Count) { $generic = $specific }
+  $models = @($generic | Sort-Object -Unique)
+  if ($models.Count -eq 1 -and $models[0] -match '^(?:NVIDIA )?(GeForce .+)$') { return $Matches[1] }
+}
+
 $script:NvLatest = $null
 function Get-NvidiaLatest {
-  if ($script:NvLatest) { return $script:NvLatest }
   try {
-    $g = Get-Gpus | Where-Object { $_.Vendor -eq 'NVIDIA' } | Select-Object -First 1
-    $short = $g.Name -replace '^NVIDIA ', ''
-    [xml]$x = (Invoke-VendorRequest 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3')
-    $gpuList = $x.LookupValueSearch.LookupValues.LookupValue
-    $hit = $gpuList | Where-Object { $_.Name -eq $g.Name -or $_.Name -eq $short } | Select-Object -First 1
-    if (-not $hit -and -not (Test-Laptop)) {
-      $hit = $gpuList | Where-Object { $_.Name -eq 'NVIDIA GeForce RTX 5090' -or $_.Name -eq 'GeForce RTX 5090' } | Select-Object -First 1
+    $g = Get-NvidiaCard
+    if ($script:NvLatest -and $script:NvLatest.DeviceId -eq $g.Id -and $script:NvLatest.Name -eq $g.Name) {
+      return $script:NvLatest
     }
-    if (-not $hit) { return $null }
+    $model = Get-GeForceModel $g
+    if (-not $model) { throw 'Cannot identify one supported GeForce model. Use NVIDIA or OEM support.' }
+    $notebook = $model -match 'Laptop GPU|Notebook'
+    if ((Test-Laptop) -and -not $notebook) { throw 'Laptop model unclear. Check the notebook manufacturer.' }
+    [xml]$x = Invoke-VendorRequest 'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3'
+    $hits = @($x.LookupValueSearch.LookupValues.LookupValue | Where-Object {
+      ($_.Name -replace '^NVIDIA ', '') -eq $model
+    })
+    if ($hits.Count -ne 1 -or $hits[0].ParentID -notmatch '^\d+$' -or $hits[0].Value -notmatch '^\d+$') {
+      throw "No unique NVIDIA catalog entry for $model."
+    }
+    $hit = $hits[0]
+    $osId = if ($OsBuild -ge 22000) { 135 } else { 57 }
+    $platform = if ($osId -eq 135) { 'win11' } else { 'win10' }
     $u = 'https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php' +
-         "?func=DriverManualLookup&psid=$($hit.ParentID)&pfid=$($hit.Value)&osID=57&languageCode=1033" +
+         "?func=DriverManualLookup&psid=$($hit.ParentID)&pfid=$($hit.Value)&osID=$osId&languageCode=1033" +
          '&beta=null&isWHQL=1&dltype=-1&dch=1&upCRD=0'
     $r = Get-Json $u
     $info = @($r.IDS)[0].downloadInfo
-    if (-not $info.Version -or -not $info.DownloadURL) { throw 'the answer had no driver version or download link' }
-    $script:NvLatest = [pscustomobject]@{ Version = [version]$info.Version; Url = [uri]::UnescapeDataString($info.DownloadURL) }
+    $url = [uri]::UnescapeDataString([string]$info.DownloadURL)
+    $family = if ($notebook) { 'notebook' } else { 'desktop' }
+    $v = [regex]::Escape([string]$info.Version)
+    $supported = foreach ($series in $info.series) {
+      foreach ($product in $series.products) {
+        [uri]::UnescapeDataString([string]$product.productName) -replace '^NVIDIA ', ''
+      }
+    }
+    if ($info.Success -ne '1' -or $info.IsWHQL -ne '1' -or $info.IsBeta -ne '0' -or $info.IsCRD -ne '0' -or
+        [uri]::UnescapeDataString([string]$info.Name) -ne 'GeForce Game Ready Driver' -or
+        $url -notmatch "-$platform-" -or $info.Is64Bit -ne '1' -or $model -notin @($supported) -or $info.Version -notmatch '^\d{3}\.\d{2}$' -or
+        $url -notmatch "^https://(?:[a-z0-9-]+\.)*download\.nvidia\.com/Windows/$v/$v-$family-[a-z0-9-]+-whql\.exe\z") {
+      throw "NVIDIA returned no verified $family WHQL package for $model."
+    }
+    $script:NvLatest = [pscustomobject]@{
+      Version=[version]$info.Version; Url=$url; DeviceId=$g.Id; Model=$model; Name=$g.Name
+      Size=$info.DownloadURLFileSize
+    }
+    return $script:NvLatest
   } catch { Warn "NVIDIA driver search failed: $($_.Exception.Message)" }
-  return $script:NvLatest
 }
 
-# AMD ----------------------------------------------------------------------
 $AmdSupport = 'https://www.amd.com/en/support/download/drivers.html'
 $AmdProducts = 'https://www.amd.com/en/support/downloads/drivers.html'
 function Get-AmdGpuPage {
@@ -1221,11 +1287,15 @@ function Test-SkipDisplayUpdate($offer, $mainVendor, $gpuIds) {
   $amd = $amdId -or $text -match '\b(Advanced Micro Devices|AMD|ATI|Radeon)\b'
   $display = ($pci -and $gpuIds -contains $pci) -or $id -match '&CC_03[0-9a-f]{2,4}\b' -or
              $class -match '^(Display( adapters?)?|Grafikkarten?|\{4d36e968-e325-11ce-bfc1-08002be10318\})$' -or
-             $text -match '\b(Display|Grafikkarten?|Radeon)\b'
+             $text -match '\b(Display|Grafikkarten?|Radeon|GeForce|Quadro)\b'
   if ($nogpu -and $display) { return $true }
   if ($amd -and ($display -or ($amdId -and -not $class))) { return $true }
+  if (-not $class -and $id -match '^PCI\\VEN_10DE\b' -and ($nogpu -or $mainVendor -eq 'NVIDIA')) { return $true }
   if (-not $display) { return $false }
-  if ($mainVendor -eq 'NVIDIA') { return ($id -match '^PCI\\VEN_10DE\b' -or $text -match '\bNVIDIA\b') }
+  if ($mainVendor -eq 'NVIDIA') {
+    if ($id -match '^PCI\\VEN_10DE\b' -or $text -match '\b(NVIDIA|GeForce|Quadro)\b') { return $true }
+    return ($id -notmatch '^PCI\\VEN_[0-9A-F]{4}\b' -and $text -notmatch '\bIntel\b')
+  }
   # Do not let an unidentified display offer replace the primary Radeon.
   return ($mainVendor -eq 'AMD' -and $id -notmatch '^PCI\\VEN_(8086|10DE)\b' -and $text -notmatch '\b(Intel|NVIDIA)\b')
 }
@@ -1316,6 +1386,27 @@ function Get-CorsairAura {
   Get-ItemProperty $UninstallKeys -ErrorAction SilentlyContinue |
     Where-Object { $_.DisplayName -eq $CorsairAura.Name } |
     Sort-Object { ConvertTo-Version $_.DisplayVersion } -Descending | Select-Object -First 1
+}
+
+function Get-NvidiaAppVersion {
+  $app = Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -match '^NVIDIA app(?:\s+\d[\d.]*)?$' -and $_.Publisher -match '^NVIDIA\b' } |
+    Select-Object -First 1
+  if ($app) {
+    $version = ConvertTo-Version $app.DisplayVersion
+    if (-not $version) { throw 'NVIDIA App installed, version unreadable. Check updates in the app.' }
+    return $version
+  }
+}
+
+function Get-NvidiaAppDownload {
+  $page = Invoke-VendorRequest 'https://www.nvidia.com/en-us/software/nvidia-app/'
+  $pattern = 'https://us\.download\.nvidia\.com/nvapp/client/(\d+\.\d+\.\d+\.\d+)/x64/NVIDIA_app_v\1_x64\.exe\b'
+  $matchesFound = [regex]::Matches($page, $pattern)
+  if (-not $matchesFound.Count) { throw 'Check https://www.nvidia.com/en-us/software/nvidia-app/ for the x64 installer.' }
+  $matchesFound | ForEach-Object {
+    [pscustomobject]@{Version=[version]$_.Groups[1].Value; Url=$_.Value}
+  } | Sort-Object Version -Descending | Select-Object -First 1
 }
 
 function Test-Magician {
@@ -1540,12 +1631,30 @@ function Get-TpmState {
   try { $t = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop
         if ($t.IsEnabled_InitialValue) { "on (version $($t.SpecVersion.Split(',')[0]))" } else { 'off' } } catch { 'unknown (needs admin)' }
 }
-function Get-ReBarState {
+# A stalled GPU query must not stall setup. Only stop our own query process.
+function Read-NvidiaSmi($query) {
   $smi = "$env:SystemRoot\System32\nvidia-smi.exe"
-  if (-not (Test-Path $smi)) { return $null }
-  $q = & $smi -q -d MEMORY 2>$null | Out-String
+  if (-not (Test-Path -LiteralPath $smi -PathType Leaf)) { return }
+  $proc = New-Object System.Diagnostics.Process
+  try {
+    $proc.StartInfo.FileName = $smi
+    $proc.StartInfo.Arguments = $query
+    $proc.StartInfo.UseShellExecute = $false
+    $proc.StartInfo.CreateNoWindow = $true
+    $proc.StartInfo.RedirectStandardOutput = $true
+    $proc.StartInfo.RedirectStandardError = $true
+    if (-not $proc.Start()) { return }
+    $output = $proc.StandardOutput.ReadToEndAsync()
+    $null = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(8000)) { $proc.Kill(); return }
+    if ($proc.ExitCode -eq 0 -and $output.Wait(500)) { $output.Result.Trim() }
+  } catch { return } finally { $proc.Dispose() }
+}
+
+function Get-ReBarState {
+  $q = Read-NvidiaSmi '-q -d MEMORY'
   if ($q -match 'BAR1 Memory Usage\s+Total\s+:\s+(\d+) MiB') {
-    if ([int]$Matches[1] -gt 256) { return 'on' } else { return 'OFF (enable "Resizable BAR" / "Above 4G decoding" in the BIOS)' }
+    return "BAR1 reports $($Matches[1]) MiB. Confirm in NVIDIA Control Panel > System Information."
   }
   return $null
 }
@@ -1665,6 +1774,12 @@ function Show-HardwareHealth {
     ForEach-Object { $_.AdvancedColorEnabled })
   if ($hdr.Count) { Note "Saved advanced color flags: $($hdr -join ', ') (can include disconnected displays)" }
   Note 'Verify active HDR per monitor in Settings > Display > HDR.'
+  if ((Get-MainGpuVendor) -eq 'NVIDIA') {
+    $metrics = Read-NvidiaSmi '--query-gpu=name,driver_version,memory.total,temperature.gpu --format=csv,noheader'
+    if ($metrics) {
+      foreach ($row in ($metrics -split '\r?\n')) { Note "NVIDIA GPU, driver, VRAM, temperature (C): $row" }
+    } else { Note 'NVIDIA driver communication unverified. Run nvidia-smi after reboot.' }
+  }
   if ($health) {
     try {
       $events = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=4101; StartTime=(Get-Date).AddDays(-7)} -ErrorAction Stop |
@@ -1679,7 +1794,7 @@ function Show-HardwareHealth {
       $count = [Math]::Min(200, $search.GetTotalHistoryCount())
       if ($count) {
         foreach ($entry in $search.QueryHistory(0,$count)) {
-          if ($entry.Operation -eq 1 -and $entry.ResultCode -eq 2 -and $entry.Title -match 'AMD|Advanced Micro Devices|Radeon' -and $entry.Title -match 'Display|Grafikkarte') {
+          if ($entry.Operation -eq 1 -and $entry.ResultCode -eq 2 -and $entry.Title -match 'AMD|Advanced Micro Devices|Radeon|NVIDIA|GeForce' -and $entry.Title -match 'Display|Grafikkarte') {
             Note "Windows Update history: $($entry.Date) $($entry.Title)"
             break
           }
@@ -1723,8 +1838,16 @@ function Report([switch]$BeforeSetup) {
     if (-not $nogpu) {
       switch (Get-MainGpuVendor) {
         'NVIDIA' {
-          $new = Get-NvidiaLatest
-          Compare-Version 'NVIDIA driver' (Get-NvidiaInstalled) $(if ($new) { $new.Version })
+          try {
+            $installed = Get-NvidiaInstalled
+            $new = Get-NvidiaLatest
+            if ($new) {
+              Compare-Version "NVIDIA WHQL driver for $($new.Model)" $installed $new.Version
+              if ($preview -and $new.Size -and (-not $installed -or $installed -lt $new.Version)) {
+                Note "NVIDIA download: $($new.Size)"
+              }
+            } else { Unverified "NVIDIA driver $installed. Check https://www.nvidia.com/en-us/drivers/" }
+          } catch { Unverified $_.Exception.Message }
         }
         'AMD' {
           $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
@@ -1802,6 +1925,18 @@ function Report([switch]$BeforeSetup) {
           else { Compare-Version $CorsairAura.Name $version $CorsairAura.Version }
         } else { Note 'No recognized Corsair RGB kit. See the guide for manual Aura Sync setup.' }
       }
+    }
+    if ($nvidiaapp) {
+      Section 'NVIDIA App (-nvidiaapp)'
+      try {
+        $appVersion = Get-NvidiaAppVersion
+        if ($appVersion) { Pass "NVIDIA App $appVersion (updates itself)" }
+        elseif ((Get-MainGpuVendor) -ne 'NVIDIA') { Unverified 'NVIDIA App skipped. No active NVIDIA GPU.' }
+        elseif (($nodrivers -or $nogpu) -and
+                (-not (Get-NvidiaInstalled) -or -not (Get-GeForceModel (Get-NvidiaCard)))) {
+          Unverified 'NVIDIA App requires a working GeForce driver. Check with -check -gpuonly.'
+        } else { Absent 'NVIDIA App' }
+      } catch { Unverified $_.Exception.Message }
     }
     if ($magician -or (-not $appsonly -and -not $nobase -and -not $BeforeSetup)) {
       Section 'SSD tools (-magician)'
@@ -1991,8 +2126,14 @@ In this order, skipping everything that is already up to date:
     AMD chipset code 2 after Close triggers a version check. Sign back in
     after restarting so setup can verify the target before continuing.
   - GPU driver:
-      NVIDIA  newest Game Ready driver straight from nvidia.com, silent install.
-              The NVIDIA App comes with it.
+      NVIDIA  signed Game Ready WHQL driver for one identified GeForce.
+              Checks the model, desktop or notebook package and driver version.
+              A basic display adapter needs a match in NVIDIA's PCI table.
+              Unknown, multiple or unsupported cards need manual review.
+              Use -nogpu to manage Studio or OEM drivers yourself.
+              Add -nvidiaapp to request the separate NVIDIA App installer.
+              For just the app after the driver is installed, run
+              windows-setup.cmd -appsonly -nvidiaapp
       AMD     Adrenalin even if Windows already installed a display driver.
               Choose Default in the installer. Leave Factory Reset off.
       Intel   Intel Driver & Support Assistant.
@@ -2118,6 +2259,8 @@ $(Get-BiosChecklist | Out-String)
 5. NVIDIA / AMD SETTINGS
 ------------------------
 NVIDIA (NVIDIA App and NVIDIA Control Panel):
+  - Run windows-setup.cmd -check -gpuonly after reboot. Use -health for
+    nvidia-smi details. Check Resizable BAR under System Information.
   - G-SYNC on (Control Panel > Set up G-SYNC, full screen and windowed).
   - Vertical sync "On" in the Control Panel, off in the games.
   - In games: NVIDIA Reflex "On" (or On + Boost). With G-SYNC + V-Sync + Reflex
@@ -2363,12 +2506,14 @@ function Test-StorageBudget($systemFree, $folderFree, [bool]$sameDrive) {
 }
 
 function Test-DriverInstallerBusy($parent, $since) {
-  # Some AMD self-extractors exit while a child installer is still running.
+  # AMD and NVIDIA launchers can exit before a child installer finishes.
   # Exclude persistent control panels, services and tray processes.
-  $workers = Get-CimInstance Win32_Process -Filter "Name LIKE '%setup%' OR Name LIKE '%install%' OR Name='msiexec.exe'" -ErrorAction Stop
+  $workers = Get-CimInstance Win32_Process -Filter "Name LIKE '%setup%' OR Name LIKE '%install%' OR Name='msiexec.exe' OR Name LIKE '%-whql.exe'" -ErrorAction Stop
   foreach ($worker in $workers) {
     if ($worker.CreationDate -lt $since) { continue }
     if ($worker.ParentProcessId -eq $parent -or $worker.Name -match '^AMD.*(Setup|Installer)' -or
+        $worker.Name -match '^\d{3}\.\d{2}-(desktop|notebook)-.*-whql\.exe$' -or
+        $worker.ExecutablePath -match '\\NVIDIA\\DisplayDriver\\|\\NVIDIA Corporation\\(Downloader|Installer2)\\|\\nvidia-\d+\.\d+\\' -or
         $worker.ExecutablePath -match '\\AMD\\|\\AMD_Chipset' -or
         ($worker.Name -eq 'msiexec.exe' -and $worker.CommandLine -match '(?i)\\AMD\\|chipset')) { return $true }
   }
@@ -2540,6 +2685,9 @@ function Read-UpdateProgress([switch]$Inspect) {
       $job.Group -notin 'Drivers','Apps installed','Apps updated' -or
       ($job.Group -eq 'Drivers' -and ($job.Id -ne 'NVIDIA' -or $nogpu -or $nodrivers -or -not ($job.Version -as [version]))))) {
     throw 'Invalid installer checkpoint.'
+  }
+  if ($job.DeviceId -and ($job.Id -ne 'NVIDIA' -or $job.DeviceId -notmatch '^PCI\\VEN_10DE&DEV_[0-9A-F]{4}\b')) {
+    throw 'Invalid NVIDIA adapter checkpoint.'
   }
   if (-not $saved.PSObject.Properties['StartTicks']) {
     $saved | Add-Member -NotePropertyName StartTicks -NotePropertyValue ([datetime]::UtcNow.Ticks)
@@ -3195,17 +3343,21 @@ function Invoke-RadeonSetup($progress) {
 
 # Save before launch. A vendor-initiated reboot can kill PowerShell before
 # the child returns. Never take paths or installer commands from the record.
-function Start-InstallRecord($id, $group, $version = '') {
+function Start-InstallRecord($id, $group, $version = '', $deviceId = '') {
   if ($progress.PendingInstall) { throw 'Another installer is awaiting verification.' }
   if ($group -eq 'Drivers' -or $id -eq 'Intel.IntelDriverAndSupportAssistant') { Assert-DriverReady }
   $progress.PendingInstall = [pscustomobject]@{ Id = $id; Group = $group; Version = "$version" }
+  if ($deviceId) {
+    $progress.PendingInstall | Add-Member -NotePropertyName DeviceId -NotePropertyValue $deviceId
+  }
   Add-RunAction $progress 'Installer attempts' $id
   Register-UpdateResume $progress -Checkpoint
 }
 
 function Test-InstallRecord($job) {
   switch ($job.Id) {
-    'NVIDIA' { return ((Get-NvidiaInstalled) -ge [version]$job.Version) }
+    'NVIDIA' { return ((Get-NvidiaInstalled $job.DeviceId) -ge [version]$job.Version) }
+    'NVIDIA.App' { return ($job.Version -and (Get-NvidiaAppVersion) -ge [version]$job.Version) }
     'Samsung.Magician' { return (Test-Magician) }
     'Corsair.Aura' { return ((ConvertTo-Version (Get-CorsairAura).DisplayVersion) -ge $CorsairAura.Version) }
     'Microsoft.AppInstaller' {
@@ -3295,6 +3447,23 @@ function Install-CorsairAura {
   Complete-VendorInstall (Invoke-Installer $file @('/norestart'))
 }
 
+function Install-NvidiaApp {
+  try {
+    if (Get-NvidiaAppVersion) { Skip 'NVIDIA App'; return }
+    $card = Get-NvidiaCard
+    if (-not (Get-NvidiaInstalled $card.Id) -or -not (Get-GeForceModel $card)) {
+      throw 'Check the GeForce driver first, then retry with -appsonly -nvidiaapp.'
+    }
+    $package = Get-NvidiaAppDownload
+  } catch { $script:Manual.Add("NVIDIA App skipped. $($_.Exception.Message)"); return }
+  $exe = Get-Installer $package.Url '^CN="?NVIDIA Corporation"?(,|$)'
+  if (-not $exe) { Fail 'NVIDIA App download or signature check failed.'; return }
+  if (Get-NvidiaAppVersion) { Skip 'NVIDIA App'; return }
+  Info "Follow the NVIDIA App $($package.Version) installer."
+  Start-InstallRecord 'NVIDIA.App' 'Apps installed' $package.Version
+  Complete-VendorInstall (Invoke-Installer $exe)
+}
+
 function Install-Magician {
   if (Test-Magician) { Skip 'Samsung Magician'; return }
   # Samsung distributes Magician directly. Pin the Windows package as well
@@ -3362,9 +3531,50 @@ function Install-App($app) {
   Fail "$($app.Name) did not install (winget code $code)"
 }
 
+function Install-NvidiaDriver {
+  try {
+    $adapter = Get-NvidiaCard
+    $have = Get-NvidiaInstalled $adapter.Id
+    $new = Get-NvidiaLatest
+    if (-not $new -or $new.DeviceId -ne $adapter.Id) { throw 'Check the exact driver at https://www.nvidia.com/en-us/drivers/' }
+    if ($have -and $have -ge $new.Version) { Skip "NVIDIA driver $have"; return }
+  } catch { $script:Manual.Add("NVIDIA driver skipped. $($_.Exception.Message)"); return }
+
+  Info "NVIDIA $($new.Model) WHQL $($new.Version) $($new.Size)"
+  $exe = Get-Installer $new.Url '^CN="?NVIDIA Corporation"?(,|$)'
+  if (-not $exe) { Fail 'NVIDIA driver download or signature check failed.'; return }
+  $extractor = Get-NvidiaExtractor
+  $setup = $exe
+  $options = @()
+  if ($extractor) {
+    $dir = Join-Path $Downloads "nvidia-$($new.Version)"
+    & $extractor x $exe "-o$dir" -y | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "NVIDIA extraction failed ($LASTEXITCODE)." }
+    $setup = Join-Path $dir 'setup.exe'
+    if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Missing NVIDIA setup.exe.' }
+    $options = @('-s', '-noreboot', '-noeula')
+  } else { Info 'Follow the installer. Choose Graphics Driver only unless you want the NVIDIA App.' }
+
+  # Windows may have replaced the basic driver during the download.
+  Assert-DriverReady
+  if (Test-DriverInstallerBusy -1 ([datetime]::MinValue)) {
+    throw 'Another driver installer started. Wait for it to finish and recheck with -check -gpuonly.'
+  }
+  $current = Get-NvidiaInstalled $new.DeviceId
+  if ($current -and $current -ge $new.Version) { Skip "NVIDIA driver $current"; return }
+  if ($have -ne $current -or (Get-GeForceModel (Get-NvidiaCard)) -ne $new.Model) {
+    throw 'NVIDIA adapter or driver changed during download. Recheck with -check -gpuonly.'
+  }
+  Info 'Starting NVIDIA setup. The screen may flicker.'
+  Start-InstallRecord 'NVIDIA' 'Drivers' $new.Version $new.DeviceId
+  Complete-VendorInstall (Invoke-Installer $setup $options -Driver)
+  if ($extractor) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+  Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+}
+
 function Get-NvidiaExtractor {
   $path = "$env:ProgramFiles\7-Zip\7z.exe"
-  if (-not $noapps -and -not (Test-Path -LiteralPath $path)) {
+  if (-not $noapps -and (-not $nobase -or $sevenzip) -and -not (Test-Path -LiteralPath $path)) {
     Install-App ($Apps | Where-Object { $_.Id -eq '7zip.7zip' })
   }
   if (Test-Path -LiteralPath $path) { return $path }
@@ -3390,8 +3600,8 @@ if ($DoTweaks -and -not (Test-DesktopOwner)) {
   $script:Manual.Add('Gaming settings skipped. Run -tweaks from the signed-in desktop account with its own admin rights.')
 }
 
-if (-not $nodrivers -and (Test-AmdCpu) -and (Test-DriverInstallerBusy -1 ([datetime]::MinValue))) {
-  throw 'An AMD installer is already running. Wait for it to finish before retrying.'
+if (-not $nodrivers -and (Test-DriverInstallerBusy -1 ([datetime]::MinValue))) {
+  throw 'A driver installer is already running. Wait for it to finish before retrying.'
 }
 if ($progress.Driver) { Complete-AmdStage $progress }
 if ($progress.PendingInstall) { Finish-InstallRecord -Interrupted }
@@ -3457,31 +3667,7 @@ if (-not $nodrivers) {
     $gpu = Get-MainGpuVendor
     Step "GPU driver ($gpu)"
     switch ($gpu) {
-      'NVIDIA' {
-        $have = Get-NvidiaInstalled; $new = Get-NvidiaLatest
-        if (-not $new) {
-          Fail 'could not find the newest NVIDIA driver, get it from https://www.nvidia.com/Download/index.aspx'
-        } elseif ($have -and $have -ge $new.Version) {
-          Skip "NVIDIA driver $have"
-        } else {
-          Info "installing NVIDIA driver $($new.Version) (installed: $(if ($have) { $have } else { 'none' }))"
-          $exe = Get-Installer $new.Url 'NVIDIA'
-          $sevenZip = if ($exe) { Get-NvidiaExtractor }
-          if ($exe -and $sevenZip) {
-            $dir = Join-Path $Downloads "nvidia-$($new.Version)"
-            & $sevenZip x $exe "-o$dir" -y | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "NVIDIA extraction failed ($LASTEXITCODE)." }
-            Info 'running the NVIDIA installer silently (the screen may flicker)'
-            Start-InstallRecord 'NVIDIA' 'Drivers' $new.Version
-            Complete-VendorInstall (Invoke-Installer (Join-Path $dir 'setup.exe') @('-s', '-noreboot', '-noeula') -Driver)
-            Remove-Item $dir, $exe -Recurse -Force -ErrorAction SilentlyContinue
-          } elseif ($exe) {
-            Info 'running the NVIDIA installer'
-            Start-InstallRecord 'NVIDIA' 'Drivers' $new.Version
-            Complete-VendorInstall (Invoke-Installer $exe -Driver)
-          } else { Fail 'NVIDIA driver download failed' }
-        }
-      }
+      'NVIDIA' { Install-NvidiaDriver }
       'AMD' {
         if (Invoke-RadeonSetup $progress) { exit 0 }
       }
@@ -3629,6 +3815,7 @@ function Install-SelectedApps {
   }
   if ($armoury -and -not $noaura) { Install-CorsairAura }
   if ($magician) { Install-Magician }
+  if ($nvidiaapp) { Install-NvidiaApp }
 }
 Install-SelectedApps
 if ($progress.Owner) { Remove-UpdateResume }

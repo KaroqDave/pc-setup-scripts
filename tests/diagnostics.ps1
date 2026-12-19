@@ -7,7 +7,7 @@ $fixture = Join-Path $root 'Mock'
 function Get-CimInstance($ClassName) {
     [pscustomobject]@{Name='Radeon';DisplayName='AMD';DeviceName='RX 9070 XT';DriverVersion='32.0.1.1';Caption='Windows'}
 }
-function Get-ItemProperty { [pscustomobject]@{DisplayName='AMD Software';HwSchMode=2} }
+function Get-ItemProperty { [pscustomobject]@{DisplayName='NVIDIA App';HwSchMode=2} }
 function Get-PnpDevice { [pscustomobject]@{ FriendlyName='Radeon'; InstanceId='PCI';Status='OK' } }
 function Get-PnpDeviceProperty { [pscustomobject]@{ KeyName='DEVPKEY_Device_InstallDate'; Data='test-install-date' } }
 function Get-Process {}
@@ -57,7 +57,7 @@ try {
             try { $reader.ReadToEnd() } finally { $reader.Dispose() }
         }
         $text = $body -join ' '
-        foreach ($needle in 'known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
+        foreach ($needle in 'NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
             'LiveKernelEvent 141 / 10','PCI Express') {
             if (-not $text.Contains($needle)) { throw "Missing $needle" }
         }

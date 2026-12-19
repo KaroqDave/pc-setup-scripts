@@ -1,4 +1,5 @@
 # Windows 10/11, PowerShell 5.1. Called by windows-setup.cmd -diagnostics.
+# Includes NVIDIA display events, drivers, services and app versions.
 # Create a text-only ZIP next to this file. Review before sharing.
 # No uploads, new event subscriptions, policy changes, driver queries online,
 # memory dump contents, command lines or full registry exports.
@@ -55,11 +56,11 @@ Section 'System' {
         Select-Object -ExpandProperty ElementName
 }
 Section 'Display-drivers' {
-    Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY' OR DeviceID LIKE 'PCI%VEN_1002%'" -OperationTimeoutSec 30 |
+    Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY' OR DeviceID LIKE 'PCI%VEN_1002%' OR DeviceID LIKE 'PCI%VEN_10DE%'" -OperationTimeoutSec 30 |
         Format-List DeviceName,DeviceID,DriverProviderName,DriverVersion,DriverDate,InfName,IsSigned,Signer
 }
 Section 'Display-devices' {
-    Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display' OR DeviceID LIKE 'PCI%VEN_1002%'" -OperationTimeoutSec 20 |
+    Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display' OR DeviceID LIKE 'PCI%VEN_1002%' OR DeviceID LIKE 'PCI%VEN_10DE%'" -OperationTimeoutSec 20 |
         Format-List Name,DeviceID,Service,Present,ConfigManagerErrorCode,Status
 }
 Section 'GPU-device-details' {
@@ -100,16 +101,16 @@ Section 'Graphics-settings' {
 Section 'Related-apps' {
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -match "AMD|$apps|NVIDIA.*(Graphics|Display)|RivaTuner|Samsung Magician" } |
+        Where-Object { $_.DisplayName -match "AMD|$apps|NVIDIA.*(Graphics|Display|App|PhysX|Grafik|Control Panel)|RivaTuner|Samsung Magician" } |
         Format-List DisplayName,DisplayVersion,InstallDate
     'Related processes running now'
-    Get-Process | Where-Object { $_.ProcessName -match "^AMD|$apps" } | Select-Object -ExpandProperty ProcessName -Unique
+    Get-Process | Where-Object { $_.ProcessName -match "^AMD|^NVIDIA|^NVDisplay|^nvcontainer|$apps" } | Select-Object -ExpandProperty ProcessName -Unique
 }
 Section 'Startup-and-services' {
     Get-CimInstance Win32_StartupCommand -OperationTimeoutSec 20 |
-        Where-Object { $_.Name -match "^AMD|$apps" } | Select-Object -ExpandProperty Name -Unique
+        Where-Object { $_.Name -match "^AMD|^NVIDIA|^NVDisplay|^nvcontainer|$apps" } | Select-Object -ExpandProperty Name -Unique
     Get-CimInstance Win32_Service -OperationTimeoutSec 20 |
-        Where-Object { $_.DisplayName -match "^AMD|$apps" } | Format-List DisplayName,State,StartMode
+        Where-Object { $_.DisplayName -match "^AMD|^NVIDIA|^NVDisplay|^nvcontainer|$apps" } | Format-List DisplayName,State,StartMode
 }
 
 # Preserve event IDs and named payloads even if the message DLL is missing
@@ -165,7 +166,7 @@ function Events($label,$log,$criteria,$match,[int]$limit,[switch]$TimesOnly) {
             }
             $head
             if ($msg) { $msg }
-            if ($raw -and $ev.ProviderName -match 'WHEA|Display|^AMD|^ati|Kernel-Power|BugCheck|WER-SystemErrorReporting|DxgKrnl|Kernel-PnP|WindowsUpdateClient') {
+            if ($raw -and $ev.ProviderName -match 'WHEA|Display|^nvlddmkm|^AMD|^ati|Kernel-Power|BugCheck|WER-SystemErrorReporting|DxgKrnl|Kernel-PnP|WindowsUpdateClient') {
                 $raw -replace '<Computer>[^<]+</Computer>','<Computer>redacted</Computer>'
             }
             ''

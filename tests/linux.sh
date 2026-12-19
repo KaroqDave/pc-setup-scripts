@@ -21,6 +21,32 @@ for os in fedora cachyos; do
     if check_module; then exit 1; fi
     module=560.4
     check_module
+    # Run only the NVIDIA build branch. Record all privileged package work.
+    (
+      step() { :; }
+      skip() { :; }
+      note() { echo "$*"; }
+      need_pkgs() { echo "$*" >> "$tmp/nv-build"; }
+      sudo() { echo "$*" >> "$tmp/nv-build"; }
+      : > "$tmp/nv-build"
+      if [[ $os == fedora ]]; then
+        module=555.1
+        # shellcheck disable=SC1090 # Test the akmods step with mismatched modules.
+        source <(sed -n '/^    # 4\. NVIDIA driver/,/^    ;;/ { /^    ;;/!p; }' "$file")
+        grep -qx 'kernel-devel-testkernel' "$tmp/nv-build"
+        grep -qx 'akmods --force --kernels testkernel' "$tmp/nv-build"
+      else
+        kernels() { printf 'linux testkernel\nlinux-cachyos-eac signed\n'; }
+        modinfo() { return 1; }
+        pacman() { echo nvidia-open-dkms; }
+        pkg_ok() { return 0; }
+        # shellcheck disable=SC1090 # Only the normal kernel should trigger DKMS.
+        source <(sed -n '/^    step "Checking the NVIDIA driver"/,/^    ;;/ { /^    ;;/!p; }' "$file")
+        grep -qx 'dkms autoinstall -k testkernel' "$tmp/nv-build"
+        if grep -q 'signed' "$tmp/nv-build"; then exit 1; fi
+      fi
+      grep -q 'vulkan-tools' "$tmp/nv-build"
+    ) > "$tmp/nv-notes"
     export SCRIPT_PATH="$tmp/setup.sh"
     sudo() { return 1; }
     if (put_file "$tmp/missing" <<< test || true); then
@@ -184,6 +210,12 @@ done
 # Simulate a fully provisioned system only for the apply tests.
 cat > "$tmp/bin/package" <<'STUB'
 #!/usr/bin/env bash
+if [[ -n ${NV_FIXTURE:-} ]]; then
+  case "$*" in
+    '-q --qf %{VERSION} xorg-x11-drv-nvidia') echo "$NV_FIXTURE"; exit ;;
+    '-Q nvidia-utils') echo "nvidia-utils $NV_FIXTURE-1"; exit ;;
+  esac
+fi
 [[ ${READY:-} == yes ]] || exit 1
 [[ $* != '-q ffmpeg-free' ]] || exit 1
 if [[ $* == *--show-runtime* ]]; then echo org.freedesktop.Platform/x86_64/25.08; fi
@@ -229,7 +261,16 @@ echo "stub 3000000 1 ${FREE_SPACE:-2999999} 0% /"
 STUB
 chmod +x "$tmp/bin/journalctl" "$tmp/bin/df"
 ln -s /usr/bin/false "$tmp/bin/pgrep"
-ln -s /usr/bin/false "$tmp/bin/lspci"
+cat > "$tmp/bin/lspci" <<'STUB'
+#!/usr/bin/env bash
+echo "${NV_CARD_NAME:-}"
+STUB
+cat > "$tmp/bin/nvidia-smi" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == *pci.bus_id,name,driver_version,memory.total,temperature.gpu* ]] || exit 1
+echo "${NV_ROW:-00000000:01:00.0, NVIDIA GeForce RTX 5090, 610.20, 32607, 41}"
+STUB
+chmod +x "$tmp/bin/lspci" "$tmp/bin/nvidia-smi"
 export HOME="$tmp/home" PATH="$tmp/bin:$PATH"
 for os in fedora cachyos; do
   export HOME="$tmp/home/$os" READY=""
@@ -246,6 +287,38 @@ for os in fedora cachyos; do
   [[ ! -e $tmp/$os-setup-guide.txt ]]
   if bash "$tmp/run.sh" --diagnostics --check; then exit 1; fi
   plan() { bash "$tmp/run.sh" --preview "$@" > "$tmp/plan"; }
+  # A mixed system must verify the right GPU, driver and PCI binding.
+  nv="$tmp/pci/devices/0000:01:00.0"
+  mkdir -p "$nv" "$tmp/module/nvidia" "$tmp/module/nvidia_drm/parameters"
+  echo 0x030000 > "$nv/class"
+  echo 0x10de > "$nv/vendor"
+  echo 0x2b85 > "$nv/device"
+  echo 610.20 > "$tmp/module/nvidia/version"
+  echo Y > "$tmp/module/nvidia_drm/parameters/modeset"
+  ln -sfn ../../drivers/nvidia "$nv/driver"
+  export NV_FIXTURE=610.20 NV_CARD_NAME='GB202 [GeForce RTX 5090]'
+  bash "$tmp/run.sh" --health > "$tmp/report"
+  grep -q 'OK .*bound to nvidia' "$tmp/report"
+  grep -q 'OK .*RTX 5090, 610.20, 32607 MiB, 41 C' "$tmp/report"
+  grep -q 'OK .*DRM modesetting enabled' "$tmp/report"
+  plan --drivers-only
+  grep -q 'OK .*matches installed libraries' "$tmp/plan"
+  for row in '00000000:02:00.0, RTX, 610.20, 100, 40' '00000000:01:00.0, RTX, 610.2, 100, 40'; do
+    if NV_ROW=$row bash "$tmp/run.sh" --health > "$tmp/report"; then exit 1; fi
+    grep -q 'UNVERIFIED .*nvidia-smi' "$tmp/report"
+  done
+  NV_FIXTURE=610.21 bash "$tmp/run.sh" --health > "$tmp/report"
+  grep -q 'REBOOT .*differs' "$tmp/report"
+  ln -sfn ../../drivers/nouveau "$nv/driver"
+  if bash "$tmp/run.sh" --health > "$tmp/report"; then exit 1; fi
+  grep -q 'MISSING .*uses nouveau' "$tmp/report"
+  if NV_CARD_NAME='GP104 [GeForce GTX 1080]' bash "$tmp/run.sh" --drivers-only > "$tmp/report" 2>&1; then exit 1; fi
+  grep -q 'Legacy NVIDIA' "$tmp/report"
+  ln -sfn ../../drivers/vfio-pci "$nv/driver"
+  plan --drivers-only
+  grep -q 'Navi 48 bound to amdgpu' "$tmp/plan"
+  echo 0x040300 > "$nv/class"
+  unset NV_FIXTURE NV_CARD_NAME
   plan --profile minimal
   if grep -Eq 'Steam|ROCm|GameMode|ffmpeg|Compiler|RPM Fusion' "$tmp/plan"; then exit 1; fi
   plan --profile gaming

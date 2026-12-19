@@ -45,6 +45,8 @@ try {
     $text = $text.Replace('# --- Modes without changes', $fixture + "`n# --- Modes without changes")
     $text = $text.Replace('function Test-Admin {', "function Test-Admin { throw 'Unexpected admin request'")
     [IO.File]::WriteAllText($testScript, $text + "`nthrow 'Preview fell through'")
+    $nv = (& $testScript -preview -appsonly -nvidiaapp 6>&1 | Out-String)
+    Expect ($nv -match 'NVIDIA App skipped' -and $nv -notmatch 'INSTALL +Steam') $nv
     $apps = (& $testScript -preview -appsonly -discord -obs -vlc 6>&1 | Out-String)
     Expect ($apps -match 'INSTALL +Discord' -and $apps -match 'INSTALL +OBS Studio' -and $apps -match 'UPDATE +VLC') $apps
     Expect ($apps -notmatch 'Steam|Battle.net|Afterburner|Installing') 'Unexpected apps'

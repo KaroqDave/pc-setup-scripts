@@ -7,7 +7,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join [Environment]::NewLine) }
 $names = 'Get-AmdGpuPage','Get-AmdChipsetPage','Find-AmdLink','Get-AmdSoftwareLatest',
-    'Get-AmdChipsetLatest','Get-AsusPackages','Get-NvidiaLatest','Select-DeviceIds',
+    'Get-AmdChipsetLatest','Get-AsusPackages','Get-NvidiaCard','Get-GeForceModel','Get-NvidiaLatest','Get-NvidiaAppDownload','Select-DeviceIds',
     'Get-Json','ConvertTo-Version','Invoke-VendorRequest','Get-Installer','Info','Warn'
 # Get-Installer is inside the setup try block. Load only named definitions,
 # never the enclosing statements or the setup entry point.
@@ -51,18 +51,28 @@ if ($Signatures) {
 
 $OsBuild = 26100
 function Get-Board { @{Model='TUF GAMING X870-PLUS WIFI'} }
-function Test-Laptop { $false }
+$testMobile = $false
+function Test-Laptop { $testMobile }
 function Get-Gpus {
     @{Vendor='AMD'; Name='AMD Radeon RX 9070 XT'}
-    @{Vendor='NVIDIA'; Name='NVIDIA GeForce RTX 5090'}
+    $dev = if ($testMobile) { '2C18' } else { '2B85' }
+    @{Vendor='NVIDIA'; Name='Microsoft Basic Display Adapter'; Id="PCI\VEN_10DE&DEV_$dev"}
 }
 $chip = Get-AmdChipsetLatest
 $gpu = Get-AmdSoftwareLatest
 $nv = Get-NvidiaLatest
+$testMobile = $true
+$mobile = Get-NvidiaLatest
+$testMobile = $false
+if ($mobile.Model -ne 'GeForce RTX 5090 Laptop GPU' -or $mobile.Url -notlike '*-notebook-*') {
+    throw 'Check NVIDIA notebook driver lookup'
+}
+$nvApp = Get-NvidiaAppDownload
+if ($nv.Model -ne 'GeForce RTX 5090' -or -not $nvApp.Version) { throw 'Check NVIDIA model table and app page' }
 $board = @(Get-AsusPackages | Where-Object {
     $_.Url -match '^https://[a-z0-9.-]+\.asus\.com/' -and $_.Sha256 -match '^[a-f0-9]{64}$'
 })
-Write-Host "AMD X870 $($chip.Version), Radeon $($gpu.Version), NVIDIA $($nv.Version), ASUS packages $($board.Count)"
+Write-Host "AMD X870 $($chip.Version), Radeon $($gpu.Version), NVIDIA $($nv.Version), notebook $($mobile.Version), NVIDIA App $($nvApp.Version), ASUS packages $($board.Count)"
 if (-not $chip.Version -or -not $gpu.Version -or -not $gpu.StoreVersions) { throw 'Check AMD catalogs and release notes' }
 if (-not $nv.Version -or $nv.Url -notmatch '^https://[a-z0-9.-]+\.nvidia\.com/') { throw 'Check NVIDIA driver lookup' }
 if (-not $board.Count -or 'Bluetooth' -notin $board.Category) { throw 'Check the ASUS X870 driver catalog' }

@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Profiles, preview, X3D rollback, native package totals and diagnostics |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Profiles, preview, X3D rollback, native package totals and diagnostics |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Profiles, preview, selective drivers, gaming settings backup, restart recovery and diagnostics |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA with kernel build and GPU checks or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Profiles, preview, X3D rollback, native package totals and diagnostics |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA runtime and per-kernel module checks or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Profiles, preview, X3D rollback, native package totals and diagnostics |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Profiles, preview, selective drivers, gaming settings backup, restart recovery and diagnostics |
 
 ## Download
 
@@ -89,6 +89,14 @@ After reboot, use the verification command printed at the end of setup or
 saved in the guide. It includes your selection flags. On Linux, NVIDIA
 module checks compare the on-disk version with the installed driver. Resolve
 mismatches before booting an affected kernel.
+
+On Fedora and CachyOS, `--health` checks each NVIDIA card’s PCI binding,
+the loaded module, installed libraries and `nvidia-smi`. It also reports
+DRM modesetting and available VRAM and temperature readings. The scripts
+ignore NVIDIA devices assigned to `vfio-pci`. Recognized legacy hardware or
+driver packages stop automatic graphics setup for manual branch selection.
+The generated guides include a per-game Steam option for hybrid laptops.
+
 Setup and check return zero when the selected steps are complete. A reboot
 notice alone is fine. Missing items, pending Windows updates, failed checks,
 manual steps or errors produce a nonzero exit code. Guide mode returns zero
@@ -184,7 +192,7 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 
 | Flag | What it does |
 |---|---|
-| `--help`, `--menu`, `--health` | Show usage, choose interactively or read hardware details |
+| `--help`, `--menu`, `--health` | Show usage, choose interactively or check hardware including the NVIDIA driver |
 | `--preview`, `--profile NAME` | Plan without sudo or select a profile |
 | `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
 | `--drivers-only`, `--apps-only` | Driver stack alone or selected apps with dependencies, without a full upgrade |
@@ -227,7 +235,7 @@ bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
 
 | Flag | What it does |
 |---|---|
-| `--help`, `--menu`, `--health` | Show usage, choose interactively or read hardware details |
+| `--help`, `--menu`, `--health` | Show usage, choose interactively or check hardware including the NVIDIA driver |
 | `--preview`, `--profile NAME` | Plan without sudo or select a profile |
 | `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
 | `--drivers-only`, `--apps-only` | Driver stack alone or selected apps with dependencies, without a full upgrade |
@@ -332,7 +340,7 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 |---|---|
 | `-help`, `-menu`, `-preview` | Usage, interactive selection or a read-only plan |
 | `-profile NAME`, `-config FILE`, `-exportconfig FILE` | Choose, load or save selections |
-| `-health` | Read hardware status, display recoveries in the last week and Windows Update history. Verify HDR and Smart Access Memory manually |
+| `-health` | Read hardware status, NVIDIA telemetry, display recoveries in the last week and Windows Update history. Verify HDR and Smart Access Memory manually |
 | `-chipsetonly`, `-gpuonly`, `-boardonly`, `-bluetoothonly` | Pick one driver task without update rounds or scripted restarts. GPU includes Adrenalin unless `-noapps`. Bluetooth limits ASUS packages to that category |
 | `-nochipset`, `-noboard` | Omit that vendor step. Both also skip Windows Update driver offers because chipset and board categories overlap |
 | `-nobase`, `-noaura` | Omit automatic base apps or skip the Corsair memory plugin |
@@ -354,6 +362,7 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-tweaks` | Enable Game Mode, disable background recording, mouse acceleration and Fast Startup, and select Balanced on dual-CCD X3D. Leaves GPU scheduling, windowed optimizations and VRR alone |
 | `-resetgraphics` | Run alone to clear enabled overrides used by older releases. Includes identical manual settings. Keeps explicit Off values. Restart afterward |
 | `-gaming` | Also install Epic Games, EA app, Ubisoft Connect, GOG Galaxy |
+| `-nvidiaapp` | Install the NVIDIA App separately on a working GeForce system. Excluded from `-all` and `-noapps` |
 | `-hwinfo` | Add HWiNFO through WinGet without the other tuning tools |
 | `-tuning` | Also install MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z |
 | `-riot` | Also install Valorant, League of Legends |
@@ -387,6 +396,20 @@ firmware alone. Use Samsung Magician itself for app updates.
 `-dev` is roughly the Windows side of the Fedora dev setup; WSL is left out on
 purpose (see the guide). Details: `windows/README.txt`; the full guide
 (`windows-setup-guide.txt`) is written on the first run.
+
+### GeForce on Windows
+
+Run `.\windows-setup.cmd -check -gpuonly` to check a single active GeForce,
+including on a PC with integrated graphics. Setup looks up unnamed adapters
+in NVIDIA’s PCI table and requires a matching WHQL Game Ready package for
+the model, Windows version and desktop or notebook hardware. It checks the
+installer signature and verifies the signed driver on the same adapter.
+Multiple NVIDIA cards, unknown models and device errors need manual review.
+Use `-nogpu` if you manage Studio or OEM graphics drivers separately.
+
+Run `.\windows-setup.cmd -gpuonly` for the driver. If the vendor installer
+opens, select the driver alone to skip its app offer. To add the app later,
+run `.\windows-setup.cmd -appsonly -nvidiaapp`. The app updates itself.
 
 ### Ryzen X3D and Radeon
 
@@ -484,7 +507,9 @@ old path and delete that folder's `windows-setup-resume.json`.
 |---|---|
 | Fedora | `fedora-diagnostics-*.tar.gz` optional local report<br>`fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions retained until verified EAC rollback |
 | CachyOS | `cachyos-diagnostics-*.tar.gz` optional local report<br>`cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. The guide preserves verification flags. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-diagnostics-*.zip` optional local report<br>`windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: run timing, pending installer, action totals, separate download and install counts, driver checkpoints, adapter versions, prior Adrenalin state, Bluetooth recovery attempt, task identity and WinGet restart history<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
+| Windows | `windows-diagnostics-*.zip` optional local report<br>`windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: run timing, pending installer, action totals, separate download and install counts, driver checkpoints, NVIDIA adapter ID, adapter versions, prior Adrenalin state, Bluetooth recovery attempt, task identity and WinGet restart history<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including the NVIDIA App, Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
+
+The diagnostics can include NVIDIA device IDs and driver events. Review them before sharing.
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 

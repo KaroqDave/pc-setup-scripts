@@ -214,7 +214,26 @@ Radeon setup and ignores Adrenalin app updates. Use -nodrivers to skip the
 AMD installer entirely.
 Use -firefox and -chrome together for both. Browsers update themselves.
 Choose your default browser in Settings > Apps > Default apps.
-On NVIDIA, setup can use an existing 7-Zip or open the vendor installer.
+GeForce on Windows 10/11 x64
+  .\windows-setup.cmd -check -gpuonly     Check the active signed driver
+  .\windows-setup.cmd -gpuonly            Install the Game Ready WHQL driver
+  .\windows-setup.cmd -appsonly -nvidiaapp
+                                          Install the NVIDIA App separately
+  .\windows-setup.cmd -health             Check nvidia-smi and recent events
+
+Setup selects one active GeForce, even alongside integrated graphics.
+If Windows only shows a basic display adapter, setup checks NVIDIA's PCI
+table. The driver must list the card and match the Windows version and
+desktop or notebook package. Setup checks the NVIDIA signature and verifies
+the same adapter after installation or sign-in. Multiple active NVIDIA
+cards, device errors and unclear matches need manual review. Use -nogpu
+to keep managing Studio or laptop manufacturer drivers yourself.
+
+Setup uses 7-Zip when available. In interactive setup, choose the graphics
+driver alone if you do not want the app. Add -nvidiaapp to a normal setup
+to install the app if missing. It requires a working GeForce driver and
+updates itself. The separate installer is excluded from -all and -noapps.
+Use -diagnostics to collect display driver events and NVIDIA app details.
 The app list is at the top of windows-setup.ps1 and easy to edit.
 
 Files the script writes, all in this folder:
