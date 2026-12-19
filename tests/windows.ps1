@@ -5,7 +5,8 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
-$names = 'Add-RunAction','Get-RunSummary','Test-StorageBudget','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+$names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish-InstallRecord',
+    'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
     'Get-WingetResult','Request-WingetRestart','Test-ExcludedDriver','Test-RadeonInstall',
     'Get-BluetoothTarget','Get-BluetoothIds','Get-BluetoothProvider','Test-BluetoothBinding','Reset-GraphicsPreferences',
     'Test-BluetoothTarget','Get-BluetoothInf','Confirm-BluetoothRecovery','Invoke-BluetoothRecovery',
@@ -130,6 +131,7 @@ function Test-BluetoothRecovery {
     }
     function Info {}
     function Warn {}
+    function Assert-DriverReady {}
     function Fail { $fixture.Failures++ }
     function Start-Sleep {}
     function Register-UpdateResume($progress,[switch]$Checkpoint) {
@@ -416,6 +418,13 @@ Assert-Equal ((Get-OptionalInstalls -armoury) -join ',') 'Asus.ArmouryCrate,Cors
 Assert-Equal ((Get-OptionalInstalls -armoury -noapps) -join ',') ''
 
 function Test-CorsairInstall {
+    function Start-Sleep {}
+    $progress = New-UpdateProgress
+    function Register-UpdateResume {}
+    function Request-WingetRestart($id,$result) {
+        Assert-Equal $id 'Corsair.Aura'
+        Assert-Equal $result 'finish'
+    }
     foreach ($stmt in $ast.EndBlock.Statements) {
         if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
             $stmt.Left.Extent.Text -in '$CorsairAura', '$ArmouryApp') {
@@ -483,7 +492,7 @@ function Test-CorsairInstall {
     Assert-Equal $state.Runs 0
     $status = 'Valid'
     $code = 1602
-    Assert-Equal ((Install-CorsairAura) -like '*returned 1602') $true
+    Assert-Equal ((Install-CorsairAura) -like '*exit 1602*') $true
     $code = 0
     Assert-Equal ((Install-CorsairAura) -like '*Could not verify*') $true
     $register = $true
@@ -497,6 +506,9 @@ function Test-CorsairInstall {
 Test-CorsairInstall
 
 function Test-MagicianInstall {
+    function Start-Sleep {}
+    $progress = New-UpdateProgress
+    function Register-UpdateResume {}
     function Get-ItemProperty { @{ DisplayName = $displayName } }
     function Skip { 'skipped' }
     function Info {}
@@ -521,7 +533,9 @@ function Test-MagicianInstall {
     Assert-Equal $script:launches 0
     $hash = 'expected'
     $code = 0
-    Assert-Equal (Install-Magician) $null
+    Assert-Equal (Install-Magician) 'failed'
+    Assert-Equal ($progress.Actions -contains 'Apps installed|Samsung.Magician') $false
+    Assert-Equal ($progress.Actions -contains 'Installer completions|Samsung.Magician') $true
     Assert-Equal $script:launches 1
     $code = 2
     Assert-Equal (Install-Magician) 'failed'
@@ -539,6 +553,9 @@ function Assert-Throws($action, $pattern) {
 Test-GraphicsReset
 
 function Test-MaintenancePreflight {
+    function Info {}
+    $resume=$false
+    $pendingResume=$false
     $fixture = @{Sleeps=0; ReadyAfter=2; MSI=$false; Driver=$false}
     function Test-SetupDrives {}
     function Start-Sleep { $fixture.Sleeps++ }
@@ -562,6 +579,21 @@ function Test-MaintenancePreflight {
     $noapps = $true
     Invoke-Preflight
     Assert-Equal $fixture.Sleeps 14
+    $noapps=$false
+    $nodrivers=$false
+    $resume=$true
+    $fixture.Sleeps=0
+    $fixture.ReadyAfter=30
+    function Test-Path { $fixture.Sleeps -lt 3 }
+    function Test-DriverInstallerBusy { $fixture.Sleeps -lt 7 }
+    Invoke-Preflight
+    Assert-Equal $fixture.Sleeps 30
+    $fixture.ReadyAfter=120
+    Assert-Throws { Invoke-Preflight } '*No active network*'
+    Assert-Equal $fixture.Sleeps 90
+    function Wait-UpdateIdle {}
+    function Test-RebootPending { $true }
+    Assert-Throws { Assert-DriverReady } '*needs a restart*'
 }
 Test-MaintenancePreflight
 
@@ -596,6 +628,72 @@ function Test-Maintenance {
 }
 Test-Maintenance
 
+function Test-InterruptedInstall {
+    function Start-Sleep {}
+    function Assert-DriverReady { $fixture.DriverChecks++ }
+    function Info {}
+    function Warn {}
+    function Register-UpdateResume($progress,[switch]$Checkpoint) {
+        $fixture.Saved = $progress | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+    }
+    function Test-App { $fixture.Present }
+    function Test-AppUpdate { $false }
+    function winget {
+        Assert-Equal $fixture.Saved.PendingInstall.Id 'Mozilla.Firefox'
+        throw 'Power lost'
+    }
+    $SetupOptions = '-appsonly -firefox'
+    Assert-Equal (Get-CheckCommand) '.\windows-setup.cmd -check -appsonly -firefox'
+    $fixture = @{Present=$false;DriverChecks=0}
+    $progress = New-UpdateProgress
+    $Apps = @(@{Id='Mozilla.Firefox';Name='Firefox'})
+    Assert-Throws { Install-App $Apps[0] } 'Power lost'
+    $progress=$fixture.Saved
+    Assert-Throws { Finish-InstallRecord -Interrupted } '*after interruption*'
+    $fixture.Present=$true
+    Finish-InstallRecord -Interrupted
+    Assert-Equal $fixture.Saved.PendingInstall $null
+    Assert-Equal ($progress.Actions -contains 'Apps installed|Mozilla.Firefox') $true
+    function Get-NvidiaInstalled { [version]'620.1' }
+    Start-InstallRecord 'NVIDIA' 'Drivers' '621.47'
+    Assert-Throws { Finish-InstallRecord -Interrupted } '*after interruption*'
+    function Get-NvidiaInstalled { [version]'621.47' }
+    Finish-InstallRecord -Interrupted
+    Assert-Equal ($progress.Actions -contains 'Drivers|NVIDIA') $true
+    Assert-Equal $fixture.DriverChecks 1
+    $fixture.Polls=0
+    function Test-App { $fixture.Polls++; return ($fixture.Polls -gt 1) }
+    Start-InstallRecord 'Mozilla.Firefox' 'Apps installed'
+    Finish-InstallRecord
+    Assert-Equal $fixture.Polls 2
+    function Request-WingetRestart($id,$result) {
+        Assert-Equal $id 'Samsung.Magician'
+        Assert-Equal $result 'restarting'
+        throw 'Simulated vendor restart'
+    }
+    Start-InstallRecord 'Samsung.Magician' 'Apps installed'
+    Assert-Throws { Complete-VendorInstall 1641 } '*vendor restart*'
+    $progress = $fixture.Saved
+    function Test-Magician { $true }
+    Assert-Equal ($progress.Actions -contains 'Apps installed|Samsung.Magician') $false
+    Finish-InstallRecord -Interrupted
+    Assert-Equal ($progress.Actions -contains 'Apps installed|Samsung.Magician') $true
+    function Get-CimInstance { throw 'unavailable' }
+    $nodrivers=$false
+    $nogpu=$false
+    Assert-Throws { Get-MainGpuVendor } '*Cannot query display*'
+    function Get-CimInstance {}
+    Assert-Equal (Get-MainGpuVendor) 'None'
+    foreach ($stmt in $ast.EndBlock.Statements) {
+        if ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $stmt.Left.Extent.Text -eq '$SelfUpdating') { . ([scriptblock]::Create($stmt.Extent.Text)) }
+    }
+    foreach ($id in 'Mozilla.Firefox','Google.Chrome') {
+        Assert-Equal ($SelfUpdating -contains $id) $true
+    }
+}
+Test-InterruptedInstall
+
 function Test-WingetRestarts {
     foreach ($code in 0,0x8A150061,0x8A15002B,0x8A15010D) { Assert-Equal (Get-WingetResult $code) 'done' }
     foreach ($code in 3010,0x8A150109) { Assert-Equal (Get-WingetResult $code) 'finish' }
@@ -610,6 +708,8 @@ function Test-WingetRestarts {
     function Info {}
     Assert-Throws { Request-WingetRestart $app.Id 'retry' $progress } 'Simulated WinGet restart'
     Assert-Throws { Request-WingetRestart $app.Id 'retry' $progress } '*another restart*'
+    function Register-UpdateResume {}
+    $progress = New-UpdateProgress
     function Test-App { $exists }
     function Test-AppUpdate { $true }
     function winget { $script:LASTEXITCODE = $code }
@@ -617,6 +717,7 @@ function Test-WingetRestarts {
     $exists=$true
     $code=3010
     Assert-Equal (Install-App $app) 'Example.App finish'
+    $progress = New-UpdateProgress
     $exists=$false
     $code=0x8A15010A
     Assert-Equal (Install-App $app) 'Example.App retry'
@@ -946,6 +1047,15 @@ function Test-ResumeLifecycle {
         Assert-Equal $restored.Options $SetupOptions
         Register-UpdateResume $restored -Checkpoint
         Assert-Equal (Read-UpdateProgress).Waiting $false
+        $progress = $restored
+        Start-InstallRecord 'Samsung.Magician' 'Apps installed'
+        $progress = Read-UpdateProgress
+        Assert-Equal $progress.PendingInstall.Id 'Samsung.Magician'
+        function Test-Magician { $true }
+        Finish-InstallRecord -Interrupted
+        $restored = Read-UpdateProgress
+        Assert-Equal $restored.PendingInstall $null
+        Assert-Equal ($restored.Actions -contains 'Apps installed|Samsung.Magician') $true
         Add-RunAction $restored 'Apps updated' 'Test.App'
         Add-RunAction $restored 'Apps updated' 'Test.App'
         $restored.WinGetRestarts += 'Microsoft.VCRedist.2015+.x64'
@@ -1169,7 +1279,14 @@ function Test-RadeonSetup {
     $fixture.Version = '26.12.1'
     Assert-Equal (Test-AmdCompletion $state) $true
     $script:AmdSwLatest = $null
+    $fixture.Version = '26.12.2'
+    $device.DriverVersion = '32.0.32031.4000'
+    $before = $fixture.Downloads.Count
+    Assert-Equal (Invoke-RadeonSetup (New-UpdateProgress)) $false
+    Assert-Equal $fixture.Downloads.Count $before
+    Assert-Equal ($script:Manual[-1] -like '*downgrade*') $true
     $script:Manual.Clear()
+    $script:AmdSwLatest = $null
     $OsBuild = 19045
     Assert-Equal (Get-AmdSoftwareLatest).Url $web
     $script:AmdSwLatest = $null
@@ -1215,7 +1332,14 @@ function Test-DriverStages {
     Assert-Throws { Invoke-AmdInstaller 'stub' 'chipset' '8.11.26.148' $state } '*code 2*unconfirmed*'
     Assert-Equal ($steps -join ',') 'save-chipset-True,launch'
     $pending = $true
+    Assert-Throws { Invoke-AmdInstaller 'stub' 'chipset' '8.11.26.148' $state } '*Windows Update started*'
+    Assert-Equal $state.Driver ''
+    $pending = $false
+    function Invoke-Installer { $script:steps += 'launch'; $fixture.AfterLaunch=$true; return $rc }
+    $fixture = @{AfterLaunch=$false}
+    function Test-RebootPending { $fixture.AfterLaunch }
     Assert-Equal (Invoke-AmdInstaller 'stub' 'chipset' '8.11.26.148' $state) $true
+    function Test-RebootPending { $pending }
     Assert-Equal $state.Driver 'chipset'
     $pending = $false
     $actual = [version]'8.11.26.148'

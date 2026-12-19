@@ -9,6 +9,7 @@
 # safe to re-run at any time.
 #
 # Run as your normal user (not root):  bash fedora-setup.sh
+# Checks NVIDIA module versions and prints a check command with your options.
 #   --diagnostics   save local setup, kernel and graphics details without sudo
 #   Setup checks disk and network readiness and summarizes package changes.
 #   --check         show what is installed/active and change nothing (no sudo needed)
@@ -52,6 +53,7 @@ SNAPSHOTS=false
 LAN=""
 SUNSHINE=false
 LACT=false
+CHECK_FLAGS=()
 for arg in "$@"; do
   case "$arg" in
     --diagnostics)
@@ -73,6 +75,7 @@ for arg in "$@"; do
     --lact)         LACT=true ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
+  case "$arg" in --check|--guide|--diagnostics) ;; *) CHECK_FLAGS+=("$arg") ;; esac
 done
 
 if [[ $EAC != off ]]; then
@@ -106,6 +109,8 @@ fi
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
 
 SCRIPT_PATH="$(readlink -f "$0")"
+printf -v VERIFY ' %q' "$SCRIPT_PATH" --check "${CHECK_FLAGS[@]}"
+printf -v REFRESH ' %q' "$SCRIPT_PATH" --guide "${CHECK_FLAGS[@]}"
 # The guide lives next to the script, so the folder stays complete.
 GUIDE_FILE="$(dirname "$SCRIPT_PATH")/fedora-setup-guide.txt"
 
@@ -235,7 +240,13 @@ newest_kernel()    { rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' |
 on_newest_kernel() { [[ "$(uname -r)" == "$(newest_kernel)" ]]; }
 driver_rpm()       { rpm -q --qf '%{VERSION}' xorg-x11-drv-nvidia 2>/dev/null; }
 driver_live()      { [[ -s /sys/module/nvidia/version && "$(cat /sys/module/nvidia/version 2>/dev/null)" == "$(driver_rpm)" ]]; }
-kmod_for_newest()  { [[ -n "$(modinfo -k "$(newest_kernel)" -F version nvidia 2>/dev/null)" ]]; }
+kmod_for_newest() {
+  local required actual kernel
+  required="$(driver_rpm)" && [[ -n $required ]] || return 1
+  kernel="$(newest_kernel)" && [[ -n $kernel ]] || return 1
+  actual="$(modinfo -k "$kernel" -F version nvidia 2>/dev/null)" || return 1
+  [[ $actual == "$required" ]]
+}
 kmod_is_open()     { [[ "$(modinfo -F license nvidia 2>/dev/null)" == *MIT* ]]; }
 kmod_loaded()      { [[ -r /proc/driver/nvidia/version ]]; }
 sb_key_ok()        { have mokutil && { ! secure_boot_on || mok_enrolled; }; }
@@ -506,6 +517,18 @@ eac_entries() {
   [[ -z $index && ${#EAC_INDEX[@]} -gt 0 ]]
 }
 
+# Do not guess by index or discard the record on a partial rollback.
+eac_record_present() {
+  local id
+  if [[ $EAC != undo ]] || $legacy; then return 0; fi
+  for id in "${!recorded[@]}"; do
+    if [[ ! ${EAC_INDEX[$id]+yes} ]]; then
+      echo "Missing boot entry $id. Keep $EAC_STATE and review grubby --info=ALL." >&2
+      return 1
+    fi
+  done
+}
+
 eac_change() {
   local key arg line answer action=--args legacy=false
   local -a records=() changes=()
@@ -545,6 +568,7 @@ eac_change() {
     fi
   fi
   eac_entries || { echo "Cannot verify every grubby entry." >&2; exit 1; }
+  eac_record_present
   for key in "${!EAC_INDEX[@]}"; do
     if [[ $EAC == undo && -z ${recorded[$key]:-} ]] && ! $legacy; then continue; fi
     before[$key]=${EAC_OPTIONS[$key]}
@@ -603,6 +627,19 @@ eac_change() {
     done
   done
   if [[ $EAC == undo ]]; then
+    eac_entries || { echo "Cannot confirm rollback. Keep $EAC_STATE." >&2; exit 1; }
+    eac_record_present
+    for key in "${!EAC_INDEX[@]}"; do
+      if [[ -z ${recorded[$key]:-} ]] && ! $legacy; then continue; fi
+      eac_options "${EAC_OPTIONS[$key]}"
+      for arg in "${EAC_ARGS[@]}"; do
+        if [[ "${recorded[$key]:-}${recorded[legacy]:-}" == *" $arg "* &&
+              " ${EAC_MISSING[*]} " != *" $arg "* ]]; then
+          echo "Rollback incomplete for $arg. Keep $EAC_STATE." >&2
+          exit 1
+        fi
+      done
+    done
     rm -- "$EAC_STATE"
     note "Reboot to finish undoing the recorded changes. Check newer kernel entries separately."
   else
@@ -634,7 +671,7 @@ report() {
       group "NVIDIA ($(driver_rpm))"
       item "Kernel module loaded" kmod_loaded
       item "Open kernel module in use" kmod_is_open
-      item "Module built for the newest kernel" kmod_for_newest
+      item "Matching module for the newest kernel" kmod_for_newest
       if driver_live; then pass "Loaded driver matches the installed packages"
       else wait_reboot "Loaded driver matches the installed packages"; fi
       item "CUDA runtime" rpm -q xorg-x11-drv-nvidia-cuda
@@ -751,13 +788,16 @@ write_guide() {
   {
     printf 'FEDORA SETUP GUIDE\n'
     printf 'Written by fedora-setup.sh on %s\n' "$(date '+%Y-%m-%d %H:%M')"
-    printf 'Refresh this file:  bash %s --guide\n' "$SCRIPT_PATH"
+    printf 'Refresh this file:  bash%s\n' "$REFRESH"
     echo 'Use --diagnostics alone for a local archive with the default checks,'
     echo 'kernel graphics messages and hardware details. Review it before sharing.'
     echo 'Delete the diagnostics archive in this folder when finished.'
     echo 'Setup checks free space, DNS and package tools before installing.'
     echo 'The final package counts include dependencies and system upgrades.'
-    printf 'Check the system:   bash %s --check\n' "$SCRIPT_PATH"
+    printf 'Check the system:   bash%s\n' "$VERIFY"
+    echo 'NVIDIA module versions must match the installed driver before reboot.'
+    echo 'EAC undo keeps its record if any recorded boot entry is missing.'
+    echo 'Diagnostics omit boot command lines. Review the archive before sharing.'
     printf 'Written for: %s, graphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
     local s2="GameMode" s5="Upscaling" s12="Graphics driver updates"
     if x3d_gaming; then s2="GameMode and X3D"; fi
@@ -1065,7 +1105,7 @@ EOF
 After a kernel or driver update, the module is rebuilt in the background, which
 takes a few minutes. Before rebooting, confirm it finished by running the
 --check command from the top of this file.
-"Module built for the newest kernel" must say OK.
+"Matching module for the newest kernel" must say OK.
 
 If you boot to a black screen: restart, pick the previous kernel in the GRUB
 menu, then run:
@@ -1239,7 +1279,7 @@ EOF
 # Collect a local archive with the default checks. No privilege elevation.
 diagnostics() (
   umask 077
-  local dir tmp archive
+  local dir tmp archive file
   dir="$(dirname "$SCRIPT_PATH")"
   tmp="$(mktemp -d "$dir/.diagnostics-XXXXXXXX")"
   trap 'rm -rf -- "$tmp"' EXIT
@@ -1259,6 +1299,13 @@ diagnostics() (
       sed -E 's#(/home/)[^/ ]+#\1[user]#g; s/([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}/[address]/g' > "$tmp/kernel.txt"; then
     echo 'No matching kernel messages available to this account.' > "$tmp/kernel.txt"
   fi
+  # GPU options can cause the entire kernel command line to match.
+  for file in "$tmp"/*.txt; do
+    LC_ALL=C sed -Ei '/command[ _-]*line|cmdline|boot_image=|(^|[[:space:]])cmd:|password=|token=/Id
+      s/([[:alnum:]_-]*uuid=)[^[:space:]]+/\1[redacted]/Ig
+      s#(/home/)[^/ ]+#\1[user]#g
+      s/[[:alnum:]_.+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[email]/g' "$file"
+  done
   tar -C "$tmp" -czf "$tmp/report.tar.gz" system.txt setup-check.txt kernel.txt
   mv -n "$tmp/report.tar.gz" "$archive"
   [[ ! -e $tmp/report.tar.gz ]] || exit 1
@@ -1414,7 +1461,7 @@ nvidia)
   if kmod_for_newest; then
     echo "NVIDIA module built: version $(modinfo -k "$(newest_kernel)" -F version nvidia)"
   else
-    echo "WARNING: module not found yet. It will retry on next boot; check with: modinfo -F version nvidia"
+    echo "WARNING: missing or mismatched module. Verify the newest kernel before reboot."
   fi
   ;;
 amd)
@@ -1765,7 +1812,7 @@ package_summary
 printf 'Checks missing or unverified %d before, %d now. Skipped steps %d. Elapsed %ds.\n' \
   "$INITIAL_MISSING" "$N_MISSING" "$SKIPS" "$((SECONDS - START_SECONDS))"
 echo " Instructions: $GUIDE_FILE"
-echo " Check again anytime: bash $SCRIPT_PATH --check"
+printf ' Check again anytime: bash%s\n' "$VERIFY"
 if $MOK_PENDING; then
   echo " Next: reboot. At the blue MOK screen: Enroll MOK > Continue > Yes > enter your password."
 elif (( N_REBOOT > 0 )); then

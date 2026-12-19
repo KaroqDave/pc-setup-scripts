@@ -37,6 +37,16 @@ Fresh Windows 11 setup
    support in Graphics settings. Setup checks the saved preferences.
 
 Recovery
+  - On resume, setup waits up to five minutes for networking and busy
+    installers. Restart first if Windows needs a servicing reboot.
+  - If graphics detection fails, check Device Manager. Setup checks the
+    Adrenalin version and the driver before launching AMD graphics setup.
+  - Setup records the installer before launch, including WinGet and vendor
+    fallbacks. If verification fails after an interruption, check the app
+    or driver before cancelling recovery and trying again.
+  - The guide and final output show the check command with your selections.
+    Attempts and completions count distinct targets. Only verified results
+    count toward installed or updated apps and drivers.
   - If a scan or installation fails, check Settings > Windows Update and
     run the same command again. Setup stops at 12 update rounds, six
     restarts, three failed downloads or two installation attempts per
@@ -109,6 +119,7 @@ with the same options to verify what is installed.
 Maintenance from PowerShell in this folder
   .\windows-setup.cmd -appsonly -firefox
   .\windows-setup.cmd -driversonly -nogpu
+Setup installs missing browsers. Firefox and Chrome handle their own updates.
 Use -appsonly alone for base apps. With app flags, only those selections
 run, including their prerequisites. Use -driversonly for vendor drivers.
 Both modes skip Windows Update rounds, scripted restarts and tweaks. Vendor
@@ -119,7 +130,7 @@ rounds. Windows can still update drivers independently.
 Run .\windows-setup.cmd -diagnostics alone to save a local ZIP of hardware,
 drivers and recent events. Keep windows-diagnostics.ps1 beside setup. No
 admin rights are required. The ZIP contains text, including dump metadata.
-Review it for private details before sharing. Delete it when finished.
+Command lines are filtered. Review before sharing. Delete it when finished.
 
 More apps with flags (run from a terminal in this folder, combine freely):
   windows-setup.cmd -gaming    Epic Games, EA app, Ubisoft Connect, GOG Galaxy
@@ -188,8 +199,8 @@ Files the script writes, all in this folder:
   windows-diagnostics-*.zip optional local report from -diagnostics
   windows-setup.log         setup log across update restarts
   windows-setup-resume.json progress, driver targets, prior Adrenalin state,
-                            Bluetooth attempt, task ID, WinGet restarts and
-                            action history for the run summary
+                            Bluetooth attempt, task ID, WinGet restarts,
+                            pending installer and run history
   asus-drivers.txt          ASUS package hashes, hardware IDs and versions
   downloads\                temporary installers, including Samsung Magician
                             and the Corsair Aura Sync plugin

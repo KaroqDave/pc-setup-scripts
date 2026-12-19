@@ -16,7 +16,33 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Render the public Corsair catalog
+        run: |
+          profile="$(mktemp -d)"
+          if ! timeout -k 5s 60s google-chrome --headless --disable-gpu --disable-background-networking \
+               --user-data-dir="$profile" --virtual-time-budget=20000 --dump-dom \
+               'https://www.corsair.com/de/de/s/downloads#more-downloads' > "$RUNNER_TEMP/corsair.html"; then
+            echo '::warning::Could not render the Corsair catalog. Checking the static page.'
+            : > "$RUNNER_TEMP/corsair.html"
+          fi
       - name: Check installer pins, download catalogs and WinGet manifests
         env:
+          CORSAIR_DOM: ${{ runner.temp }}/corsair.html
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/check_vendors.py
+
+      - name: Parse AMD, ASUS and NVIDIA driver catalogs
+        if: always()
+        shell: pwsh
+        run: ./tools/check-catalogs.ps1
+
+  signatures:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify Authenticode publishers of fallback installers
+        shell: powershell
+        run: ./tools/check-catalogs.ps1 -Signatures

@@ -63,7 +63,7 @@ def pinned(url, expected, dest):
 def version_status(page, url, pattern):
     versions = re.findall(pattern, page, re.I)
     if not versions:
-        return 'Version unavailable in static page. Check the interactive catalog manually.'
+        return 'Version unavailable in the catalog. Check the interactive catalog manually.'
     def number(v):
         return tuple(map(int, v.split('.')))
     latest = max(versions, key=number)
@@ -72,24 +72,61 @@ def version_status(page, url, pattern):
     return 'No newer version listed'
 
 
+def catalog_status(page, url, pattern, text):
+    # The Corsair product list is rendered in the browser. The workflow
+    # captures only the public page in a separate step without a GitHub token.
+    if 'www.corsair.com/' in page and os.getenv('CORSAIR_DOM'):
+        dom = Path(os.environ['CORSAIR_DOM'])
+        if dom.is_file():
+            text += '\n' + dom.read_text(errors='replace')
+    return version_status(text, url, pattern)
+
+
 def manifest(package):
     # Check the official community manifest tree, without running any installer.
     parts = [package[0].lower(), *package.split('.')]
     path = '/'.join(quote(part, safe='') for part in parts)
     request = ['gh', 'api', 'repos/microsoft/winget-pkgs/contents/manifests/' + path]
     entries = json.loads(subprocess.check_output(request, text=True, timeout=45))
-    if not any(item['type'] == 'dir' for item in entries):
+    # A subpackage such as Preview can outlive its parent. Require the exact
+    # package manifest inside a version folder, including its declared ID.
+    versions = [item['name'] for item in entries if item['type'] == 'dir'
+                and re.match(r'^v?\d', item['name'], re.I)]
+    if not versions:
         raise ValueError('No published WinGet versions')
+    version = max(versions, key=lambda v: tuple(map(int, re.findall(r'\d+', v))))
+    file = request[-1] + '/' + quote(version, safe='') + '/' + quote(package, safe='') + '.yaml'
+    raw = subprocess.check_output(['gh', 'api', file, '-H', 'Accept: application/vnd.github.raw+json'],
+                                  encoding='utf-8-sig', timeout=45)
+    fields = dict(re.findall(r'(?m)^(PackageIdentifier|ManifestType|PackageVersion):[ \t]*(.+)$', raw))
+    def field(name):
+        return fields.get(name, '').strip().strip("\"'")
+    if (field('PackageIdentifier') != package or field('PackageVersion') != version
+            or field('ManifestType') not in ('version', 'singleton')):
+        raise ValueError('Unexpected WinGet manifest identity, version or type')
+
+
+def check_executable(path):
+    with path.open('rb') as data:
+        header = data.read(64)
+        offset = int.from_bytes(header[60:64], 'little')
+        if len(header) != 64 or header[:2] != b'MZ' or not 64 <= offset <= path.stat().st_size - 24:
+            raise ValueError('Invalid Windows executable header')
+        data.seek(offset)
+        if data.read(4) != b'PE\x00\x00':
+            raise ValueError('Missing PE signature')
 
 
 def main():
     pins, pages, fallback, packages = inventory()
     problems = []
+    warnings = []
     def check(label, action):
         try:
             result = action()
             print(label, result or 'OK', flush=True)
             if result and result.startswith('Version unavailable'):
+                warnings.append(label + ' ' + result)
                 print(f'::warning::{label} {result}')
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             problems.append(label)
@@ -102,24 +139,22 @@ def main():
         for page, (url, pattern) in pages.items():
             def catalog():
                 fetch(page, dest)
-                return version_status(dest.read_text(errors='replace'), url, pattern)
+                return catalog_status(page, url, pattern, dest.read_text(errors='replace'))
             check(page, catalog)
         for url in fallback:
             def installer():
                 fetch(url, dest)
-                with dest.open('rb') as data:
-                    if data.read(2) != b'MZ':
-                        raise ValueError('Expected a Windows executable')
+                check_executable(dest)
             check(url, installer)
     for package in sorted(packages):
         check(package, lambda: manifest(package))
     summary = (f'Checked {len(pins)} pinned downloads, {len(pages)} vendor catalogs, '
                f'{len(fallback)} fallback links and {len(packages)} WinGet IDs. '
-               f'{len(problems)} need review. See annotations for catalog warnings.')
+               f'{len(problems)} failed. Manual version checks needed for {len(warnings)} catalogs.')
     print(summary)
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
-            print(summary, *[f'- {item}' for item in problems], sep='\n', file=stream)
+            print(summary, *[f'- {item}' for item in problems + warnings], sep='\n', file=stream)
     return int(bool(problems))
 
 

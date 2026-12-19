@@ -4,7 +4,8 @@ Installs: Windows updates in rounds with recovery through WinGet setup,
           NVIDIA drivers or AMD Software Adrenalin Edition, the AMD chipset
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
           that match this PC's hardware, game runtimes, Steam, Battle.net.
-          Checks task recovery, device health and Radeon driver changes.
+          Verifies app and driver results across restarts. Waits for servicing
+          and checks Radeon versions before launching an installer.
           Tries a matching ASUS driver for generic USB Bluetooth Code 43.
           See the BIOS checklist.
           Skips AMD display drivers in all Windows Update rounds, including
@@ -178,11 +179,13 @@ function Add-RunAction($state, $category, $item) {
 }
 
 function Get-RunSummary($state) {
-  $fields = foreach ($key in 'Windows updates','Drivers','Apps installed','Apps updated','Settings','Skipped','Failed') {
+  $fields = foreach ($key in 'Windows updates','Installer attempts','Installer completions','Drivers','Apps installed','Apps updated','Settings','Skipped','Failed') {
     $count = @($state.Actions | Where-Object { $_ -like "$key|*" }).Count
     "$key $count"
   }
   $elapsed = [timespan]::FromTicks([math]::Max([long]0, [datetime]::UtcNow.Ticks - [long]$state.StartTicks))
+  $fields += "Awaiting verification $([int][bool]($state.PendingInstall -or $state.Driver))"
+  $fields += "Pending restart $([int][bool]$state.Waiting)"
   $fields += "Restarts observed $($state.Boots)"
   $fields += "Elapsed $([int][math]::Floor($elapsed.TotalMinutes))m $($elapsed.Seconds)s"
   'Run summary (distinct actions across restarts)' + [Environment]::NewLine + ($fields -join ' / ')
@@ -311,19 +314,18 @@ function Get-WingetResult($code) {
   }
 }
 
-function Request-WingetRestart($id, $result, $progress, [bool]$upgrading = $false) {
+function Request-WingetRestart($id, $result, $progress) {
   if ($progress.WinGetRestarts -contains $id) {
     throw "$id requested another restart. Check the installation manually before retrying."
   }
-  if ($result -ne 'retry') {
-    $group = if ($upgrading -or $id -eq 'Microsoft.AppInstaller') { 'Apps updated' } else { 'Apps installed' }
-    Add-RunAction $progress $group $id
-  }
+  if ($result -eq 'retry') { $progress.PendingInstall = $null }
+  else { Add-RunAction $progress 'Installer completions' $id }
   $progress.WinGetRestarts += $id
   Register-UpdateResume $progress
   if ($result -eq 'retry') { Info "$id requires a restart before installation. Setup will recheck and retry it." }
   else { Info "Setup will recheck $id after restart." }
   if ($result -ne 'restarting') { Request-UpdateRestart $progress }
+  else { Write-Host (Get-RunSummary $progress) }
   exit 0
 }
 
@@ -400,7 +402,13 @@ function Get-BoardSupportUrl {
 # Real GPUs only (PCI devices). A GPU without a driver shows up as
 # "Microsoft Basic Display Adapter", so the vendor comes from the PCI id.
 function Get-Gpus {
-  Get-CimInstance Win32_VideoController | Where-Object {
+  # A failed query must never be treated as an empty adapter list.
+  try { $controllers = @(Get-CimInstance Win32_VideoController -ErrorAction Stop) }
+  catch {
+    if ($nogpu -or $nodrivers) { return }
+    throw "Cannot query display adapters. Check Device Manager and retry. $($_.Exception.Message)"
+  }
+  $controllers | Where-Object {
     $_.PNPDeviceID -like 'PCI\*' -and $_.ConfigManagerErrorCode -notin 22, 45
   } | ForEach-Object {
     $vendor = 'Other'
@@ -675,7 +683,7 @@ function Get-AsusPackages {
     $r = Get-Json "https://www.asus.com/support/webapi/Product/CheckModelExists?website=global&model=$m"
     $pdid = $r.Result.Obj.productId
     if (-not $pdid) { Warn "ASUS support does not know the model '$model'"; return $script:AsusList }
-    $osid = if ([Environment]::OSVersion.Version.Build -ge 22000) { 52 } else { 45 }   # Windows 11 / 10, 64-bit
+    $osid = if ($OsBuild -ge 22000) { 52 } else { 45 }   # Windows 11 / 10, 64-bit
     $d = Get-Json "https://www.asus.com/support/api/product.asmx/GetPDDrivers?website=global&model=$m&pdid=$pdid&osid=$osid&cpu="
     # The hardware ids (HardwareInfoList) are in the support site's newer API; ask
     # it too if the first answer has none. Without ids the install step still works.
@@ -1249,7 +1257,11 @@ function Report([switch]$BeforeSetup) {
         foreach ($s in $st) {
           $name = "ASUS $($s.Package.Category): $($s.Package.Short)"
           switch ($s.Status) {
-            'ok'      { Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
+            'ok'      {
+              if ($progress -and $progress.Actions -contains "Installer completions|$($s.Package.File)") {
+                Add-RunAction $progress 'Drivers' $s.Package.File
+              }
+              Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
             'update'  { Outdated "$name $($s.Have), newer: $($s.Want)" }
             'missing' { Absent "$name $($s.Want) (the device has no driver or only Windows' generic one)" }
             'repair'  { Unverified "$name - $($s.Detail). Generic Bluetooth driver. Setup checks for an exact INF match." }
@@ -1355,14 +1367,19 @@ function Get-BiosChecklist {
   }
 }
 
+function Get-CheckCommand {
+  ('.\windows-setup.cmd -check ' + $SetupOptions).TrimEnd()
+}
+
 function Write-GuideFile([switch]$ReuseReport) {
   $b = Get-Board
   $g = @"
 WINDOWS SETUP GUIDE
 Written by windows-setup.ps1 on $(Get-Date -Format 'yyyy-MM-dd HH:mm')
 Run the setup:      double-click windows-setup.cmd
-Check the system:   powershell -ExecutionPolicy Bypass -File "$PSCommandPath" -check
-Refresh this file:  powershell -ExecutionPolicy Bypass -File "$PSCommandPath" -guide
+Check in this folder with the same selections
+$(Get-CheckCommand)
+Refresh this file in this folder with .\windows-setup.cmd -guide $SetupOptions
 Log of the last run: $LogFile
 
 CONTENTS
@@ -1377,12 +1394,19 @@ CONTENTS
 -----------------------
 Setup checks free space, active installers and network availability first.
 The final summary counts distinct actions across restarts and elapsed time.
+Installer completion alone does not count as a verified app or driver.
+Setup saves progress before launching installers. After an interruption,
+check unverified installations before using -cancelresume to try again.
 A step completed on one boot can show as skipped on the next. Use -check
 with the same options to verify what is installed.
 
 Maintenance from PowerShell in this folder
   .\windows-setup.cmd -appsonly -firefox
   .\windows-setup.cmd -driversonly -nogpu
+Setup installs missing browsers. Firefox and Chrome manage their own updates.
+Setup waits up to five minutes for networking and installers on resume.
+Restart before installing drivers if Windows requests it. Adrenalin setup
+stops if it cannot rule out replacing a newer application.
 Use -appsonly alone for base apps. With app flags, only those selections
 run, including their prerequisites. Use -driversonly for vendor drivers.
 Both modes skip Windows Update rounds, scripted restarts and tweaks. Vendor
@@ -1710,7 +1734,7 @@ if ($Mode -eq 'guide') { Write-GuideFile; Write-Host "Wrote $GuideFile"; exit }
 # Keep the counters across boots. No commands or installer paths come from JSON.
 function New-UpdateProgress {
   [pscustomobject]@{
-    StartTicks = [datetime]::UtcNow.Ticks; Boots = 0; Actions = @()
+    StartTicks = [datetime]::UtcNow.Ticks; Boots = 0; Actions = @(); PendingInstall = $null
     Rounds = 0; Restarts = 0; Tried = @(); Boot = ''; Owner = ''; Options = ''
     RunId = [guid]::NewGuid().ToString('N'); Waiting = $false
     Driver = ''; Target = ''; TaskKey = $ResumeTask; WinGetRestarts = @(); PreviousDisplays = @(); TargetVersions = @()
@@ -1816,16 +1840,22 @@ function Test-SetupDrives {
 
 function Invoke-Preflight {
   Test-SetupDrives
-  if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress') {
-    throw 'Windows Installer is busy. Finish the current installation before running setup.'
-  }
-  if (-not $nodrivers -and (Test-DriverInstallerBusy -1 ([datetime]::MinValue))) {
-    throw 'A driver installer is still running. Wait for it to finish.'
-  }
-  if ($noupdate -and $noapps -and $nodrivers) { return }
-  # Sign-in can precede Wi-Fi. Vendor calls handle DNS and download failures.
-  for ($i = 0; -not (Test-NetworkReady); $i++) {
-    if ($i -ge 12) { throw 'No active network connection. Connect to the internet and rerun the same command.' }
+  # The sign-in task can run while services are still coming up. Limit the
+  # wait and keep the checkpoint intact if the problem persists.
+  $recovering = $resume -or $pendingResume
+  $limit = if ($recovering) { 60 } else { 12 }
+  for ($i = 0; ; $i++) {
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress') {
+      $reason = 'Windows Installer is busy.'
+      if (-not $recovering) { throw "$reason Finish the current installation first." }
+    } elseif (-not $nodrivers -and (Test-DriverInstallerBusy -1 ([datetime]::MinValue))) {
+      $reason = 'A driver installer is still running.'
+      if (-not $recovering) { throw "$reason Wait for it to finish." }
+    } elseif (($noupdate -and $noapps -and $nodrivers) -or (Test-NetworkReady)) {
+      return
+    } else { $reason = 'No active network connection.' }
+    if ($i -ge $limit) { throw "$reason Resolve the problem and rerun the same command." }
+    if ($i % 6 -eq 0) { Info "$reason Waiting before retrying." }
     Start-Sleep -Seconds 5
   }
 }
@@ -1842,6 +1872,13 @@ function Wait-UpdateIdle {
     if ($wait -ge 120) { throw 'Another Windows Update installation is still running after one hour.' }
     Info "Waiting for Windows Update to finish ($wait of 120 half-minute waits)."
     Start-Sleep -Seconds 30
+  }
+}
+
+function Assert-DriverReady {
+  Wait-UpdateIdle
+  if (Test-RebootPending) {
+    throw 'Windows needs a restart before driver installation. Restart and sign in, then rerun the same command if needed.'
   }
 }
 
@@ -1948,6 +1985,15 @@ function Read-UpdateProgress([switch]$Inspect) {
   if (-not $saved.PSObject.Properties['HadAdrenalin']) {
     # Old checkpoints cannot prove a new app installation.
     $saved | Add-Member -NotePropertyName HadAdrenalin -NotePropertyValue $true
+  }
+  if (-not $saved.PSObject.Properties['PendingInstall']) {
+    $saved | Add-Member -NotePropertyName PendingInstall -NotePropertyValue $null
+  }
+  $job = $saved.PendingInstall
+  if ($job -and ($saved.Driver -or $job.Id -notmatch '^[a-z0-9._+-]+$' -or
+      $job.Group -notin 'Drivers','Apps installed','Apps updated' -or
+      ($job.Group -eq 'Drivers' -and ($job.Id -ne 'NVIDIA' -or $nogpu -or $nodrivers -or -not ($job.Version -as [version]))))) {
+    throw 'Invalid installer checkpoint.'
   }
   if (-not $saved.PSObject.Properties['StartTicks']) {
     $saved | Add-Member -NotePropertyName StartTicks -NotePropertyValue ([datetime]::UtcNow.Ticks)
@@ -2076,6 +2122,7 @@ function Restart-AfterUpdates {
 
 function Request-UpdateRestart($progress) {
   $ErrorActionPreference = 'Stop'
+  Write-Host (Get-RunSummary $progress)
   Info 'Restart and sign in to the same account. Accept the setup prompt to continue.'
   if ($norestart -or $noupdate) { Info 'Automatic restart disabled. Restart Windows when ready.'; return }
   Wait-UpdateIdle
@@ -2146,7 +2193,7 @@ try {
   } else { $progress = New-UpdateProgress }
   Step 'Pre-install checks'
   Invoke-Preflight
-  if ($noupdate -and -not $nodrivers) { Wait-UpdateIdle }
+  if ($noupdate -and -not $nodrivers) { Assert-DriverReady }
   if (-not $noupdate) {
     Step 'Windows Update'
     $stage = Invoke-UpdateRounds $progress
@@ -2210,7 +2257,7 @@ function Invoke-Installer($file, $arguments, $workDir, $timeoutSec = 1800, [swit
   $script:KeepDownloads = $true
   $null = $proc.Handle
   if (-not $proc.WaitForExit($timeoutSec * 1000)) { throw "Still running after $timeoutSec seconds. Check $file before retrying." }
-  if ($proc.ExitCode -eq 1641 -and -not $Driver) {
+  if ($proc.ExitCode -eq 1641 -and -not $Driver -and -not $progress.PendingInstall) {
     throw 'Installer initiated a restart. Rerun setup after signing in.'
   }
   if ($Driver -and $proc.ExitCode -ne 1641) {
@@ -2334,6 +2381,7 @@ function Confirm-BluetoothRecovery($attempt) {
     if ($d.Present -eq $true -and $d.Class -eq 'Bluetooth' -and $d.Problem -eq 0 -and
         $d.Signed -eq $true -and $d.Provider -and $d.Provider -notmatch '^Microsoft\b' -and
         $d.Version -ge [version]$attempt.Version -and (Test-BluetoothBinding $d $attempt)) {
+      Add-RunAction $progress 'Installer completions' "Bluetooth $($attempt.Version)"
       Add-RunAction $progress 'Drivers' "Bluetooth $($attempt.Version)"
       Info "Verified Bluetooth adapter: $($d.Name), $($d.Provider) $($d.Version)"
       return
@@ -2365,6 +2413,8 @@ function Invoke-BluetoothRecovery($package, $dir, $ids, $want, $handled, $progre
   $handled[$target.Id] = $true
   if ($Probe) { Save-AsusMetadata $package @($infs[0].HardwareId) $want }
   $attempt = @{ Id = $target.Id; Version = "$want"; Provider = $infs[0].Provider; InfHash = $infs[0].Hash }
+  Assert-DriverReady
+  Add-RunAction $progress 'Installer attempts' "Bluetooth $want"
   $progress | Add-Member -NotePropertyName BluetoothAttempt -NotePropertyValue $attempt
   Register-UpdateResume $progress -Checkpoint
   Info "Bluetooth Code 43: installing $($infs[0].Name) $want with PnPUtil."
@@ -2444,6 +2494,7 @@ function Complete-AmdStage($progress) {
   if ($progress.Driver -eq 'graphics') {
     Info 'Verified the signed primary Radeon driver and requested installation mode. Check driver currency in the report.'
   } else { Info "Verified AMD $($progress.Driver) installation." }
+  Add-RunAction $progress 'Installer completions' "AMD $($progress.Driver) $($progress.Target)"
   Add-RunAction $progress 'Drivers' "AMD $($progress.Driver) $($progress.Target)"
   $progress.Driver = ''
   $progress.Target = ''
@@ -2452,6 +2503,7 @@ function Complete-AmdStage($progress) {
 
 function Invoke-AmdInstaller($file, $label, $target, $progress, $verifiedDisplays) {
   # Save the stage before launch in case the installer initiates a reboot.
+  Add-RunAction $progress 'Installer attempts' "AMD $label $target"
   $progress.Driver = $label
   $progress.Target = "$target"
   if ($label -eq 'graphics') {
@@ -2467,11 +2519,11 @@ function Invoke-AmdInstaller($file, $label, $target, $progress, $verifiedDisplay
     if (-not $progress.PreviousDisplays) { throw 'Cannot identify the primary Radeon before installation.' }
   }
   Register-UpdateResume $progress -Checkpoint
-  if ($label -eq 'graphics' -and ((Test-UpdateBusy) -or (Test-RebootPending))) {
+  if ((Test-UpdateBusy) -or (Test-RebootPending)) {
     $progress.Driver = ''
     $progress.Target = ''
     Register-UpdateResume $progress -Checkpoint
-    throw 'Windows Update started or needs a restart. Finish servicing Windows before retrying Radeon setup.'
+    throw "Windows Update started or needs a restart. Finish servicing Windows before retrying AMD $label setup."
   }
   $rc = Invoke-Installer $file -Driver
   # Closing a successful chipset install instead of restarting in AMD's
@@ -2511,14 +2563,19 @@ function Test-RadeonInstall($displays, $new) {
     $script:Manual.Add('Radeon device or driver health is uncertain. Check Device Manager before installing.')
     return $false
   }
-  $installed = -not $noapps -and (Test-AmdSoftware)
-  $have = if ($installed) { Get-AmdSoftwareInstalled }
+  $panel = Test-AmdSoftware
+  $installed = -not $noapps -and $panel
+  $have = if ($panel) { Get-AmdSoftwareInstalled }
   if (-not (Test-AmdSetupNeeded $displays $installed $have $new)) {
     if (@($primary | Where-Object { $_.State -ne 'listed' }).Count) {
       Warn 'Primary Radeon version unverified. Check AMD Software before replacing a signed driver.'
     } elseif ($noapps) { Skip 'Radeon driver present (-noapps)' }
     elseif ($have) { Skip "AMD Software: Adrenalin Edition $have" }
     else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
+    return $false
+  }
+  if ($panel -and (-not $have -or -not $new.Version -or $have -gt $new.Version)) {
+    $script:Manual.Add("Cannot rule out an Adrenalin downgrade (installed $have, offered $($new.Version)). Check AMD Software.")
     return $false
   }
   foreach ($display in $primary) {
@@ -2567,6 +2624,73 @@ function Invoke-RadeonSetup($progress) {
   return Invoke-AmdInstaller $exe 'graphics' $new.Version $progress $fresh
 }
 
+# Save before launch. A vendor-initiated reboot can kill PowerShell before
+# the child returns. Never take paths or installer commands from the record.
+function Start-InstallRecord($id, $group, $version = '') {
+  if ($progress.PendingInstall) { throw 'Another installer is awaiting verification.' }
+  if ($group -eq 'Drivers' -or $id -eq 'Intel.IntelDriverAndSupportAssistant') { Assert-DriverReady }
+  $progress.PendingInstall = [pscustomobject]@{ Id = $id; Group = $group; Version = "$version" }
+  Add-RunAction $progress 'Installer attempts' $id
+  Register-UpdateResume $progress -Checkpoint
+}
+
+function Test-InstallRecord($job) {
+  switch ($job.Id) {
+    'NVIDIA' { return ((Get-NvidiaInstalled) -ge [version]$job.Version) }
+    'Samsung.Magician' { return (Test-Magician) }
+    'Corsair.Aura' { return ((ConvertTo-Version (Get-CorsairAura).DisplayVersion) -ge $CorsairAura.Version) }
+    'Microsoft.AppInstaller' {
+      $app = @{ Id = 'Microsoft.AppInstaller' }
+      if (-not (Test-Winget)) { return $false }
+    }
+    'Intel.IntelDriverAndSupportAssistant' { $app = @{ Id = 'Intel.IntelDriverAndSupportAssistant' } }
+    default {
+      $app = @($Apps + @($ArmouryApp) | Where-Object { $_.Id -eq $job.Id }) | Select-Object -First 1
+      if (-not $app) { return $false }
+    }
+  }
+  if (-not (Test-App $app)) { return $false }
+  return ($job.Group -ne 'Apps updated' -or -not (Test-AppUpdate $app))
+}
+
+function Finish-InstallRecord([switch]$Interrupted, [switch]$Failed) {
+  $job = $progress.PendingInstall
+  if (-not $job) { return }
+  if (-not $Failed) {
+    # Give Windows time to publish registration and device changes.
+    $verified = $false
+    for ($i = 0; $i -lt 3; $i++) {
+      if ($i) { Start-Sleep -Seconds 3 }
+      try { $verified = Test-InstallRecord $job } catch { Warn $_.Exception.Message }
+      if ($verified) { break }
+    }
+    if ($verified -or -not $Interrupted) { Add-RunAction $progress 'Installer completions' $job.Id }
+    if ($verified) {
+      Add-RunAction $progress $job.Group $job.Id
+      Info "Verified $($job.Id)"
+    } elseif ($Interrupted) {
+      throw "Could not verify $($job.Id) after interruption. Check the installer. Use -cancelresume before retrying."
+    } else {
+      Fail "Could not verify $($job.Id). Check installation and rerun with -check."
+    }
+  }
+  $progress.PendingInstall = $null
+  Register-UpdateResume $progress -Checkpoint
+}
+
+function Complete-VendorInstall($code) {
+  $id = $progress.PendingInstall.Id
+  if ($code -in 3010,1641) {
+    $result = if ($code -eq 1641) { 'restarting' } else { 'finish' }
+    Request-WingetRestart $id $result $progress
+    return
+  }
+  if ($null -eq $code -or $code -ne 0) {
+    Fail "$id installer failed (exit $code)"
+    Finish-InstallRecord -Failed
+  } else { Finish-InstallRecord }
+}
+
 function Install-CorsairAura {
   if (-not (Test-CorsairMemory)) {
     Info "No recognized Corsair RGB kit. For manual setup see $($CorsairAura.Page)"
@@ -2597,15 +2721,9 @@ function Install-CorsairAura {
     return
   }
   Info "Follow the $name installer."
-  $rc = Invoke-Installer $file @('/norestart')
-  if ($null -eq $rc) { Fail "$name installer did not finish" }
-  elseif ($InstallerOk -notcontains $rc) { Fail "$name installer returned $rc" }
-  elseif ((ConvertTo-Version (Get-CorsairAura).DisplayVersion) -lt $CorsairAura.Version) {
-    Fail "Could not verify $name in Installed apps. Check again after restarting."
-  } else {
-    $group = if ($plugin) { 'Apps updated' } else { 'Apps installed' }
-    Add-RunAction $progress $group $name
-  }
+  $group = if ($plugin) { 'Apps updated' } else { 'Apps installed' }
+  Start-InstallRecord 'Corsair.Aura' $group
+  Complete-VendorInstall (Invoke-Installer $file @('/norestart'))
 }
 
 function Install-Magician {
@@ -2618,10 +2736,8 @@ function Install-Magician {
     return
   }
   Info 'Follow the Samsung Magician installer to finish setup.'
-  $rc = Invoke-Installer $file
-  if ($null -eq $rc) { Fail 'Samsung Magician installer did not finish' }
-  elseif ($InstallerOk -notcontains $rc) { Fail "Samsung Magician installer returned $rc" }
-  else { Add-RunAction $progress 'Apps installed' 'Samsung Magician' }
+  Start-InstallRecord 'Samsung.Magician' 'Apps installed'
+  Complete-VendorInstall (Invoke-Installer $file)
 }
 
 function Install-App($app) {
@@ -2631,14 +2747,19 @@ function Install-App($app) {
     $update = $installed -and (Test-AppUpdate $app)
   } catch { Fail "$($app.Name): $($_.Exception.Message). Skipping installation."; return }
   if ($installed) {
-    if (-not $update) { Skip $app.Name; return }
+    if (-not $update) {
+      Skip $app.Name
+      if ($app.Id -in 'Mozilla.Firefox','Google.Chrome') { Info 'The browser manages its own updates.' }
+      return
+    }
     Info "updating $($app.Name)"
+    Start-InstallRecord $app.Id 'Apps updated'
     & winget upgrade --id $app.Id --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
     $code = $LASTEXITCODE
     $result = Get-WingetResult $code
-    if ($code -eq 0) { Add-RunAction $progress 'Apps updated' $app.Id }
-    if ($result -eq 'failed') { Fail "$($app.Name) did not update (winget code $code)" }
-    elseif ($result -ne 'done') { Request-WingetRestart $app.Id $result $progress $true }
+    if ($result -eq 'done') { Finish-InstallRecord; return }
+    if ($result -eq 'failed') { Finish-InstallRecord -Failed; Fail "$($app.Name) did not update (winget code $code)" }
+    else { Request-WingetRestart $app.Id $result $progress }
     return
   }
   if (-not (Test-Winget)) { Fail "$($app.Name): winget is missing"; return }
@@ -2648,20 +2769,23 @@ function Install-App($app) {
          '--accept-package-agreements', '--accept-source-agreements')
   if (-not $app.Interactive) { $a += '--disable-interactivity' }
   if ($app.Args) { $a += $app.Args }
+  Start-InstallRecord $app.Id 'Apps installed'
   & winget @a
   $code = $LASTEXITCODE
   $result = Get-WingetResult $code
   if ($result -eq 'done') {
-    if ($code -eq 0) { Add-RunAction $progress 'Apps installed' $app.Id }
+    Finish-InstallRecord
     return
   }
   if ($result -ne 'failed') { Request-WingetRestart $app.Id $result $progress; return }
+  Finish-InstallRecord -Failed
   if ($app.Fallback) {
     Warn "winget failed ($code), using the download from the vendor"
     $exe = Get-Installer $app.Fallback.Url $app.Fallback.Signer
     if ($exe) {
-      $rc = Invoke-Installer $exe $app.Fallback.Args
-      if ($InstallerOk -contains $rc) { Add-RunAction $progress 'Apps installed' $app.Id; return }
+      Start-InstallRecord $app.Id 'Apps installed'
+      Complete-VendorInstall (Invoke-Installer $exe $app.Fallback.Args)
+      return
     }
   }
   if ($app.Id -eq 'Logitech.GHUB') { $script:Manual.Add('Logitech G HUB: https://www.logitechg.com/en-us/innovation/g-hub.html') }
@@ -2701,6 +2825,7 @@ if (-not $nodrivers -and (Test-AmdCpu) -and (Test-DriverInstallerBusy -1 ([datet
   throw 'An AMD installer is already running. Wait for it to finish before retrying.'
 }
 if ($progress.Driver) { Complete-AmdStage $progress }
+if ($progress.PendingInstall) { Finish-InstallRecord -Interrupted }
 Step 'Current state'
 Report -BeforeSetup
 
@@ -2711,11 +2836,18 @@ if ($needAppSource -or (-not $nodrivers -and ((-not $nogpu -and (Get-MainGpuVend
     & winget source update --name winget --disable-interactivity | Out-Null
     if ($LASTEXITCODE -eq 0) {
       Info 'winget ready'
+      $upgradeSource = $false
       if (-not $noupdate -and -not $noapps) {
+        try { $upgradeSource = Test-WingetList @{ Id = 'Microsoft.AppInstaller' } -Updates }
+        catch { Warn 'Check App Installer updates in Microsoft Store > Library.' }
+      }
+      if ($upgradeSource) {
+        Start-InstallRecord 'Microsoft.AppInstaller' 'Apps updated'
         & winget upgrade --id Microsoft.AppInstaller --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
         $code = $LASTEXITCODE
         $result = Get-WingetResult $code
-        if ($code -eq 0) { Add-RunAction $progress 'Apps updated' 'Microsoft.AppInstaller' }
+        if ($code -eq 0) { Finish-InstallRecord }
+        elseif ($result -in 'done','failed') { Finish-InstallRecord -Failed }
         if ($result -in 'finish','retry','restarting') { Request-WingetRestart 'Microsoft.AppInstaller' $result $progress }
         elseif ($result -eq 'failed' -and $code -ne 0x8A150014) {
           Warn 'Check App Installer updates in Microsoft Store > Library.'
@@ -2729,6 +2861,7 @@ if ($needAppSource -or (-not $nodrivers -and ((-not $nogpu -and (Get-MainGpuVend
 
 if (-not $nodrivers) {
   $script:DevInv = $null; $script:AsusStatus = $null  # Windows Update may have installed drivers
+  Assert-DriverReady
   Step 'Chipset driver'
   if (Test-AmdCpu) {
     $have = Get-AmdChipsetInstalled; $new = Get-AmdChipsetLatest
@@ -2769,17 +2902,13 @@ if (-not $nodrivers) {
             & $sevenZip x $exe "-o$dir" -y | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "NVIDIA extraction failed ($LASTEXITCODE)." }
             Info 'running the NVIDIA installer silently (the screen may flicker)'
-            $rc = Invoke-Installer (Join-Path $dir 'setup.exe') @('-s', '-noreboot', '-noeula')
-            if ($InstallerOk -contains $rc) { Add-RunAction $progress 'Drivers' "NVIDIA $($new.Version)" }
-            if ($rc -ne 0) { Warn "NVIDIA installer exit code $rc (often only means: reboot needed)" }
-            $script:NeedReboot = $true
+            Start-InstallRecord 'NVIDIA' 'Drivers' $new.Version
+            Complete-VendorInstall (Invoke-Installer (Join-Path $dir 'setup.exe') @('-s', '-noreboot', '-noeula') -Driver)
             Remove-Item $dir, $exe -Recurse -Force -ErrorAction SilentlyContinue
           } elseif ($exe) {
             Info 'running the NVIDIA installer'
-            $rc = Invoke-Installer $exe
-            if ($InstallerOk -contains $rc) { Add-RunAction $progress 'Drivers' "NVIDIA $($new.Version)" }
-            else { Fail "NVIDIA installer returned $rc" }
-            $script:NeedReboot = $true
+            Start-InstallRecord 'NVIDIA' 'Drivers' $new.Version
+            Complete-VendorInstall (Invoke-Installer $exe -Driver)
           } else { Fail 'NVIDIA driver download failed' }
         }
       }
@@ -2892,11 +3021,13 @@ if (-not $nodrivers) {
         if ("$($cfg['InstallFinishTimeOutSecond'])" -match '^\d+$') { $timeout = [math]::Max(300, [int]$cfg['InstallFinishTimeOutSecond'] * 2) }
         # cmd /s /c "..." keeps the quotes inside the ASUS command intact. Minimized,
         # not hidden, so a window that asks something can still be found.
+        Assert-DriverReady
+        Add-RunAction $progress 'Installer attempts' $p.File
         Register-UpdateResume $progress -Checkpoint
         $rc = Invoke-Installer cmd.exe ('/s /c "' + $cfg['SilentInstallRun'] + '"') $wd $timeout -Minimized -Driver
         if ($InstallerOk -contains $rc) {
           foreach ($dv in $fresh) { $handled[$dv.Id] = $true }
-          Add-RunAction $progress 'Drivers' $p.File
+          Add-RunAction $progress 'Installer completions' $p.File
           Info "  done (exit code $rc)"
           if ($rc -in 3010,1641) {
             Register-UpdateResume $progress
@@ -2970,6 +3101,7 @@ Write-Host $summary
 Write-GuideFile -ReuseReport
 
 Step 'Done'
+Write-Host " Verify in this folder with $(Get-CheckCommand)"
 if ($script:Failed.Count) {
   Write-Host ' These did not work (details above and in the log):' -ForegroundColor Red
   foreach ($f in $script:Failed) { Write-Host "  - $f" }

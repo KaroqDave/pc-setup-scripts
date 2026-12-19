@@ -81,6 +81,10 @@ changes, install the tool separately or use an updated release.
 Setup and check return nonzero for errors or incomplete work. A reboot
 notice alone is fine. After reboot, check again with the same flags.
 
+The guide and final output include a check command with your setup options.
+NVIDIA module versions must match the installed driver. Resolve a mismatch
+before booting that kernel. Diagnostics filter kernel command lines.
+
 Setup checks free space (1 GiB minimum on /, /var and home), folder access
 and package manager activity. DNS problems trigger a warning. Allow more
 room for large updates and development tools. The final summary includes

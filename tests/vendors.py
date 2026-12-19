@@ -40,14 +40,39 @@ class VendorChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '2.10'):
             audit.version_status('App-2.10.zip App-2.1.zip', current, pattern)
 
+    def test_dynamic_catalog(self):
+        page = 'https://www.corsair.com/de/de/s/downloads'
+        with tempfile.TemporaryDirectory() as folder:
+            dom = Path(folder) / 'catalog'
+            with patch.dict(audit.os.environ, CORSAIR_DOM=str(dom)):
+                self.assertIn('unavailable', audit.catalog_status(page, 'v1.zip', r'v(\d+)', ''))
+                dom.write_text('v2.zip')
+                with self.assertRaisesRegex(ValueError, 'New installer version'):
+                    audit.catalog_status(page, 'v1.zip', r'v(\d+)', '')
+
     @patch.object(audit.subprocess, 'check_output')
     def test_manifest(self, request):
-        request.return_value = '[{"type":"dir","name":"1.0"}]'
+        valid = 'PackageIdentifier: Example.C++\nPackageVersion: 1.0\nManifestType: version'
+        entries = '[{"type":"dir","name":"1.0"}]'
+        request.side_effect = [entries, valid]
         audit.manifest('Example.C++')
-        self.assertTrue(request.call_args.args[0][-1].endswith('/e/Example/C%2B%2B'))
-        request.return_value = '[]'
-        with self.assertRaisesRegex(ValueError, 'No published'):
-            audit.manifest('Example.Missing')
+        self.assertTrue(request.call_args.args[0][2].endswith('/e/Example/C%2B%2B/1.0/Example.C%2B%2B.yaml'))
+        for missing in ('[]', '[{"type":"dir","name":"Preview"}]'):
+            request.side_effect = [missing]
+            with self.assertRaisesRegex(ValueError, 'No published'):
+                audit.manifest('Example.Missing')
+        request.side_effect = [entries, valid]
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            audit.manifest('Wrong.Id')
+
+    def test_partial_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / 'download'
+            dest.write_bytes(b'MZ' + bytes(58) + (64).to_bytes(4, 'little') + bytes(40))
+            with self.assertRaisesRegex(ValueError, 'PE signature'):
+                audit.check_executable(dest)
+            dest.write_bytes(dest.read_bytes()[:64] + b'PE\x00\x00' + bytes(36))
+            audit.check_executable(dest)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@
 # safe to re-run at any time.
 #
 # Run as your normal user (not root):  bash cachyos-setup.sh
+# Checks NVIDIA module versions and prints a check command with your options.
 #   --diagnostics   save local setup, kernel and graphics details without sudo
 #   Setup checks disk and network readiness and summarizes package changes.
 #   --check         show what is installed/active and change nothing (no sudo needed)
@@ -59,6 +60,7 @@ SNAPSHOTS=false
 LAN=""
 SUNSHINE=false
 LACT=false
+CHECK_FLAGS=()
 for arg in "$@"; do
   case "$arg" in
     --diagnostics)
@@ -79,6 +81,7 @@ for arg in "$@"; do
     --lact)         LACT=true ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
+  case "$arg" in --check|--guide|--diagnostics) ;; *) CHECK_FLAGS+=("$arg") ;; esac
 done
 
 if [[ $EAC != off ]]; then
@@ -112,6 +115,8 @@ fi
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
 
 SCRIPT_PATH="$(readlink -f "$0")"
+printf -v VERIFY ' %q' "$SCRIPT_PATH" --check "${CHECK_FLAGS[@]}"
+printf -v REFRESH ' %q' "$SCRIPT_PATH" --guide "${CHECK_FLAGS[@]}"
 # The guide lives next to the script, so the folder stays complete.
 GUIDE_FILE="$(dirname "$SCRIPT_PATH")/cachyos-setup-guide.txt"
 
@@ -361,7 +366,12 @@ running_kernel()    { cat "/usr/lib/modules/$(uname -r)/pkgbase" 2>/dev/null || 
 
 # NVIDIA
 nv_ver()        { pkg_ver nvidia-utils; }
-nv_mod_for()    { modinfo -k "$1" -F version nvidia >/dev/null 2>&1; }
+nv_mod_for() {
+  local required actual
+  required="$(nv_ver)" && [[ -n $required ]] || return 1
+  actual="$(modinfo -k "$1" -F version nvidia 2>/dev/null)" || return 1
+  [[ $actual == "$required" ]]
+}
 nv_mod_open()   { [[ "$(modinfo -k "$1" -F license nvidia 2>/dev/null)" == *MIT* ]]; }
 # The package that ships a kernel's NVIDIA module; nothing for a DKMS build.
 nv_mod_owner()  {
@@ -600,7 +610,7 @@ report() {
     nvidia)
       group "NVIDIA $(nv_ver) ($(nv_flavour))"
       item "Kernel module loaded" kmod_loaded
-      item "Module installed for every kernel" nv_mod_all
+      item "Matching module for every kernel" nv_mod_all
       if driver_live; then pass "Loaded driver matches the installed packages"
       else wait_reboot "Loaded driver matches the installed packages"; fi
       item "CUDA and OpenCL" pkg_ok nvidia-utils opencl-nvidia
@@ -735,13 +745,15 @@ write_guide() {
   {
     printf 'CACHYOS SETUP GUIDE\n'
     printf 'Written by cachyos-setup.sh on %s\n' "$(date '+%Y-%m-%d %H:%M')"
-    printf 'Refresh this file:  bash %s --guide\n' "$SCRIPT_PATH"
+    printf 'Refresh this file:  bash%s\n' "$REFRESH"
     echo 'Use --diagnostics alone for a local archive with the default checks,'
     echo 'kernel graphics messages and hardware details. Review it before sharing.'
     echo 'Delete the diagnostics archive in this folder when finished.'
     echo 'Setup checks free space, DNS and package tools before installing.'
     echo 'The final package counts include dependencies and system upgrades.'
-    printf 'Check the system:   bash %s --check\n' "$SCRIPT_PATH"
+    printf 'Check the system:   bash%s\n' "$VERIFY"
+    echo 'NVIDIA module versions must match the installed driver before reboot.'
+    echo 'Diagnostics omit boot command lines. Review the archive before sharing.'
     printf 'Written for: %s\nGraphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
     local s2="GameMode" s5="Upscaling"
     if x3d_gaming; then s2="GameMode and X3D"; fi
@@ -1081,7 +1093,7 @@ EOF
 NVIDIA: the kernel module is either prebuilt for each CachyOS kernel
 (linux-cachyos-nvidia-open and the like) or built by DKMS during the update.
 Before rebooting after a kernel or driver update, run the --check command from
-the top of this file: "Module installed for every kernel" must say OK.
+the top of this file: "Matching module for every kernel" must say OK.
 
 If you boot to a black screen: restart, pick another kernel (or a snapshot) in
 the boot menu, run this script again, and it adds the missing module.
@@ -1242,7 +1254,7 @@ EOF
 # Collect a local archive with the default checks. No privilege elevation.
 diagnostics() (
   umask 077
-  local dir tmp archive
+  local dir tmp archive file
   dir="$(dirname "$SCRIPT_PATH")"
   tmp="$(mktemp -d "$dir/.diagnostics-XXXXXXXX")"
   trap 'rm -rf -- "$tmp"' EXIT
@@ -1262,6 +1274,13 @@ diagnostics() (
       sed -E 's#(/home/)[^/ ]+#\1[user]#g; s/([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}/[address]/g' > "$tmp/kernel.txt"; then
     echo 'No matching kernel messages available to this account.' > "$tmp/kernel.txt"
   fi
+  # GPU options can cause the entire kernel command line to match.
+  for file in "$tmp"/*.txt; do
+    LC_ALL=C sed -Ei '/command[ _-]*line|cmdline|boot_image=|(^|[[:space:]])cmd:|password=|token=/Id
+      s/([[:alnum:]_-]*uuid=)[^[:space:]]+/\1[redacted]/Ig
+      s#(/home/)[^/ ]+#\1[user]#g
+      s/[[:alnum:]_.+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[email]/g' "$file"
+  done
   tar -C "$tmp" -czf "$tmp/report.tar.gz" system.txt setup-check.txt kernel.txt
   mv -n "$tmp/report.tar.gz" "$archive"
   [[ ! -e $tmp/report.tar.gz ]] || exit 1
@@ -1407,7 +1426,8 @@ nvidia)
   for k in "${KERNELS[@]}"; do
     [[ ${k% *} != linux-cachyos-eac ]] || continue
     ver="${k#* }"
-    nv_mod_for "$ver" || continue
+    # Even a stale module identifies the existing module family and owner.
+    modinfo -k "$ver" -F version nvidia >/dev/null 2>&1 || continue
     owner="$(nv_mod_owner "$ver")"
     if [[ -n $owner ]]; then NV_PREBUILT+=("$owner"); fi
     if ! nv_mod_open "$ver"; then NV_FL=""; fi
@@ -1442,7 +1462,7 @@ nvidia)
   if nv_mod_all; then
     echo "    NVIDIA module $(nv_ver) present for: $(kernel_names)"
   else
-    echo "WARNING: a kernel still has no NVIDIA module. Don't boot it until --check says OK."
+    echo "WARNING: a kernel has a missing or mismatched NVIDIA module. Don't boot it until --check says OK."
     echo "         Cards older than RTX 20 / GTX 16 need the legacy driver: sudo chwd -a"
   fi
   ;;
@@ -1734,7 +1754,7 @@ package_summary
 printf 'Checks missing or unverified %d before, %d now. Skipped steps %d. Elapsed %ds.\n' \
   "$INITIAL_MISSING" "$N_MISSING" "$SKIPS" "$((SECONDS - START_SECONDS))"
 echo " Instructions: $GUIDE_FILE"
-echo " Check again anytime: bash $SCRIPT_PATH --check"
+printf ' Check again anytime: bash%s\n' "$VERIFY"
 if (( N_REBOOT > 0 )); then
   echo " Next: reboot to finish the items marked REBOOT above."
 fi

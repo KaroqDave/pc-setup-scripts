@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Native package change counts and local diagnostics |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Native package change counts and local diagnostics |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Selective app and driver maintenance, local diagnostics |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Native package totals, NVIDIA version checks and filtered diagnostics |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Native package totals, NVIDIA version checks and filtered diagnostics |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Restart recovery for selective app and driver maintenance, filtered diagnostics |
 
 ## Download
 
@@ -24,7 +24,10 @@ builds the archives and publishes the release.
 
 ## Checking the result
 
-Run the check command for your OS again after reboot, with the same options.
+After reboot, use the verification command printed at the end of setup or
+saved in the guide. It includes your selection flags. On Linux, NVIDIA
+module checks compare the on-disk version with the installed driver. Resolve
+mismatches before booting an affected kernel.
 Setup and check return zero when the selected steps are complete. A reboot
 notice alone is fine. Missing items, pending Windows updates, failed checks,
 manual steps or errors produce a nonzero exit code. Guide mode returns zero
@@ -44,9 +47,10 @@ recipes when prompted on CachyOS.
 ## Maintenance and diagnostics
 
 From PowerShell in the extracted Windows folder, run
-`.\windows-setup.cmd -appsonly -firefox` to install or update Firefox alone,
+`.\windows-setup.cmd -appsonly -firefox` to install Firefox if missing,
 or `.\windows-setup.cmd -driversonly -nogpu` for chipset and board drivers.
-Both modes skip Windows Update rounds, scripted restarts and settings.
+Firefox and Chrome handle updates themselves. Both maintenance modes skip
+Windows Update rounds, scripted restarts and settings.
 Vendor installers can still restart Windows. Keep the folder in place.
 Use `-check` with the same options to verify your selections.
 
@@ -59,7 +63,8 @@ and version changes, including dependencies, skipped steps and elapsed time.
 
 Run `-diagnostics` on Windows or `--diagnostics` on Linux by itself. Each
 creates a local archive with text reports, without elevation or uploads.
-Windows includes driver history and recent events. Crash dumps are listed
+Reports filter command lines and common identifiers. Windows includes driver
+history and recent events. Crash dumps are listed
 by metadata only. Linux includes the default setup check, hardware, failed
 services and filtered kernel messages from this boot. Some sources may
 require extra permissions and will be missing. Review for personal details
@@ -89,7 +94,8 @@ Setup leaves persistent boot defaults alone. Check again after kernel changes. E
 These can affect unsigned drivers, hibernation, hardware utilities, passthrough
 and crash dumps. Conflicting entries stop setup. Keep `fedora-eac-args.txt`
 beside the script. To remove the recorded additions, run
-`bash fedora/fedora-setup.sh --undo-eac` and reboot. Undo also works after a partial run. Check newer kernels
+`bash fedora/fedora-setup.sh --undo-eac` and reboot. If any recorded boot entry is missing, undo stops and keeps the file.
+Review `sudo grubby --info=ALL` before retrying. Check newer kernels
 separately. For v1.6.2 records, also review `/etc/kernel/cmdline`,
 `/etc/default/grub` and GRUB kernelopts for inherited options.
 A local check can flag conflicting options or unreadable security settings.
@@ -204,6 +210,17 @@ the same administrator account and accept UAC after about 30 seconds. Setup
 resumes with your flags. It uses a temporary sign-in task with normal user
 rights and saves no password. Vendor installers may need confirmation.
 
+Setup waits up to five minutes for a network connection and busy installers
+on resume. Driver maintenance pauses for pending Windows servicing restarts.
+If setup cannot read the GPU inventory, check Device Manager before retrying.
+Setup checks both Adrenalin and driver versions to prevent downgrades.
+
+Setup saves progress before launching WinGet and vendor installers, including
+fallbacks. After an interruption it checks the recorded target before it
+continues. If that check fails, inspect the installation before cancelling
+recovery. Installer attempts and completions count distinct targets. App and
+driver totals require verification. A pending restart is shown separately.
+
 Setup installs system updates in rounds, then eligible Windows Update drivers.
 It skips feature upgrades, optional updates, firmware-class drivers
 and primary NVIDIA display drivers. It excludes AMD display drivers for both
@@ -259,8 +276,8 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-other` | Also install Display Driver Uninstaller, OBS Studio |
 | `-dev` | Also install Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python, Node.js, Rust with the C++ Build Tools, CMake, Ninja, ripgrep, fd, jq, Claude Code, OpenCode, Codex CLI |
 | `-all` | All app groups above. Gaming settings, browsers, G HUB, Samsung Magician and Armoury Crate stay opt-in |
-| `-firefox` | Install Mozilla Firefox through WinGet |
-| `-chrome` | Install Google Chrome through WinGet |
+| `-firefox` | Install missing Firefox via WinGet. Firefox manages updates |
+| `-chrome` | Install missing Chrome via WinGet. Chrome manages updates |
 | `-lghub` | Install Logitech G HUB through WinGet. Follow the installer and update in G HUB |
 | `-magician` | Open Samsung Magician setup if missing. The script checks Samsung’s signature and the installer’s SHA-256 hash |
 | `-armoury` | Install ASUS Armoury Crate through WinGet and offer the Aura Sync memory plugin for recognized Corsair RGB kits |
@@ -372,9 +389,9 @@ old path and delete that folder's `windows-setup-resume.json`.
 
 | Script | Files |
 |---|---|
-| Fedora | `fedora-diagnostics-*.tar.gz` optional local report<br>`fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions for `--undo-eac` |
-| CachyOS | `cachyos-diagnostics-*.tar.gz` optional local report<br>`cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. Temporary `.aur-*` cache during AUR builds |
-| Windows | `windows-diagnostics-*.zip` optional local report<br>`windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: run timing and action totals, separate download and install counts, driver checkpoints, adapter versions, prior Adrenalin state, Bluetooth recovery attempt, task identity and WinGet restart history<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
+| Fedora | `fedora-diagnostics-*.tar.gz` optional local report<br>`fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions retained until verified EAC rollback |
+| CachyOS | `cachyos-diagnostics-*.tar.gz` optional local report<br>`cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. The guide preserves verification flags. Temporary `.aur-*` cache during AUR builds |
+| Windows | `windows-diagnostics-*.zip` optional local report<br>`windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: run timing, pending installer, action totals, separate download and install counts, driver checkpoints, adapter versions, prior Adrenalin state, Bluetooth recovery attempt, task identity and WinGet restart history<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
 
 Both Linux scripts remove temporary `.installer-*` files after use.
 
@@ -396,7 +413,9 @@ the line endings each system needs (LF for the
 `.sh` files, CRLF for the Windows files). A release only builds what passes.
 
 The **Vendor checks** workflow runs every Monday at 06:17 UTC or manually
-from Actions. It checks pinned downloads, fallback links, WinGet manifest
-directories and the Samsung and Corsair catalogs. Dynamic catalogs can
+from Actions. It checks pinned downloads, fallback executable signatures
+and publishers, exact WinGet manifest IDs and versions, and the Samsung
+and Corsair catalogs. It tries the rendered Corsair page as well.
+It exercises the Windows driver parsers against AMD, ASUS and NVIDIA using sample hardware. Dynamic catalogs can
 require manual version checks. Review failures before changing a pin. The
 workflow never runs the downloaded installers or updates checksums.

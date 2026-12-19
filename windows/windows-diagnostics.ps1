@@ -21,7 +21,8 @@ function Clean([string]$text) {
     $text = $text -replace '(?i)https?://[^\s"''<>]+','[url]'
     $text = $text -replace '(?i)\[computer\]\\[^\\\s"''<>]+','[computer]\[user]'
     if ($env:USERNAME) { $text = $text -replace ('(?i)\b'+[regex]::Escape($env:USERNAME)+'\b'),'[user]' }
-    $text = $text -replace '(?im)^.*(?:command\s*line|befehlszeile|password|api[_-]?key|access[_-]?token).*$', '[sensitive line omitted]'
+    $text = $text -replace '(?im)^.*(?:command[\s_-]*line|befehlszeile|\bcmd(?:\.exe|line)?\s*[:=]|\b(?:cmd|powershell|pwsh)\.exe\s|password|api[_-]?key|(?:access[_-]?)?token|(?:auth|secret)\s*[:=]).*$', '[sensitive line omitted]'
+    $text = $text -replace '(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b','[guid]'
     $text
 }
 function Section($name,[scriptblock]$read) {
@@ -244,7 +245,7 @@ Section 'SetupAPI-display' {
     } | Select-Object -Last 35)
     foreach ($block in $sections) {
         $block -split '\r?\n' | Where-Object {
-            $_ -match '^(>>>|<<<|!!!|!)|VEN_1002|amdkmd|amdwddm|Radeon|C:\\AMD\\|\.inf\b|Driver (Date|Version|Rank)|Signer|Problem|Error|Failure|Reboot|Restart|4d36e968-e325-11ce-bfc1-08002be10318'
+            $_ -notmatch '^\s*cmd\s*:' -and $_ -match '^(>>>|<<<|!!!|!)|VEN_1002|amdkmd|amdwddm|Radeon|C:\\AMD\\|\.inf\b|Driver (Date|Version|Rank)|Signer|Problem|Error|Failure|Reboot|Restart|4d36e968-e325-11ce-bfc1-08002be10318'
         } | Select-Object -Last 180
     }
 }

@@ -9,6 +9,18 @@ for os in fedora cachyos; do
     file="$os/$os-setup.sh"
     # shellcheck disable=SC1090 # Extract helpers without invoking the setup.
     source <(sed -n '/^put_file() {/,/^}/p; /^verified_installer() (/,/^)/p; /^fw_open() {/,/^}/p; /^lan_rule() {/,/^}/p' "$file")
+    # shellcheck disable=SC1090 # Test the on-disk module independently of the running kernel.
+    source <(sed -n '/^kmod_for_newest() {/,/^}/p; /^nv_mod_for() {/,/^}/p; /^nv_mod_all() {/,/^}/p' "$file")
+    driver_rpm() { echo 560.4; }
+    nv_ver() { echo 560.4; }
+    newest_kernel() { echo testkernel; }
+    kernels() { printf 'linux first\nlinux-lts testkernel\n'; }
+    modinfo() { if [[ $2 == first ]]; then echo 560.4; else echo "$module"; fi; }
+    check_module() { if [[ $os == fedora ]]; then kmod_for_newest; else nv_mod_all; fi; }
+    module=555.1
+    if check_module; then exit 1; fi
+    module=560.4
+    check_module
     export SCRIPT_PATH="$tmp/setup.sh"
     sudo() { return 1; }
     if (put_file "$tmp/missing" <<< test || true); then
@@ -208,7 +220,7 @@ STUB
 chmod +x "$tmp/bin/sudo"
 cat > "$tmp/bin/journalctl" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' 'amdgpu timeout /home/sample/private' 'unrelated-secret'
+printf '%s\n' 'amdgpu timeout /home/sample/private' 'unrelated-secret' 'Kernel command line: root=UUID=private-key amdgpu.dc=1' 'drm UUID=private-key'
 STUB
 cat > "$tmp/bin/df" <<'STUB'
 #!/usr/bin/env bash
@@ -239,7 +251,7 @@ for os in fedora cachyos; do
   [[ $(stat -c '%a' "$archive") == 600 ]]
   tar -xOzf "$archive" kernel.txt > "$tmp/kernel-log"
   grep -q 'amdgpu timeout' "$tmp/kernel-log"
-  if grep -Eq 'unrelated-secret|sample' "$tmp/kernel-log"; then exit 1; fi
+  if grep -Eq 'unrelated-secret|sample|private-key|command line' "$tmp/kernel-log"; then exit 1; fi
   if compgen -G "$tmp/.diagnostics-*" >/dev/null; then exit 1; fi
   if FREE_SPACE=42 bash "$tmp/run.sh" --no-dev > "$tmp/report" 2>&1; then exit 1; fi
   grep -q 'at least 1 GiB' "$tmp/report"
@@ -262,6 +274,8 @@ for os in fedora cachyos; do
     bash "$tmp/run.sh" --no-dev --no-update "$@" </dev/null > "$tmp/report"
   }
   run_setup
+  grep -Fq 'run.sh --check --no-dev --no-update' "$tmp/report"
+  grep -Fq 'run.sh --check --no-dev --no-update' "$tmp/$os-setup-guide.txt"
   grep -q 'Checks missing or unverified' "$tmp/report"
   if grep -Eq 'System tuning|snapper root config|x3d-mode helper' "$tmp/report"; then exit 1; fi
   [[ ! -e $HOME/.config && ! -e $HOME/changes ]]
@@ -339,6 +353,15 @@ for os in fedora cachyos; do
   if eac --undo-eac <<< y; then exit 1; fi
   [[ $(wc -l < "$HOME/changes") == 2 ]]
   cp "$HOME/original" "$state"
+  cp "$HOME/entries" "$HOME/saved-entries"
+  for pattern in 's/entry-a/renamed-a/' 's/entry-/renamed-/'; do
+    sed "$pattern" "$HOME/saved-entries" > "$HOME/entries"
+    if eac --undo-eac <<< y; then exit 1; fi
+    grep -q 'Missing boot entry' "$tmp/report"
+    cmp "$HOME/original" "$state"
+    [[ $(wc -l < "$HOME/changes") == 2 ]]
+  done
+  cp "$HOME/saved-entries" "$HOME/entries"
   sed -i 's/index=0/index=3/' "$HOME/entries" "$HOME/before"
   eac --undo-eac <<< y
   cmp "$HOME/before" "$HOME/entries"

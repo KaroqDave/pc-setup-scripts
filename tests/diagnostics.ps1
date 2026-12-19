@@ -30,6 +30,11 @@ try {
     Set-Content -LiteralPath (Join-Path $wer 'Report.wer') -Encoding Unicode -Value @(
         'EventType=LiveKernelEvent', "EventTime=$($eventTime.ToFileTimeUtc())", 'Sig[0].Value=141', 'Private=SECRET_CONTENT')
     Set-Content -LiteralPath (Join-Path $dump 'sample.dmp') -Value 'SECRET_CONTENT'
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'INF'))
+    Set-Content -LiteralPath (Join-Path $fixture 'INF/setupapi.dev.log') -Value @(
+        '>>>  [Device Install - PCI\VEN_1002&DEV_7550]',
+        '     cmd: C:\AMD\Setup.exe /user=VisibleName /custom=PRIVATE_ARGUMENT',
+        '     inf: C:\AMD\known.inf')
     $setup = Join-Path $root 'windows-setup.ps1'
     Copy-Item (Join-Path $source 'windows-setup.ps1') $setup
     $collector = Get-Content -LiteralPath (Join-Path $source 'windows-diagnostics.ps1') -Raw
@@ -52,11 +57,11 @@ try {
             try { $reader.ReadToEnd() } finally { $reader.Dispose() }
         }
         $text = $body -join ' '
-        foreach ($needle in 'HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
+        foreach ($needle in 'known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
             'LiveKernelEvent 141 / 10','PCI Express') {
             if (-not $text.Contains($needle)) { throw "Missing $needle" }
         }
-        if ($text -match 'SECRET_CONTENT|PRIVATE_LOGIN_NAME|PRIVATE_NAME|SampleUser|test@example|S-1-5-21-') {
+        if ($text -match 'PRIVATE_ARGUMENT|VisibleName|SECRET_CONTENT|PRIVATE_LOGIN_NAME|PRIVATE_NAME|SampleUser|test@example|S-1-5-21-') {
             throw 'Unexpected private content in the archive'
         }
     } finally { $zip.Dispose() }
