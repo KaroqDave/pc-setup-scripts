@@ -12,3 +12,11 @@ fedora/fedora-eac-args.txt
 windows/windows-diagnostics-*.zip
 fedora/fedora-diagnostics-*.tar.gz
 cachyos/cachyos-diagnostics-*.tar.gz
+
+# Local profiles and settings rollback
+windows/*.json
+windows/backups/
+fedora/*.json
+cachyos/*.json
+fedora/fedora-x3d-files.txt
+cachyos/cachyos-x3d-files.txt

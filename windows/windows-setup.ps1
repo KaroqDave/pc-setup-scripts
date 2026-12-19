@@ -17,7 +17,18 @@ Sign in again and approve UAC. Keep the setup folder in place until finished.
 It compares what is installed with the newest version first and only installs
 what is missing or outdated, so it is safe to re-run at any time.
 
-Easiest: double-click windows-setup.cmd (it asks for admin rights).
+Double-click windows-setup.cmd for a menu. Explicit flags skip it.
+  -help      show defaults, examples and recovery
+  -menu      choose, preview, save or resume a setup
+  -profile minimal|gaming|developer|workstation|custom
+  -config FILE / -exportconfig FILE   load or save local JSON options
+  -preview   show the plan without elevation or setup changes
+  -health    read-only health and recent display events
+  -undotweaks  restore backed-up gaming settings
+  -chipsetonly -gpuonly -boardonly -bluetoothonly   pick one driver task
+  -nochipset -noboard -nobase -noaura   skip individual components
+  -steam -battlenet -epic -ea -ubisoft -gog -discord -obs -vlc
+  -runtimes -sevenzip -vscode -cursor -aitools   select individual installs
 Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -check      show what is installed, what has an update, change nothing (no admin needed)
   -guide      only write the instructions file (no admin needed)
@@ -49,8 +60,32 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
               Node.js, Rust + C++ build tools, CMake, Ninja, ripgrep, fd, jq,
               Claude Code, OpenCode, Codex CLI
 #>
-[CmdletBinding()]
 param(
+  [switch]$help, [switch]$menu, [switch]$preview, [switch]$health,
+  [switch]$undotweaks,
+  [string]$profile, [string]$config, [string]$exportconfig,
+  [switch]$nobase,
+  [switch]$noaura,
+  [switch]$nochipset,
+  [switch]$noboard,
+  [switch]$chipsetonly,
+  [switch]$gpuonly,
+  [switch]$boardonly,
+  [switch]$bluetoothonly,
+  [switch]$steam,
+  [switch]$battlenet,
+  [switch]$epic,
+  [switch]$ea,
+  [switch]$ubisoft,
+  [switch]$gog,
+  [switch]$discord,
+  [switch]$obs,
+  [switch]$vlc,
+  [switch]$runtimes,
+  [switch]$vscode,
+  [switch]$cursor,
+  [switch]$aitools,
+  [switch]$sevenzip,
   [switch]$check,
   [switch]$guide,
   [switch]$noupdate,
@@ -88,38 +123,287 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads 10x slower in PS 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$Mode = 'apply'
-if ($guide) { $Mode = 'guide' }
-if ($check) { $Mode = 'check' }
-$SetupOptions = ($PSBoundParameters.Keys | Where-Object {
-  $_ -in 'appsonly','driversonly','nogpu','noupdate','norestart','nodrivers','noapps','armoury','lghub','firefox','chrome','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician','riot','other','dev','all' -and $PSBoundParameters[$_]
-} | Sort-Object | ForEach-Object { "-$($_.ToLowerInvariant())" }) -join ' '
-$DoTweaks = [bool]($tweaks -and -not $notweaks)
+$ConfigRoot = $PSScriptRoot
+# Normalize once, before UAC. Only these switches can reach a scheduled task.
+function Get-SetupSwitches {
+  @(
+    'appsonly','driversonly','nogpu','noupdate','norestart','nodrivers','noapps','armoury'
+    'lghub','firefox','chrome','utc','tweaks','notweaks','gaming','tuning','hwinfo','magician'
+    'riot','other','dev','all','nobase','noaura','nochipset','noboard','chipsetonly','gpuonly'
+    'boardonly','bluetoothonly','steam','battlenet','epic','ea','ubisoft','gog','discord','obs'
+    'vlc','runtimes','vscode','cursor','aitools','sevenzip'
+  )
+}
+
+function Get-LocalConfigPath($name) {
+  if ($name -notmatch '^(?:\.[\\/])?([a-z0-9][a-z0-9._ -]{0,80}\.json)\z') {
+    throw 'Use a JSON filename in the setup folder.'
+  }
+  $leaf = $Matches[1]
+  if ($leaf -eq 'windows-setup-resume.json' -or $leaf -match '^(con|prn|aux|nul|com\d|lpt\d)\.') { throw 'Reserved filename.' }
+  $path = Join-Path $ConfigRoot $leaf
+  if ([IO.File]::Exists($path) -and ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Choose a regular file.'
+  }
+  $path
+}
+
+function Read-SetupConfig($name) {
+  $file = Get-LocalConfigPath $name
+  if ((Get-Item -LiteralPath $file -ErrorAction Stop).Length -gt 16384) { throw 'Configuration is too large.' }
+  $raw = [IO.File]::ReadAllText($file)
+  # This schema has no free text or escapes. Reject duplicates before
+  # ConvertFrom-Json can merge them (Windows PowerShell is case-insensitive).
+  if ($raw -notmatch '^\s*\{' -or $raw -match '[^a-zA-Z0-9",:{}\[\]\s-]') { throw 'Invalid configuration format.' }
+  $seen = @{}
+  foreach ($m in [regex]::Matches($raw, '"([^"]*)"\s*:')) {
+    if ($seen.ContainsKey($m.Groups[1].Value)) { throw 'Duplicate configuration key.' }
+    $seen[$m.Groups[1].Value] = $true
+  }
+  $obj = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+  $result = @{profile='minimal'; flags=@(); omit=@()}
+  $maps = @{
+    root = @{ windowsUpdate='!noupdate'; gamingTweaks='tweaks'; development='dev'; dualBoot='utc' }
+    drivers = @{ chipset='!nochipset'; graphics='!nogpu'; motherboard='!noboard' }
+    applications = @{ armouryCrate='armoury'; corsairAura='!noaura'; logitechGHub='lghub'; samsungMagician='magician' }
+  }
+  foreach ($key in 'firefox','chrome','hwinfo','steam','battlenet','epic','ea','ubisoft','gog','discord','obs','vlc','runtimes','vscode','cursor','aitools','sevenzip') {
+    $maps.applications[$key] = $key
+  }
+  foreach ($prop in $obj.PSObject.Properties) {
+    $v = $prop.Value
+    if ($prop.Name -eq 'profile' -and $v -is [string] -and $v -in 'minimal','gaming','developer','workstation','default') {
+      $result.profile = $v
+    } elseif ($prop.Name -eq 'options' -and $v -is [array]) {
+      foreach ($key in $v) {
+        if ($key -isnot [string] -or $key -notin (Get-SetupSwitches)) { throw 'Unknown saved option.' }
+        $result.flags += $key.ToLowerInvariant()
+      }
+    } else {
+      $section = 'root'
+      $items = @($prop)
+      if ($prop.Name -in 'drivers','applications' -and $v -is [pscustomobject]) {
+        $section = $prop.Name
+        $items = $v.PSObject.Properties
+      }
+      foreach ($item in $items) {
+        $flag = $maps[$section][$item.Name]
+        if (-not $flag -or $item.Value -isnot [bool]) { throw "Invalid option $($item.Name). Use a supported boolean." }
+        if ($item.Value -xor $flag.StartsWith('!')) { $result.flags += $flag.TrimStart('!') }
+        else { $result.omit += $flag.TrimStart('!') }
+      }
+    }
+  }
+  if (-not $seen.Count) { throw 'Empty configuration.' }
+  return $result
+}
+
+function Resolve-SetupOptions($preset, $file, $explicitFlags) {
+  $data = @{flags=@(); omit=@()}
+  if ($preset -eq 'custom' -and -not $file) { $file = 'my-pc.json' }
+  if ($file) {
+    $data = Read-SetupConfig $file
+    if (-not $preset -or $preset -eq 'custom') { $preset = $data.profile }
+  }
+  $keys = @()
+  if ($preset -and $preset -ne 'default') {
+    if ($preset -notin 'minimal','gaming','developer','workstation') { throw 'Unknown profile. See -help.' }
+    $keys += 'nobase'
+    if ($preset -in 'gaming','workstation') { $keys += 'runtimes','sevenzip','steam','battlenet','epic','ea','ubisoft','gog' }
+    if ($preset -in 'developer','workstation') { $keys += 'dev' }
+  }
+  if ('nobase' -in $explicitFlags -or ('nobase' -in $data.flags -and $preset -ne 'default')) {
+    $keys = @($keys | Where-Object { $_ -notin 'runtimes','sevenzip','steam','battlenet' })
+  }
+  $keys = @(($keys + $data.flags) | Where-Object { $_ -notin $data.omit })
+  $keys += @($explicitFlags)
+  foreach ($key in $keys) {
+    if ($key -notin (Get-SetupSwitches)) { throw 'Unknown setup selection.' }
+  }
+  ($keys | Sort-Object -Unique | ForEach-Object { "-$($_.ToLowerInvariant())" }) -join ' '
+}
+
+function Export-SetupConfig($name, $options) {
+  $file = Get-LocalConfigPath $name
+  $keys = @($options -split ' ' | Where-Object { $_ } | ForEach-Object { $_.Substring(1) })
+  $json = @{profile='default'; options=$keys} | ConvertTo-Json
+  $stream = [IO.File]::Open($file, 'CreateNew', 'Write', 'None')
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    $stream.Write($bytes, 0, $bytes.Length)
+  } finally { $stream.Dispose() }
+  Write-Host "Saved $file"
+}
+
+function Show-SetupHelp {
+  $header = [IO.File]::ReadAllText($PSCommandPath).Split([string[]]@('#>'),2,[StringSplitOptions]::None)[0]
+  Write-Host $header.Substring(2)
+  Write-Host @'
+Default CLI setup includes updates, drivers, runtimes, 7-Zip, Steam and Battle.net.
+Minimal skips base apps. Gaming adds base and extra launchers. Developer
+selects dev tools, workstation combines both. Custom loads my-pc.json.
+Use -nobase to skip base apps, -noaura to omit the Corsair plugin.
+Maintenance modes exclude settings, updates and each other.
+Use -undotweaks and -health alone.
+Run the same command after a pause or use the menu to resume.
+  .\windows-setup.cmd -preview -profile gaming -firefox -tweaks
+  .\windows-setup.cmd -appsonly -discord -obs -vlc
+  .\windows-setup.cmd -exportconfig my-pc.json -profile gaming
+  .\windows-setup.cmd -config my-pc.json
+'@
+}
 
 # Keep the original flags for UAC and restart. Derive the effective switches
 # identically on every launch, before any report or installer is selected.
 function Resolve-SetupScope($options) {
   $flags = $options -split ' '
   $apps = $flags -contains '-appsonly'
-  $drivers = $flags -contains '-driversonly'
-  $selected = @($flags | Where-Object { $_ -in '-armoury','-lghub','-firefox','-chrome','-gaming','-tuning','-hwinfo','-magician','-riot','-other','-dev','-all' }).Count -gt 0
+  $only = @($flags | Where-Object { $_ -in '-chipsetonly','-gpuonly','-boardonly','-bluetoothonly' })
+  $drivers = $flags -contains '-driversonly' -or $only.Count -gt 0
+  if ($only.Count -gt 1 -or ($only.Count -and '-driversonly' -in $flags) -or
+      ('-chipsetonly' -in $flags -and '-nochipset' -in $flags) -or
+      ('-gpuonly' -in $flags -and '-nogpu' -in $flags) -or
+      (('-boardonly' -in $flags -or '-bluetoothonly' -in $flags) -and '-noboard' -in $flags)) {
+    throw 'Choose one driver task without conflicting exclusions.'
+  }
+  if ($drivers -and '-nogpu' -in $flags -and '-nochipset' -in $flags -and '-noboard' -in $flags) {
+    throw 'All drivers excluded. Choose one driver task.'
+  }
+  $selected = @($flags | Where-Object {
+    $_ -in '-armoury','-lghub','-firefox','-chrome','-gaming','-tuning','-hwinfo','-magician','-riot',
+      '-other','-dev','-all','-steam','-battlenet','-epic','-ea','-ubisoft','-gog','-discord','-obs',
+      '-vlc','-runtimes','-vscode','-cursor','-aitools','-sevenzip'
+  }).Count -gt 0
+  if ($apps -and '-nobase' -in $flags -and -not $selected) { throw 'Choose at least one app.' }
   if (($apps -and ($drivers -or '-noapps' -in $flags)) -or
       ($drivers -and ($selected -or '-nodrivers' -in $flags)) -or
       (($apps -or $drivers) -and ('-tweaks' -in $flags -or '-utc' -in $flags))) {
     throw 'Choose one maintenance mode. Omit conflicting app, driver and settings flags.'
   }
   [pscustomobject]@{
-    SkipBase = $apps -and $selected
+    SkipBase = ($apps -and $selected) -or '-nobase' -in $flags
+    SkipChipset = '-nochipset' -in $flags -or ($only.Count -and '-chipsetonly' -notin $only)
+    SkipGpu = '-nogpu' -in $flags -or ($only.Count -and '-gpuonly' -notin $only)
+    SkipBoard = '-noboard' -in $flags -or ($only.Count -and '-boardonly' -notin $only -and '-bluetoothonly' -notin $only)
     SkipDrivers = $apps -or '-nodrivers' -in $flags
     SkipApps = $drivers -or '-noapps' -in $flags
     SkipUpdates = $drivers -or $apps -or '-noupdate' -in $flags
   }
 }
 
-if ($diagnostics) {
-  if ($SetupOptions -or $check -or $guide -or $cancelresume -or $resetgraphics -or $resume) {
-    throw 'Run -diagnostics by itself.'
+function Start-SetupMenu {
+  foreach ($class in 'Win32_Processor','Win32_VideoController','Win32_BaseBoard','Win32_PhysicalMemory','Win32_DiskDrive') {
+    foreach ($part in Get-CimInstance $class -ErrorAction SilentlyContinue) {
+      Write-Host "$($part.Name) $($part.Product) $($part.Model) $(if ($part.Capacity) { "$($part.Capacity / 1GB) GB" })"
+    }
   }
+  $chosen = @{}
+  while ($true) {
+    Write-Host '1 Recommended gaming  2 Profile  3 Customize  4 Drivers  5 Apps'
+    Write-Host '6 Check  7 Diagnostics  8 Guide  9 Resume  H Health  Q Exit'
+    $action = Read-Host 'Choose'
+    switch ($action) {
+      '1' { $chosen = @{profile='gaming'} }
+      '2' {
+        $choice = Read-Host 'minimal, gaming, developer, workstation or custom'
+        if ($choice -notin 'minimal','gaming','developer','workstation','custom') { return }
+        $chosen = @{profile=$choice}
+      }
+      '3' { $chosen = @{nobase=$true} }
+      '4' {
+        $driverTask = Read-Host 'driversonly, gpuonly, chipsetonly, boardonly or bluetoothonly'
+        if ($driverTask -notin 'driversonly','gpuonly','chipsetonly','boardonly','bluetoothonly') { return }
+        $chosen = @{}; $chosen[$driverTask] = $true
+      }
+      '5' { $chosen = @{appsonly=$true} }
+      '6' { & $PSCommandPath -check; return }
+      '7' { & $PSCommandPath -diagnostics; return }
+      '8' { & $PSCommandPath -guide; return }
+      '9' {
+        $saved = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-setup-resume.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($saved.Options -isnot [string]) { throw 'Missing resume options.' }
+        foreach ($flag in ($saved.Options -split ' ')) {
+          if (-not $flag) { continue }
+          if ($flag -notmatch '^-[a-z]+$' -or $flag.Substring(1) -notin (Get-SetupSwitches)) { throw 'Invalid resume options.' }
+          $chosen[$flag.Substring(1)] = $true
+        }
+        & $PSCommandPath @chosen
+        return
+      }
+      'h' { & $PSCommandPath -health; return }
+      'q' { return }
+      default { return }
+    }
+    # Show the resolved choices so a user can uncheck a single launcher.
+    if ($chosen.profile) {
+      $resolved = Resolve-SetupOptions $chosen.profile '' @()
+      Write-Host "Loaded $($chosen.profile)"
+      $chosen = @{}
+      foreach ($flag in ($resolved -split ' ')) {
+        if ($flag) { $chosen[$flag.Substring(1)] = $true }
+      }
+    }
+    $list = @(Get-SetupSwitches | Where-Object { $_ -notmatch 'only$' })
+    if ($action -eq '4') { $list = @('nogpu','nochipset','noboard','noapps') }
+    if ($action -eq '5') { $list = @($list | Where-Object { $_ -notmatch '^no|^utc$|tweaks' }) }
+    while ($true) {
+      Write-Host 'Toggle options by number. Group flags select the entire group.'
+      Write-Host 'nobase skips automatic base apps. Individual selections still run.'
+      for ($i=0; $i -lt $list.Count; $i++) {
+        $mark = if ($chosen[$list[$i]]) { 'x' } else { ' ' }
+        Write-Host ('{0,2} [{1}] {2,-13}' -f ($i+1),$mark,$list[$i]) -NoNewline
+        if (($i+1) % 3 -eq 0) { Write-Host }
+      }
+      Write-Host "`nSelected: $($chosen.Keys -join ', ')"
+      $reply = Read-Host 'Numbers separated by spaces, P preview, S save, R run, B back, Q exit'
+      if ($reply -eq 'q' -or -not $reply) { return }
+      if ($reply -eq 'b') { break }
+      if ($reply -eq 'p') { & $PSCommandPath -preview @chosen; continue }
+      if ($reply -eq 's') { & $PSCommandPath -exportconfig (Read-Host 'New filename e.g. my-pc.json') @chosen; continue }
+      if ($reply -eq 'r') { & $PSCommandPath @chosen; return }
+      foreach ($number in ($reply -split ' +')) {
+        if ($number -match '^[1-9]\d?$' -and [int]$number -le $list.Count) {
+          $key = $list[[int]$number - 1]
+          if ($chosen[$key]) { $chosen.Remove($key) } else { $chosen[$key] = $true }
+        }
+      }
+    }
+    $chosen = @{}
+  }
+}
+
+# Simple binding permits -ea (EA app), reserved by advanced functions.
+# Reject unbound input before any action, including elevation.
+if ($args.Count) { throw 'Unknown arguments. See -help.' }
+if ($help) { Show-SetupHelp; exit 0 }
+if ($menu) {
+  if ($PSBoundParameters.Count -ne 1) { throw 'Use -menu alone.' }
+  Start-SetupMenu
+  exit $LASTEXITCODE
+}
+foreach ($key in 'profile','config','exportconfig') {
+  if ($PSBoundParameters.ContainsKey($key) -and -not $PSBoundParameters[$key]) { throw "Missing value for -$key" }
+}
+$single = @('undotweaks','resetgraphics','diagnostics','cancelresume','health' | Where-Object { $PSBoundParameters[$_] })
+if ($single.Count -and @($PSBoundParameters.Keys | Where-Object { $_ -ne 'elevated' }).Count -ne 1) {
+  throw "Run -$($single[0]) by itself."
+}
+if (@('check','guide','preview','resume','exportconfig' | Where-Object { $PSBoundParameters[$_] }).Count -gt 1) {
+  throw 'Choose just one output or resume mode.'
+}
+$Mode = 'apply'
+if ($guide) { $Mode = 'guide' }
+if ($check -or $health) { $Mode = 'check' }
+if ($preview) { $Mode = 'preview' }
+$SetupOptions = Resolve-SetupOptions $profile $config @($PSBoundParameters.Keys | Where-Object {
+  $_ -in (Get-SetupSwitches) -and $PSBoundParameters[$_]
+})
+foreach ($flag in ($SetupOptions -split ' ')) {
+  if ($flag) { Set-Variable -Name $flag.Substring(1) -Value ([switch]$true) }
+}
+$DoTweaks = [bool]($tweaks -and -not $notweaks)
+
+if ($diagnostics) {
   try {
     $ErrorActionPreference = 'Stop'
     & (Join-Path $PSScriptRoot 'windows-diagnostics.ps1')
@@ -127,7 +411,12 @@ if ($diagnostics) {
   exit 0
 }
 $scope = Resolve-SetupScope $SetupOptions
-$nodrivers = $scope.SkipDrivers
+if ($exportconfig) { Export-SetupConfig $exportconfig $SetupOptions; exit 0 }
+$nochipset = $scope.SkipChipset
+$nogpu = $scope.SkipGpu
+$noboard = $scope.SkipBoard
+$nodrivers = $scope.SkipDrivers -or ($nochipset -and $nogpu -and $noboard)
+$IncludeAdrenalin = ($gpuonly -and -not $noapps) -or $health
 $noapps = $scope.SkipApps
 $noupdate = $scope.SkipUpdates
 
@@ -136,13 +425,11 @@ function Test-Admin {
   ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-if ($resetgraphics -and ($SetupOptions -or $resume -or $cancelresume -or $guide -or $check)) {
-  throw 'Run -resetgraphics by itself. It does not run setup.'
-}
 if ($Mode -eq 'apply' -and -not (Test-Admin)) {
   Write-Host 'Asking for admin rights...'
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-elevated')
   if ($elevated) { Write-Error 'Administrator rights are required for setup.'; exit 1 }
+  if ($undotweaks) { $argList += '-undotweaks' }
   if ($resetgraphics) { $argList += '-resetgraphics' }
   if ($resume) { $argList += '-resume' }
   if ($cancelresume) { $argList += '-cancelresume' }
@@ -184,6 +471,7 @@ function Get-RunSummary($state) {
     "$key $count"
   }
   $elapsed = [timespan]::FromTicks([math]::Max([long]0, [datetime]::UtcNow.Ticks - [long]$state.StartTicks))
+  $fields += "Verified checks $([int]$script:NOk) / manual steps $($script:Manual.Count) / unverified $([int]$script:NCheck)"
   $fields += "Awaiting verification $([int][bool]($state.PendingInstall -or $state.Driver))"
   $fields += "Pending restart $([int][bool]$state.Waiting)"
   $fields += "Restarts observed $($state.Boots)"
@@ -191,7 +479,8 @@ function Get-RunSummary($state) {
   'Run summary (distinct actions across restarts)' + [Environment]::NewLine + ($fields -join ' / ')
 }
 
-function Step($t) { Write-Host ''; Write-Host "==> $t" -ForegroundColor Cyan }
+$script:StageNumber = 0
+function Step($t) { $script:StageNumber++; Write-Host ''; Write-Host "==> [$script:StageNumber] $t" -ForegroundColor Cyan }
 function Skip($t) { Add-RunAction $progress 'Skipped' $t; Write-Host "    already done: $t" }
 function Info($t) { Write-Host "    $t" }
 function Warn($t) { Write-Host "    ! $t" -ForegroundColor Yellow }
@@ -205,31 +494,33 @@ function Fail($t) { Add-RunAction $progress 'Failed' $t; Write-Host "    ! $t" -
 # Fallback: the vendor's own download, used if winget fails (for example when the
 #           vendor replaced the installer and winget's checksum no longer matches)
 $Apps = @(
-  @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (64-bit)'; Id = 'Microsoft.VCRedist.2015+.x64' }
-  @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (32-bit)'; Id = 'Microsoft.VCRedist.2015+.x86' }
-  @{ Group = 'base';   Name = 'DirectX legacy runtime (older games)';  Id = 'Microsoft.DirectX'
+  @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (64-bit)'; Pick = 'runtimes'; Id = 'Microsoft.VCRedist.2015+.x64' }
+  @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (32-bit)'; Pick = 'runtimes'; Id = 'Microsoft.VCRedist.2015+.x86' }
+  @{ Group = 'base';   Name = 'DirectX legacy runtime (older games)';  Pick = 'runtimes'; Id = 'Microsoft.DirectX'
      Path = "$env:SystemRoot\System32\d3dx9_43.dll" }
-  @{ Group = 'base';   Name = '.NET 10 Desktop Runtime'; Id = 'Microsoft.DotNet.DesktopRuntime.10'
+  @{ Group = 'base';   Name = '.NET 10 Desktop Runtime'; Pick = 'runtimes'; Id = 'Microsoft.DotNet.DesktopRuntime.10'
      Path = "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\10.*" }
-  @{ Group = 'base';   Name = '7-Zip'; Id = '7zip.7zip'; Path = "$env:ProgramFiles\7-Zip\7z.exe" }
-  @{ Group = 'base';   Name = 'Steam'; Id = 'Valve.Steam'
+  @{ Group = 'base';   Name = '7-Zip'; Pick = 'sevenzip'; Id = '7zip.7zip'; Path = "$env:ProgramFiles\7-Zip\7z.exe" }
+  @{ Group = 'base';   Name = 'Steam'; Pick = 'steam'; Id = 'Valve.Steam'
      Path = "$PF86\Steam\steam.exe"
      Fallback = @{ Url = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe'; Signer = 'Valve'; Args = '/S' } }
-  @{ Group = 'base';   Name = 'Battle.net'; Id = 'Blizzard.BattleNet'
+  @{ Group = 'base';   Name = 'Battle.net'; Pick = 'battlenet'; Id = 'Blizzard.BattleNet'
      Path = "$PF86\Battle.net\Battle.net Launcher.exe"
      Args = @('--location', "$PF86\Battle.net")
      Fallback = @{ Url = 'https://downloader.battle.net/download/getInstaller?os=win&installer=Battle.net-Setup.exe'; Signer = 'Blizzard'
                    Args = "--lang=enUS --installpath=`"$PF86\Battle.net`"" } }
 
+  @{ Group = 'discord'; Name = 'Discord'; Id = 'Discord.Discord' }
+  @{ Group = 'vlc'; Name = 'VLC media player'; Id = 'VideoLAN.VLC' }
   @{ Group = 'firefox'; Name = 'Mozilla Firefox'; Id = 'Mozilla.Firefox'
      Path = "$env:ProgramFiles\Mozilla Firefox\firefox.exe" }
   @{ Group = 'chrome';  Name = 'Google Chrome';   Id = 'Google.Chrome'
      Path = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" }
 
-  @{ Group = 'gaming'; Name = 'Epic Games Launcher'; Id = 'EpicGames.EpicGamesLauncher' }
-  @{ Group = 'gaming'; Name = 'EA app';              Id = 'ElectronicArts.EADesktop' }
-  @{ Group = 'gaming'; Name = 'Ubisoft Connect';     Id = 'Ubisoft.Connect' }
-  @{ Group = 'gaming'; Name = 'GOG Galaxy';          Id = 'GOG.Galaxy' }
+  @{ Group = 'gaming'; Name = 'Epic Games Launcher'; Pick = 'epic'; Id = 'EpicGames.EpicGamesLauncher' }
+  @{ Group = 'gaming'; Name = 'EA app';              Pick = 'ea'; Id = 'ElectronicArts.EADesktop' }
+  @{ Group = 'gaming'; Name = 'Ubisoft Connect';     Pick = 'ubisoft'; Id = 'Ubisoft.Connect' }
+  @{ Group = 'gaming'; Name = 'GOG Galaxy';          Pick = 'gog'; Id = 'GOG.Galaxy' }
 
   @{ Group = 'tuning'; Name = 'MSI Afterburner';     Id = 'Guru3D.Afterburner' }
   @{ Group = 'tuning'; Name = 'RivaTuner Statistics Server (Afterburner overlay)'; Id = 'Guru3D.RTSS' }
@@ -244,12 +535,12 @@ $Apps = @(
   @{ Group = 'riot';   Name = 'League of Legends (EUW)'; Id = 'RiotGames.LeagueOfLegends.EUW' }
 
   @{ Group = 'other';  Name = 'Display Driver Uninstaller'; Id = 'Wagnardsoft.DisplayDriverUninstaller' }
-  @{ Group = 'other';  Name = 'OBS Studio';                 Id = 'OBSProject.OBSStudio' }
+  @{ Group = 'other';  Name = 'OBS Studio';                 Pick = 'obs'; Id = 'OBSProject.OBSStudio' }
 
   @{ Group = 'dev';    Name = 'Git';                Id = 'Git.Git' }
   @{ Group = 'dev';    Name = 'GitHub CLI';         Id = 'GitHub.cli' }
-  @{ Group = 'dev';    Name = 'VS Code';            Id = 'Microsoft.VisualStudioCode' }
-  @{ Group = 'dev';    Name = 'Cursor';             Id = 'Anysphere.Cursor' }
+  @{ Group = 'dev';    Name = 'VS Code';            Pick = 'vscode'; Id = 'Microsoft.VisualStudioCode' }
+  @{ Group = 'dev';    Name = 'Cursor';             Pick = 'cursor'; Id = 'Anysphere.Cursor' }
   @{ Group = 'dev';    Name = 'PowerShell 7';       Id = 'Microsoft.PowerShell' }
   @{ Group = 'dev';    Name = 'Python 3.14';        Id = 'Python.Python.3.14' }
   @{ Group = 'dev';    Name = 'Node.js LTS';        Id = 'OpenJS.NodeJS.LTS' }
@@ -263,9 +554,9 @@ $Apps = @(
   @{ Group = 'dev';    Name = 'ripgrep';            Id = 'BurntSushi.ripgrep.MSVC' }
   @{ Group = 'dev';    Name = 'fd';                 Id = 'sharkdp.fd' }
   @{ Group = 'dev';    Name = 'jq';                 Id = 'jqlang.jq' }
-  @{ Group = 'dev';    Name = 'Claude Code';        Id = 'Anthropic.ClaudeCode' }
-  @{ Group = 'dev';    Name = 'OpenCode';           Id = 'Anomaly.OpenCode' }
-  @{ Group = 'dev';    Name = 'Codex CLI';          Id = 'OpenAI.Codex' }
+  @{ Group = 'dev';    Name = 'Claude Code';        Pick = 'aitools'; Id = 'Anthropic.ClaudeCode' }
+  @{ Group = 'dev';    Name = 'OpenCode';           Pick = 'aitools'; Id = 'Anomaly.OpenCode' }
+  @{ Group = 'dev';    Name = 'Codex CLI';          Pick = 'aitools'; Id = 'OpenAI.Codex' }
 )
 $ArmouryApp = @{ Name = 'ASUS Armoury Crate'; Id = 'Asus.ArmouryCrate'; Interactive = $true }
 $ArmouryPage = 'https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/'
@@ -291,6 +582,8 @@ $SelfUpdating = @(
 # Which flag turns on which group, and the heading in the report.
 $AppGroups = [ordered]@{
   base   = @{ On = -not $scope.SkipBase;            Title = 'Runtimes and launchers' }
+  discord = @{ On = [bool]$discord; Title = 'Discord (-discord)' }
+  vlc = @{ On = [bool]$vlc; Title = 'VLC (-vlc)' }
   firefox = @{ On = [bool]$firefox;         Title = 'Mozilla Firefox (-firefox)' }
   chrome  = @{ On = [bool]$chrome;          Title = 'Google Chrome (-chrome)' }
   gaming = @{ On = [bool]($gaming -or $all); Title = 'More launchers (-gaming)' }
@@ -418,7 +711,7 @@ function Get-Gpus {
     # Without a vendor driver the name is "Microsoft Basic Display Adapter" (translated
     # on non-English Windows), so a real driver shows as the vendor's name.
     $named = $_.Name -match 'NVIDIA|AMD|Radeon|Intel|Arc'
-    [pscustomobject]@{ Vendor = $vendor; Name = $_.Name; Id = $_.PNPDeviceID; DriverVersion = $_.DriverVersion; Problem = $_.ConfigManagerErrorCode; HasDriver = ($named -and $_.ConfigManagerErrorCode -in $null, 0); Hz = $_.CurrentRefreshRate }
+    [pscustomobject]@{ Vendor = $vendor; Name = $_.Name; Id = $_.PNPDeviceID; DriverVersion = $_.DriverVersion; Problem = $_.ConfigManagerErrorCode; HasDriver = ($named -and $_.ConfigManagerErrorCode -in $null, 0); Hz = $_.CurrentRefreshRate; Width = $_.CurrentHorizontalResolution; Height = $_.CurrentVerticalResolution }
   }
 }
 # The GPU this script installs a driver for. NVIDIA wins over AMD so the iGPU of
@@ -547,7 +840,7 @@ function Test-AmdSetupNeeded($displays, $installed, $have, $new) {
   if (@($primary | Where-Object { $_.State -in 'missing','older' }).Count) { return $true }
   # Windows can supply a signed driver without installing the control panel.
   # Check for the app separately, regardless of the driver source or version.
-  if ($noapps) { return $false }
+  if ($noapps -and -not $IncludeAdrenalin) { return $false }
   if (-not $installed) { return $true }
   return [bool]($installed -and $have -and $new -and $have -lt $new.Version)
 }
@@ -630,7 +923,7 @@ function Get-AmdSoftwareLatest {
     if ($_ -match 'adrenalin-edition-(\d+\.\d+\.\d+)') {
       [pscustomobject]@{ Version = (ConvertTo-Version $Matches[1]); Url = $_; Full = ($_ -notmatch '/installer/') }
     }
-  } | Where-Object { $_.Version } | Sort-Object Version, Full -Descending)
+  } | Where-Object { $_.Version } | Sort-Object Full, Version -Descending)
   if (-not $packages.Count) { return $null }
   $script:AmdSwLatest = $packages[0]
   $fallback = $packages | Where-Object {
@@ -840,6 +1133,7 @@ function Get-AsusStatus([switch]$AllCandidates) {
   if (-not $AllCandidates -and $null -ne $script:AsusStatus) { return $script:AsusStatus }
   $cache = Get-AsusState
   $all = foreach ($p in @(Get-AsusPackages)) {
+    if ($bluetoothonly -and $p.Category -ne 'Bluetooth') { continue }
     $s = [pscustomobject]@{ Package = $p; Status = 'unknown'; Detail = ''; Want = (ConvertTo-Version $p.Version); Have = $null; Key = $p.File }
     $ids = $p.HwIds
     if ($p.Sha256 -and $cache.ContainsKey($p.Sha256)) {
@@ -937,7 +1231,8 @@ function Test-SkipDisplayUpdate($offer, $mainVendor, $gpuIds) {
 }
 
 function Test-ExcludedDriver($offer) {
-  if ($offer.Type -eq 2 -and ($nodrivers -or $offer.DriverClass -eq 'Firmware')) { return $true }
+  # The update catalog does not reliably distinguish chipset from board.
+  if ($offer.Type -eq 2 -and ($nodrivers -or $nochipset -or $noboard -or $offer.DriverClass -eq 'Firmware')) { return $true }
   foreach ($child in $offer.BundledUpdates) {
     if (Test-ExcludedDriver $child) { return $true }
   }
@@ -950,15 +1245,16 @@ function Select-WindowsUpdates($offers) {
   $gpuIds = @($cards | ForEach-Object {
     if ($_.Id -match '^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})\b') { $Matches[1] }
   })
+  $script:DisplayOffers = @()
   $drivers = [ordered]@{}
   $hardware = $null
   foreach ($u in $offers) {
-    if ($u.BrowseOnly) { continue }
-    if (Test-ExcludedDriver $u) { continue }
     if (Test-SkipDisplayUpdate $u $mainVendor $gpuIds) {
+      $script:DisplayOffers += $u.Title
       if ($Mode -eq 'apply') { Info "Skipping Windows Update display driver: $($u.Title)" }
       continue
     }
+    if ($u.BrowseOnly -or (Test-ExcludedDriver $u)) { continue }
     # Feature upgrades (new Windows version) are left to Settings > Windows Update.
     # Matched by category id, because category names are translated.
     if (@($u.Categories | Where-Object { $_.CategoryID -eq '3689bdc8-b205-4af4-8d4a-a63924c5e9d5' }).Count) { continue }
@@ -1055,7 +1351,8 @@ function Test-AppUpdate($app) {
   return Test-WingetList $app -Updates
 }
 function Get-SelectedApps {
-  $Apps | Where-Object { $AppGroups[$_.Group].On }
+  $flags = $SetupOptions -split ' '
+  $Apps | Where-Object { $AppGroups[$_.Group].On -or ($_.Pick -and "-$($_.Pick)" -in $flags) }
 }
 
 # Gaming settings ------------------------------------------------------------
@@ -1068,6 +1365,119 @@ $RegMouse   = 'HKCU:\Control Panel\Mouse'
 $RegPower   = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
 $RegTime    = 'HKLM:\SYSTEM\CurrentControlSet\Control\TimeZoneInformation'
 $BalancedPlan = '381b4222-f694-41f0-9685-ff5bb260df2e'
+
+# Backups contain values only. Paths, types and target values come from the
+# script, including on restore. Do not lose the original on a rerun.
+$BackupDir = Join-Path $ScriptDir 'backups'
+$BackupFile = Join-Path $BackupDir 'gaming-settings.json'
+function Get-GamingSettings {
+  @(
+    @{Path=$RegGameBar; Name='AutoGameModeEnabled'; Target=1; Type='DWord'; Label='Game Mode on'}
+    @{Path=$RegDvr1; Name='GameDVR_Enabled'; Target=0; Type='DWord'; Label='Background game recording off'}
+    @{Path=$RegDvr2; Name='AppCaptureEnabled'; Target=0; Type='DWord'; Label='Game Bar captures off'}
+    foreach ($key in 'MouseSpeed','MouseThreshold1','MouseThreshold2') {
+      @{Path=$RegMouse; Name=$key; Target='0'; Type='String'; Label="Mouse acceleration off ($key)"}
+    }
+    @{Path=$RegPower; Name='HiberbootEnabled'; Target=0; Type='DWord'; Label='Fast Startup off'}
+    @{Name='PowerPlan'; Target=$BalancedPlan; Type='Plan'; Label='Balanced power plan (X3D)'}
+  )
+}
+
+function Get-GamingValue($spec) {
+  if ($spec.Type -eq 'Plan') {
+    $id = Get-ActivePlan
+    if (-not ($id -as [guid])) { throw 'Cannot read the active power plan.' }
+    return $id
+  }
+  $key = Get-Item -LiteralPath $spec.Path -ErrorAction SilentlyContinue -ErrorVariable readFailure
+  if (-not $key) {
+    if ($readFailure -and $readFailure[0].CategoryInfo.Category -ne 'ObjectNotFound') { throw $readFailure[0] }
+    return $null
+  }
+  if ($spec.Name -notin $key.GetValueNames()) { return $null }
+  if ($key.GetValueKind($spec.Name).ToString() -ne $spec.Type) { throw "Unexpected type for $($spec.Name)." }
+  $value = $key.GetValue($spec.Name)
+  if ($spec.Type -eq 'String' -and $value -notmatch '^-?\d{1,10}$') {
+    throw "Cannot safely back up $($spec.Name)."
+  }
+  return $value
+}
+
+function Invoke-GamingSettings([switch]$Undo) {
+  $ErrorActionPreference = 'Stop'
+  if (-not (Test-DesktopOwner)) { throw 'Use the desktop administrator account that applied the settings.' }
+  foreach ($path in $BackupDir,$BackupFile) {
+    if ((Test-Path -LiteralPath $path) -and ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Check the backup folder for links.'
+    }
+  }
+  $specs = @(Get-GamingSettings)
+  $original = @{}
+  $exists = Test-Path -LiteralPath $BackupFile -PathType Leaf
+  if ($exists) {
+    $backup = [IO.File]::ReadAllText($BackupFile) | ConvertFrom-Json
+    if ($backup.Owner -ne $ResumeOwner -or $backup.Values -isnot [pscustomobject]) { throw 'Wrong account or invalid gaming backup.' }
+    foreach ($field in $backup.Values.PSObject.Properties) {
+      $spec = $specs | Where-Object { $_.Name -eq $field.Name }
+      $v = $field.Value
+      if (-not $spec -or ($spec.Type -eq 'Plan' -and -not ($v -as [guid])) -or
+          ($null -ne $v -and $spec.Type -eq 'String' -and ($v -isnot [string] -or $v -notmatch '^-?\d{1,10}$')) -or
+          ($null -ne $v -and $spec.Type -eq 'DWord' -and ($v -isnot [int] -and $v -isnot [long]))) {
+        throw 'Invalid gaming backup value.'
+      }
+      $original[$spec.Name] = $v
+    }
+  } elseif ($Undo) { throw 'No gaming backup in this setup folder.' }
+  $changes = @()
+  $retain = $false
+  foreach ($spec in $specs) {
+    $name = $spec.Name
+    if ($Undo -and -not $original.ContainsKey($name)) { continue }
+    if (-not $Undo -and $name -eq 'PowerPlan' -and -not (Test-X3D)) { continue }
+    $now = Get-GamingValue $spec
+    $desired = $spec.Target
+    if ($Undo) { $desired = $original[$name] }
+    if ($now -eq $desired -or (-not $Undo -and $name -eq 'AutoGameModeEnabled' -and $null -eq $now)) {
+      Skip $spec.Label
+      continue
+    }
+    if ($original.ContainsKey($name) -and $now -ne $spec.Target) {
+      if ((Read-Host "$name has changed since setup. Type YES to overwrite") -ne 'YES') {
+        $retain = $true
+        Warn "Kept $name. Backup retained."
+        continue
+      }
+    }
+    if (-not $original.ContainsKey($name)) { $original[$name] = $now }
+    $changes += @{Setting=$spec; Value=$desired}
+  }
+  if (-not $Undo -and $changes.Count) {
+    $null = [IO.Directory]::CreateDirectory($BackupDir)
+    $tmp = Join-Path $BackupDir ([IO.Path]::GetRandomFileName())
+    $json = @{Owner=$ResumeOwner; Values=$original} | ConvertTo-Json
+    [IO.File]::WriteAllText($tmp, $json)
+    if ($exists) { [IO.File]::Replace($tmp, $BackupFile, [NullString]::Value) }
+    else { [IO.File]::Move($tmp, $BackupFile) }
+  }
+  foreach ($change in $changes) {
+    $spec = $change.Setting
+    $value = $change.Value
+    if ($spec.Type -eq 'Plan') {
+      powercfg /setactive $value
+      if ($LASTEXITCODE) { throw 'Could not change the active power plan.' }
+    } elseif ($null -eq $value) {
+      Remove-ItemProperty -LiteralPath $spec.Path -Name $spec.Name
+    } else {
+      if (-not (Test-Path -LiteralPath $spec.Path)) { New-Item -Path $spec.Path -Force | Out-Null }
+      New-ItemProperty -LiteralPath $spec.Path -Name $spec.Name -Value $value -PropertyType $spec.Type -Force | Out-Null
+    }
+    if ((Get-GamingValue $spec) -ne $value) { throw "Could not verify $($spec.Name)." }
+    Add-RunAction $progress 'Settings' $spec.Name
+    Info "Verified $($spec.Name)"
+  }
+  if ($Undo -and -not $retain) { Remove-Item -LiteralPath $BackupFile }
+  if ($retain) { throw 'Kept manual changes. Review the gaming backup before retrying.' }
+}
 
 function Get-DxSettings {
   $map = [ordered]@{}
@@ -1149,6 +1559,11 @@ function Get-RamInfo {
 $script:Lines = New-Object System.Collections.Generic.List[string]
 $script:NOk = 0; $script:NMissing = 0; $script:NUpdate = 0; $script:NReboot = 0
 function Row($tag, $text, $color) {
+  if ($preview) {
+    if ($tag -eq 'OK') { $tag = 'UNCHANGED' }
+    elseif ($tag -eq 'MISSING') { $tag = 'PENDING' }
+    elseif ($tag -eq 'off') { $tag = 'SKIP' }
+  }
   $line = '  {0,-8} {1}' -f $tag, $text
   $script:Lines.Add($line)
   if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
@@ -1174,6 +1589,7 @@ function Compare-Version($label, $have, $new) {
 }
 # Gaming settings: counted with -tweaks, otherwise only shown.
 function Setting($label, [scriptblock]$test) {
+  if ($preview -and $DoTweaks -and -not (& $test)) { Row 'CHANGE' $label; $script:NMissing++; return }
   if ($DoTweaks) { Item $label $test } elseif (& $test) { Row 'OK' $label } else { Row 'off' $label }
 }
 # An app: counted when its group is on, otherwise only shown.
@@ -1186,10 +1602,91 @@ function AppRow($app, $counted) {
     if ($counted) { Unverified $message } else { Note $message }
     return
   }
+  if ($preview -and -not $installed -and $counted) { Row 'INSTALL' $app.Name; $script:NMissing++; return }
   if (-not $installed) { if ($counted) { Absent $app.Name } else { Row 'off' $app.Name }; return }
   if ($update) {
     if ($counted) { Outdated "$($app.Name): newer version available" } else { Row 'update' "$($app.Name): newer version available" }
   } elseif ($counted) { Pass $app.Name } else { Row 'OK' $app.Name }
+}
+
+function Get-UpdateHistorySearcher {
+  (New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop).CreateUpdateSearcher()
+}
+
+function Show-HardwareHealth {
+  Section 'Hardware health'
+  if (Test-X3D) {
+    $svc = Get-Service amd3dvcacheSvc -ErrorAction SilentlyContinue
+    if ($svc) { Note "X3D optimizer service: $($svc.Status)" }
+    else { Note 'X3D optimizer service unverified. Check AMD chipset installation.' }
+    # Kernel event 55 reports the processor power management interface on boot.
+    try {
+      $event = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Processor-Power'; Id=55} -MaxEvents 1 -ErrorAction Stop
+      if ($event.Message -match 'CPPC|Collaborative Processor Performance') { Note 'Windows reports CPPC support.' }
+    } catch {}
+    Note 'Preferred core policy unverified. Check CPPC Auto in BIOS.'
+  }
+  try {
+    $devices = @(Get-DeviceInventory)
+    foreach ($d in $devices) {
+      if ($d.Problem -and $d.Problem -ne 22) { Note "Device Manager code $($d.Problem) on $($d.Name)" }
+    }
+    $radios = @($devices | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Id -like 'USB\*' })
+    foreach ($radio in $radios) {
+      $detail = "$($radio.Name) $($radio.Provider) $($radio.Version)"
+      if ($radio.Present -and $radio.Signed -and $radio.Problem -eq 0 -and $radio.Provider -and $radio.Provider -notmatch '^Microsoft' -and $radio.Version) {
+        Note "Bluetooth active with signed vendor driver: $detail"
+      } elseif ($bluetoothonly) { Unverified "Bluetooth: $detail. Check Device Manager after reboot." }
+      else { Note "Bluetooth unverified: $detail. Check Device Manager after reboot." }
+    }
+    if (-not $radios.Count) {
+      if ($bluetoothonly) { Unverified 'USB Bluetooth radio not detected. Check Device Manager and BIOS.' }
+      else { Note 'USB Bluetooth radio not detected.' }
+    }
+  } catch {
+    if ($bluetoothonly) { Unverified 'Cannot verify Bluetooth. Check Device Manager.' }
+    else { Note 'Device status unverified. Check Device Manager.' }
+  }
+  if (Test-CorsairMemory) {
+    $plugin = Get-CorsairAura
+    Note "Corsair RGB memory detected. Aura plugin: $(if ($plugin) { $plugin.DisplayVersion } else { 'not detected' })"
+  }
+  try {
+    foreach ($disk in Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.FriendlyName -match '990 PRO' }) {
+      $temp = 'temperature unverified'
+      try {
+        $counter = $disk | Get-StorageReliabilityCounter -ErrorAction Stop
+        if ($counter.Temperature -gt 0) { $temp = "$($counter.Temperature) C" }
+      } catch {}
+      Note "$($disk.FriendlyName) $($disk.HealthStatus), $temp"
+    }
+  } catch { Note 'SSD health unverified. Check Samsung Magician.' }
+  $hdr = @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore\*' -Name AdvancedColorEnabled -ErrorAction SilentlyContinue |
+    ForEach-Object { $_.AdvancedColorEnabled })
+  if ($hdr.Count) { Note "Saved advanced color flags: $($hdr -join ', ') (can include disconnected displays)" }
+  Note 'Verify active HDR per monitor in Settings > Display > HDR.'
+  if ($health) {
+    try {
+      $events = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=4101; StartTime=(Get-Date).AddDays(-7)} -ErrorAction Stop |
+        Where-Object { $_.ProviderName -eq 'Display' })
+      Note "Display recovery events in 7 days: $($events.Count). Review Event Viewer for details."
+    } catch {
+      if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { Note 'No display recovery events (4101) found in 7 days.' }
+      else { Note 'Display event history unverified.' }
+    }
+    try {
+      $search = Get-UpdateHistorySearcher
+      $count = [Math]::Min(200, $search.GetTotalHistoryCount())
+      if ($count) {
+        foreach ($entry in $search.QueryHistory(0,$count)) {
+          if ($entry.Operation -eq 1 -and $entry.ResultCode -eq 2 -and $entry.Title -match 'AMD|Advanced Micro Devices|Radeon' -and $entry.Title -match 'Display|Grafikkarte') {
+            Note "Windows Update history: $($entry.Date) $($entry.Title)"
+            break
+          }
+        }
+      }
+    } catch { Note 'Windows Update driver history unverified.' }
+  }
 }
 
 function Report([switch]$BeforeSetup) {
@@ -1206,11 +1703,14 @@ function Report([switch]$BeforeSetup) {
   foreach ($l in $head) { $script:Lines.Add($l); Write-Host $l }
 
   Section 'Base'
-  if (-not $noapps -and (-not $appsonly -or $armoury -or @(Get-SelectedApps).Count)) { Item 'winget (App Installer)' { Test-Winget } }
+  if (-not $noapps -and ($armoury -or @(Get-SelectedApps).Count)) { Item 'winget (App Installer)' { Test-Winget } }
   if (Test-RebootPending) { WaitReboot 'Windows is waiting for a reboot' } else { Pass 'No reboot pending' }
   if (-not $noupdate) {
     Write-Host '    (asking Windows Update, this can take a minute)'
     $wu = @(Get-WuPendingCached -Refresh:(-not $BeforeSetup))
+    if (-not $script:WuError) {
+      foreach ($offer in $script:DisplayOffers) { Note "Excluded Windows Update display offer: $offer" }
+    }
     $drv = @($wu | Where-Object { $_.Type -eq 2 }).Count
     $sw = $wu.Count - $drv
     if ($script:WuError) { Unverified $script:WuError }
@@ -1229,7 +1729,10 @@ function Report([switch]$BeforeSetup) {
         'AMD' {
           $new = Get-AmdSoftwareLatest; $nv = $(if ($new) { $new.Version })
           Show-AmdDisplays $new
-          if ($noapps) { Note 'Driver-only Radeon check. Adrenalin is optional with -noapps.' }
+          if ($new) { Note "AMD package $($new.Version): $(if ($new.Full) { 'WHQL' } else { 'Auto-Detect' })" }
+          if (-not (Test-AmdSoftware)) { Note 'A Windows-supplied driver can lack Adrenalin. Driver origin alone is unverified.' }
+          if ($preview) { Note 'Unknown signed branches need confirmation. Newer known versions are kept.' }
+          if ($noapps -and -not $IncludeAdrenalin) { Note 'Driver-only Radeon check. Adrenalin is optional with -noapps.' }
           elseif (-not (Test-AmdSoftware)) { Absent 'AMD Software: Adrenalin Edition (select Default in the AMD installer)' }
           elseif (-not (Get-AmdSoftwareInstalled)) {
             Unverified "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
@@ -1239,55 +1742,59 @@ function Report([switch]$BeforeSetup) {
         default { Note 'No graphics card found' }
       }
     }
-    if (Test-AmdCpu) {
-      $new = Get-AmdChipsetLatest
-      if (Test-X3D) {
-        Item 'AMD 3D V-Cache optimizer service installed' { Get-Service -Name amd3dvcacheSvc -ErrorAction SilentlyContinue }
-        Item 'Xbox Game Bar for X3D game detection' { Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue }
+    if (-not $nochipset) {
+      if (Test-AmdCpu) {
+        $new = Get-AmdChipsetLatest
+        if (Test-X3D) {
+          Item 'AMD 3D V-Cache optimizer service installed' { Get-Service -Name amd3dvcacheSvc -ErrorAction SilentlyContinue }
+          Item 'Xbox Game Bar for X3D game detection' { Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue }
+        }
+        Compare-Version 'AMD chipset driver' (Get-AmdChipsetInstalled) $(if ($new) { $new.Version })
+      } else {
+        AppRow @{ Name = 'Intel Driver & Support Assistant (chipset)'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true
       }
-      Compare-Version 'AMD chipset driver' (Get-AmdChipsetInstalled) $(if ($new) { $new.Version })
-    } else {
-      AppRow @{ Name = 'Intel Driver & Support Assistant (chipset)'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true
     }
-    if (Test-AsusBoard) {
-      if (@(Get-AsusPackages).Count -eq 0) { Absent 'ASUS mainboard drivers (could not read the ASUS driver list)' }
-      else {
-        Write-Host '    (comparing the ASUS driver list with the drivers of this PC)'
-        $st = @(Get-AsusStatus)
-        foreach ($s in $st) {
-          $name = "ASUS $($s.Package.Category): $($s.Package.Short)"
-          switch ($s.Status) {
-            'ok'      {
-              if ($progress -and $progress.Actions -contains "Installer completions|$($s.Package.File)") {
-                Add-RunAction $progress 'Drivers' $s.Package.File
-              }
-              Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
-            'update'  { Outdated "$name $($s.Have), newer: $($s.Want)" }
-            'missing' { Absent "$name $($s.Want) (the device has no driver or only Windows' generic one)" }
-            'repair'  { Unverified "$name - $($s.Detail). Generic Bluetooth driver. Setup checks for an exact INF match." }
-            'problem' { Unverified "$name - $($s.Detail). Check Device Manager." }
-            'catalog' { Note "$name skipped. ASUS lists no checksum or matching hardware IDs." }
-            'manual'  { Unverified "$name : no automatic install, get it from the support page" }
-            'unknown' { Unverified "$name $($s.Want) (no hardware ids from ASUS, the setup run checks it)" }
+    if (-not $noboard) {
+      if (Test-AsusBoard) {
+        if (@(Get-AsusPackages).Count -eq 0) { Absent 'ASUS mainboard drivers (could not read the ASUS driver list)' }
+        else {
+          Write-Host '    (comparing the ASUS driver list with the drivers of this PC)'
+          $st = @(Get-AsusStatus)
+          foreach ($s in $st) {
+            $name = "ASUS $($s.Package.Category): $($s.Package.Short)"
+            switch ($s.Status) {
+              'ok'      {
+                if ($progress -and $progress.Actions -contains "Installer completions|$($s.Package.File)") {
+                  Add-RunAction $progress 'Drivers' $s.Package.File
+                }
+                Pass "$name $(if ($s.Have) { $s.Have } else { $s.Want })" }
+              'update'  { Outdated "$name $($s.Have), newer: $($s.Want)" }
+              'missing' { Absent "$name $($s.Want) (the device has no driver or only Windows' generic one)" }
+              'repair'  { Unverified "$name - $($s.Detail). Generic Bluetooth driver. Setup checks for an exact INF match." }
+              'problem' { Unverified "$name - $($s.Detail). Check Device Manager." }
+              'catalog' { Note "$name skipped. ASUS lists no checksum or matching hardware IDs." }
+              'manual'  { Unverified "$name : no automatic install, get it from the support page" }
+              'unknown' { Unverified "$name $($s.Want) (no hardware ids from ASUS, the setup run checks it)" }
+            }
           }
+          if (-not @($st | Where-Object { $_.Status -eq 'repair' }).Count -and
+              @(Get-DeviceInventory | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Problem -eq 43 }).Count) {
+            Unverified 'Bluetooth Code 43. Check Device Manager for the active driver and hardware ID.'
+          }
+          $notPc = @($st | Where-Object { $_.Status -eq 'notpc' }).Count
+          if ($notPc) { Note "$notPc ASUS package(s) are for hardware this PC doesn't have" }
         }
-        if (-not @($st | Where-Object { $_.Status -eq 'repair' }).Count -and
-            @(Get-DeviceInventory | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Problem -eq 43 }).Count) {
-          Unverified 'Bluetooth Code 43. Check Device Manager for the active driver and hardware ID.'
-        }
-        $notPc = @($st | Where-Object { $_.Status -eq 'notpc' }).Count
-        if ($notPc) { Note "$notPc ASUS package(s) are for hardware this PC doesn't have" }
+      } else {
+        Note "Mainboard drivers: not automated for $((Get-Board).Maker), see the support link below"
       }
-    } else {
-      Note "Mainboard drivers: not automated for $((Get-Board).Maker), see the support link below"
     }
   }
 
   if (-not $noapps) {
-    if ($armoury -or (-not $appsonly -and (Test-AsusBoard))) {
+    if ($armoury -or (-not $appsonly -and -not $nobase -and -not $BeforeSetup -and (Test-AsusBoard))) {
       Section 'ASUS software (-armoury)'
       AppRow $ArmouryApp $armoury
-      if ($armoury) {
+      if ($armoury -and -not $noaura) {
         if (Test-CorsairMemory) {
           $plugin = Get-CorsairAura
           $version = ConvertTo-Version $plugin.DisplayVersion
@@ -1296,18 +1803,19 @@ function Report([switch]$BeforeSetup) {
         } else { Note 'No recognized Corsair RGB kit. See the guide for manual Aura Sync setup.' }
       }
     }
-    if ($magician -or (-not $appsonly -and -not $BeforeSetup)) {
+    if ($magician -or (-not $appsonly -and -not $nobase -and -not $BeforeSetup)) {
       Section 'SSD tools (-magician)'
       if ($magician) { Item 'Samsung Magician' { Test-Magician } }
       elseif (Test-Magician) { Row 'OK' 'Samsung Magician' }
       else { Row 'off' 'Samsung Magician' }
     }
+    $selected = @(Get-SelectedApps)
     foreach ($grp in $AppGroups.Keys) {
-      $info = $AppGroups[$grp]
-      # Save dozens of winget processes. The final report includes every group.
-      if (($BeforeSetup -or $appsonly) -and -not $info.On) { continue }
-      Section $info.Title
-      foreach ($a in @($Apps | Where-Object { $_.Group -eq $grp })) { AppRow $a $info.On }
+      $rows = @($Apps | Where-Object { $_.Group -eq $grp -and
+          (($_ -in $selected) -or (-not $BeforeSetup -and -not $appsonly -and -not $nobase)) })
+      if (-not $rows.Count) { continue }
+      Section $AppGroups[$grp].Title
+      foreach ($a in $rows) { AppRow $a ($a -in $selected) }
     }
   }
 
@@ -1334,8 +1842,9 @@ function Report([switch]$BeforeSetup) {
   if ((Get-MainGpuVendor) -eq 'AMD') { Note 'Verify Smart Access Memory in AMD Software. See BIOS checklist.' }
   if (Test-X3D) { Note 'Verify CPPC Auto, SMT enabled and X3D Turbo off in BIOS.' }
   if ($rebar) { Note "Resizable BAR: $rebar" }
-  foreach ($g in Get-Gpus) { if ($g.Hz) { Note "$($g.Name): display at $($g.Hz) Hz" } }
+  foreach ($g in Get-Gpus) { if ($g.Hz) { Note "$($g.Name): $($g.Width)x$($g.Height) at $($g.Hz) Hz" } }
   Note "Board drivers and BIOS: $(Get-BoardSupportUrl)"
+  if (-not $BeforeSetup -or $bluetoothonly) { Show-HardwareHealth }
 
   $sum = ' Summary: {0} OK, {1} with an update, {2} missing, {3} waiting for a reboot, {4} unverified' -f $script:NOk, $script:NUpdate, $script:NMissing, $script:NReboot, $script:NCheck
   $script:Lines.Add(''); $script:Lines.Add($sum); Write-Host ''; Write-Host $sum
@@ -1399,6 +1908,32 @@ Setup saves progress before launching installers. After an interruption,
 check unverified installations before using -cancelresume to try again.
 A step completed on one boot can show as skipped on the next. Use -check
 with the same options to verify what is installed.
+
+Profiles and maintenance
+  Double-click windows-setup.cmd for the menu. Use -help for all options.
+  -profile minimal installs updates and drivers. Gaming adds runtimes,
+  7-Zip, Steam, Battle.net, Epic, EA, Ubisoft and GOG. Developer adds dev
+  tools to minimal. Workstation includes both. Add -tweaks separately.
+  -preview prints a plan with no setup writes or elevation. Catalog and
+  WinGet checks may use the network. A pending item can need manual review.
+  -exportconfig my-pc.json saves options only. Use -config my-pc.json or
+  -profile custom to reuse them. Choose a new filename in this folder.
+  Resuming after sign-in uses the original switches even if the file changes.
+  -appsonly accepts individual choices such as -steam -battlenet -epic -ea
+  -ubisoft -gog -discord -obs -vlc -runtimes -sevenzip -vscode -cursor
+  -aitools. Use -nobase to skip base apps or -noaura to omit the RGB plugin.
+  Choose one of -chipsetonly -gpuonly -boardonly -bluetoothonly for a
+  driver task without Windows Update, other apps or scripted restarts.
+  -gpuonly includes Adrenalin unless you add -noapps. Type YES only if you
+  want to replace a signed Radeon driver on an unverified branch.
+  -nochipset or -noboard also skips Windows Update driver offers because
+  the catalog cannot reliably identify board and chipset components.
+  -health checks hardware, display events and Windows Update history.
+  Confirm active HDR in Display settings and Smart Access Memory in AMD
+  Software. A history entry cannot prove the source of a loaded driver.
+  -undotweaks restores gaming settings from backups\gaming-settings.json.
+  Keep this folder. Use the same account. Review later edits when asked.
+  Sign out or reboot afterward. Apps, updates, UTC and drivers stay in place.
 
 Maintenance from PowerShell in this folder
   .\windows-setup.cmd -appsonly -firefox
@@ -1726,6 +2261,16 @@ info = for your information, not counted
 }
 
 # --- Modes without changes ------------------------------------------------------
+if ($preview) {
+  Write-Host "Preview of setup $SetupOptions"
+  Write-Host 'PENDING items need installation or review. Catalog availability and hardware checks can change the plan.'
+  if (-not $noupdate) { Write-Host 'Windows Update will run first. Several restarts may be needed.' }
+  if (-not $nodrivers -or -not $noapps) { Write-Host 'Vendor installers may request a restart.' }
+  if ($norestart -or $noupdate) { Write-Host 'Script-initiated restarts disabled.' }
+  Report -BeforeSetup
+  exit 0
+}
+if ($health) { $noapps = $true }
 if ($Mode -eq 'check') { Report; exit (Get-SetupExitCode) }
 if ($Mode -eq 'guide') { Write-GuideFile; Write-Host "Wrote $GuideFile"; exit }
 
@@ -1976,7 +2521,8 @@ function Read-UpdateProgress([switch]$Inspect) {
        @($saved.WinGetRestarts | Where-Object { $_ -notmatch '^[a-z0-9._+-]+$' }).Count)) {
     throw 'Invalid WinGet restart history.'
   }
-  if (($saved.Driver -and $nodrivers) -or ($saved.Driver -eq 'graphics' -and $nogpu)) {
+  if (($saved.Driver -and $nodrivers) -or ($saved.Driver -eq 'graphics' -and $nogpu) -or
+      ($saved.Driver -eq 'chipset' -and $nochipset) -or ($saved.BluetoothAttempt -and $noboard)) {
     throw 'Driver checkpoint conflicts with the selected mode.'
   }
   if (-not $Inspect -and $saved.Waiting -and $saved.Boot -eq (Get-BootStamp)) {
@@ -2173,6 +2719,12 @@ $script:KeepDownloads = $false
 $logging = $false
 try {
 $pendingResume = Test-Path -LiteralPath $ResumeFile -PathType Leaf
+if ($undotweaks) {
+  if ($pendingResume) { throw 'Finish or cancel setup before restoring settings.' }
+  Invoke-GamingSettings -Undo
+  Info 'Gaming settings restored. Sign out or reboot to finish.'
+  exit 0
+}
 if ($resetgraphics) {
   if ($pendingResume) { throw 'Finish or cancel pending setup before resetting graphics.' }
   Reset-GraphicsPreferences
@@ -2448,7 +3000,7 @@ function Test-AmdCompletion($progress) {
     return [bool]($chip -and $chip -ge [version]$progress.Target)
   }
   $appChanged = $false
-  if (-not $noapps) {
+  if (-not $noapps -or $IncludeAdrenalin) {
     $software = Get-AmdSoftwareInstalled
     if (-not $software -or $software -lt [version]$progress.Target -or
         ($progress.PreviousAdrenalin -and $software -lt [version]$progress.PreviousAdrenalin)) { return $false }
@@ -2486,7 +3038,7 @@ function Wait-AmdVerification($progress) {
 function Complete-AmdStage($progress) {
   if (-not $progress.Driver) { return }
   if (-not (Wait-AmdVerification $progress)) {
-    if ($progress.Driver -eq 'graphics' -and -not $noapps -and -not (Test-AmdSoftware)) {
+    if ($progress.Driver -eq 'graphics' -and (-not $noapps -or $IncludeAdrenalin) -and -not (Test-AmdSoftware)) {
       throw 'Adrenalin is missing. Finish the AMD Default installation, then restart. Use -cancelresume before a fresh attempt.'
     }
     throw "AMD $($progress.Driver) could not be verified. Check the installer and restart. Use -cancelresume before a fresh attempt."
@@ -2507,7 +3059,7 @@ function Invoke-AmdInstaller($file, $label, $target, $progress, $verifiedDisplay
   $progress.Driver = $label
   $progress.Target = "$target"
   if ($label -eq 'graphics') {
-    $progress.HadAdrenalin = [bool](-not $noapps -and (Test-AmdSoftware))
+    $progress.HadAdrenalin = [bool]((-not $noapps -or $IncludeAdrenalin) -and (Test-AmdSoftware))
     $previous = if ($progress.HadAdrenalin) { Get-AmdSoftwareInstalled }
     $progress | Add-Member -NotePropertyName PreviousAdrenalin -NotePropertyValue "$previous" -Force
     $release = Get-AmdSoftwareLatest
@@ -2557,6 +3109,17 @@ function Invoke-AmdInstaller($file, $label, $target, $progress, $verifiedDisplay
   return $false
 }
 
+function Confirm-RadeonBranch($display, $new) {
+  $key = "$($display.Device.Id)|$($display.Version)|$($new.Version)"
+  if ($script:ApprovedBranches -contains $key) { return $true }
+  Warn "Signed Radeon driver $($display.Version) is on an unverified branch."
+  try { $answer = Read-Host "Replace it using AMD Software $($new.Version)? Type YES to continue" }
+  catch { return $false }
+  if ($answer -ne 'YES') { return $false }
+  $script:ApprovedBranches = @($script:ApprovedBranches) + $key
+  return $true
+}
+
 function Test-RadeonInstall($displays, $new) {
   $primary = @($displays | Where-Object { -not $_.Secondary })
   if (-not $primary.Count -or @($primary | Where-Object { $_.State -in 'problem','unsigned','unknown' }).Count) {
@@ -2564,12 +3127,12 @@ function Test-RadeonInstall($displays, $new) {
     return $false
   }
   $panel = Test-AmdSoftware
-  $installed = -not $noapps -and $panel
+  $installed = (-not $noapps -or $IncludeAdrenalin) -and $panel
   $have = if ($panel) { Get-AmdSoftwareInstalled }
   if (-not (Test-AmdSetupNeeded $displays $installed $have $new)) {
     if (@($primary | Where-Object { $_.State -ne 'listed' }).Count) {
       Warn 'Primary Radeon version unverified. Check AMD Software before replacing a signed driver.'
-    } elseif ($noapps) { Skip 'Radeon driver present (-noapps)' }
+    } elseif ($noapps -and -not $IncludeAdrenalin) { Skip 'Radeon driver present (-noapps)' }
     elseif ($have) { Skip "AMD Software: Adrenalin Edition $have" }
     else { Warn 'Could not compare versions. Check for updates in AMD Software.' }
     return $false
@@ -2582,6 +3145,12 @@ function Test-RadeonInstall($displays, $new) {
     if ($display.State -eq 'missing' -or -not $display.Version) { continue }
     if ($new.StoreVersions -and -not @($new.StoreVersions | Where-Object { $_ -ge $display.Version }).Count) {
       $script:Manual.Add("Radeon $($display.Version) is newer than all listed drivers. Review $(Get-AmdGpuPage) before replacing it.")
+      return $false
+    }
+  }
+  foreach ($display in $primary) {
+    if ($new -and $display.State -in 'signed','unlisted' -and -not (Confirm-RadeonBranch $display $new)) {
+      $script:Manual.Add('Signed Radeon driver retained. Review AMD Software before retrying with -gpuonly.')
       return $false
     }
   }
@@ -2619,7 +3188,7 @@ function Invoke-RadeonSetup($progress) {
   }
   if (-not (Test-RadeonInstall $fresh $new)) { return $false }
   Info "Starting AMD Software: Adrenalin Edition $($new.Version)."
-  if ($noapps) { Info 'Follow the installer. Driver Only is allowed with -noapps.' }
+  if ($noapps -and -not $IncludeAdrenalin) { Info 'Follow the installer. Driver Only is allowed with -noapps.' }
   else { Info 'Choose Default installation to include Adrenalin. Leave Factory Reset unchecked.' }
   return Invoke-AmdInstaller $exe 'graphics' $new.Version $progress $fresh
 }
@@ -2830,7 +3399,7 @@ Step 'Current state'
 Report -BeforeSetup
 
 $needAppSource = -not $noapps -and ($armoury -or @(Get-SelectedApps).Count)
-if ($needAppSource -or (-not $nodrivers -and ((-not $nogpu -and (Get-MainGpuVendor) -eq 'Intel') -or -not (Test-AmdCpu)))) {
+if ($needAppSource -or (-not $nodrivers -and ((-not $nogpu -and (Get-MainGpuVendor) -eq 'Intel') -or (-not $nochipset -and -not (Test-AmdCpu))))) {
   Step 'Preparing winget'
   if (Ensure-Winget) {
     & winget source update --name winget --disable-interactivity | Out-Null
@@ -2862,27 +3431,28 @@ if ($needAppSource -or (-not $nodrivers -and ((-not $nogpu -and (Get-MainGpuVend
 if (-not $nodrivers) {
   $script:DevInv = $null; $script:AsusStatus = $null  # Windows Update may have installed drivers
   Assert-DriverReady
-  Step 'Chipset driver'
-  if (Test-AmdCpu) {
-    $have = Get-AmdChipsetInstalled; $new = Get-AmdChipsetLatest
-    if ($have -and -not $new) { Warn "Could not check AMD chipset $have for updates. See $(Get-AmdChipsetPage)" }
-    elseif ($have -and $have -ge $new.Version) { Skip "AMD chipset driver $have" }
-    else {
-      $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
-      if ($exe) {
-        Info "starting the AMD chipset installer $($new.Version): follow its window"
-        if (Invoke-AmdInstaller $exe 'chipset' $new.Version $progress) { exit 0 }
-      } else {
-        Start-Process (Get-AmdChipsetPage)
-        $script:Manual.Add('AMD chipset driver: download "AMD Chipset Drivers" on the AMD page that opened and run it')
+  if (-not $nochipset) {
+    Step 'Chipset driver'
+    if (Test-AmdCpu) {
+      $have = Get-AmdChipsetInstalled; $new = Get-AmdChipsetLatest
+      if ($have -and -not $new) { Warn "Could not check AMD chipset $have for updates. See $(Get-AmdChipsetPage)" }
+      elseif ($have -and $have -ge $new.Version) { Skip "AMD chipset driver $have" }
+      else {
+        $exe = if ($new) { Get-Installer $new.Url 'Advanced Micro Devices' } else { $null }
+        if ($exe) {
+          Info "starting the AMD chipset installer $($new.Version): follow its window"
+          if (Invoke-AmdInstaller $exe 'chipset' $new.Version $progress) { exit 0 }
+        } else {
+          Start-Process (Get-AmdChipsetPage)
+          $script:Manual.Add('AMD chipset driver: download "AMD Chipset Drivers" on the AMD page that opened and run it')
+        }
       }
+    } else {
+      Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' }
+      if ($nogpu) { $script:Manual.Add('Intel: choose chipset updates only in Driver & Support Assistant.') }
+      else { $script:Manual.Add('Intel: review updates in Driver & Support Assistant.') }
     }
-  } else {
-    Install-App @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' }
-    if ($nogpu) { $script:Manual.Add('Intel: choose chipset updates only in Driver & Support Assistant.') }
-    else { $script:Manual.Add('Intel: review updates in Driver & Support Assistant.') }
   }
-
   if (-not $nogpu) {
     $gpu = Get-MainGpuVendor
     Step "GPU driver ($gpu)"
@@ -2919,132 +3489,134 @@ if (-not $nodrivers) {
       default { Skip 'no graphics card found' }
     }
   }
-  if (Test-AsusBoard) {
-    Step 'Mainboard drivers (ASUS)'
-    $handled = @{}
-    if ($progress.BluetoothAttempt) {
-      $handled[$progress.BluetoothAttempt.Id] = $true
-      Confirm-BluetoothRecovery $progress.BluetoothAttempt
-    }
-    $pending = @(Get-AsusPending)
-    if (@(Get-AsusPackages).Count -eq 0) { Fail "could not read the ASUS driver list, get them from $(Get-BoardSupportUrl)" }
-    elseif ($pending.Count -eq 0) { Skip 'no automatic ASUS driver updates pending' }
-    else {
+  if (-not $noboard) {
+    if (Test-AsusBoard) {
+      Step 'Mainboard drivers (ASUS)'
+      $handled = @{}
+      if ($progress.BluetoothAttempt) {
+        $handled[$progress.BluetoothAttempt.Id] = $true
+        Confirm-BluetoothRecovery $progress.BluetoothAttempt
+      }
+      $pending = @(Get-AsusPending)
+      if (@(Get-AsusPackages).Count -eq 0) { Fail "could not read the ASUS driver list, get them from $(Get-BoardSupportUrl)" }
+      elseif ($pending.Count -eq 0) { Skip 'no automatic ASUS driver updates pending' }
+      else {
 
-      # Devices a newer package already covered in this run. The list is newest
-      # first, so an older package for the same chip is never installed over it.
-      foreach ($p in $pending) {
-        Info "$($p.Category): $($p.Title)"
-        if (-not $p.Url -or $p.Url -notmatch '^https://[a-z0-9.-]+\.asus\.com/' -or $p.File -match '[\\:]' -or $p.Sha256 -notmatch '^[a-f0-9]{64}$' -or -not $p.Sha256) {
-          Fail "ASUS $($p.Title): missing or invalid download URL or SHA-256"
-          continue
-        }
-        $zip = Join-Path $Downloads $p.File
-        if (-not (Test-Path -LiteralPath $zip)) {
-          try { Invoke-VendorRequest $p.Url $zip }
-          catch { Fail "ASUS download failed: $($_.Exception.Message)"; continue }
-        }
-        if (-not (Test-Path -LiteralPath $zip) -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $p.Sha256) {
-          Fail "ASUS $($p.Title): download failed or checksum does not match"
-          Remove-Item $zip -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        # Short folder name: some ASUS zips nest deep enough to pass the 260-char path limit.
-        $dir = Join-Path $Downloads 'asus'
-        # Do not let an INF from an earlier package survive into this one.
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
-        try { Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force -ErrorAction Stop }
-        catch { Fail "ASUS $($p.Title): could not unpack ($($_.Exception.Message))"; continue }
-        $ini = Get-ChildItem $dir -Recurse -Filter 'AsusSetup.ini' | Select-Object -First 1
-        $cfg = @{}
-        if ($ini) {
-          foreach ($l in Get-Content $ini.FullName) {
-            if ($l -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*(;;.*)?$' -and -not $cfg.ContainsKey($Matches[1])) { $cfg[$Matches[1]] = $Matches[2] }
+        # Devices a newer package already covered in this run. The list is newest
+        # first, so an older package for the same chip is never installed over it.
+        foreach ($p in $pending) {
+          Info "$($p.Category): $($p.Title)"
+          if (-not $p.Url -or $p.Url -notmatch '^https://[a-z0-9.-]+\.asus\.com/' -or $p.File -match '[\\:]' -or $p.Sha256 -notmatch '^[a-f0-9]{64}$' -or -not $p.Sha256) {
+            Fail "ASUS $($p.Title): missing or invalid download URL or SHA-256"
+            continue
           }
-        }
-        $ids = @(Select-DeviceIds @("$($cfg['HardwareID'])".Split(',') | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ }))
-        $want = ConvertTo-Version $cfg['Version']
-        if (-not $want) { $want = ConvertTo-Version $p.Version }
-        if ($ids.Count) { Save-AsusMetadata $p $ids $want }
-        $match = @(Find-Devices $ids)
-        if (-not $match.Count -and $p.Category -eq 'Bluetooth' -and (Get-BluetoothTarget $p)) {
-          if (Invoke-BluetoothRecovery $p $dir $ids $want $handled $progress -Probe) { exit 0 }
-          Remove-Item -LiteralPath $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        if ($ids.Count -eq 0) {
-          Info '  no automatic install in this package, skipped'
-          $script:Manual.Add("ASUS $($p.Title): install it from $(Get-BoardSupportUrl)")
-          Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        if ($match.Count -eq 0) {
-          Info '  not for the hardware in this PC'
-          Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        $fresh = @($match | Where-Object { -not $handled.ContainsKey($_.Id) })
-        if ($fresh.Count -eq 0) {
-          Info '  a newer package for this hardware was already used'
-          Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        if (Test-BluetoothTarget $p $match) {
-          if (Invoke-BluetoothRecovery $p $dir $ids $want $handled $progress) { exit 0 }
-          Remove-Item -LiteralPath $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        $result = Get-DriverStatus $fresh $want
-        if ($result.Status -in 'problem','notpc') {
-          if ($result.Status -eq 'problem') { $script:Manual.Add("ASUS $($p.Short) - $($result.Detail). Check Device Manager.") }
-          continue
-        }
-        if ($result.Status -eq 'ok') {
-          foreach ($dv in $fresh) { $handled[$dv.Id] = $true }
-          Skip "ASUS $($p.Short) $($result.Have)"
-          Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-          continue
-        }
-        if (Test-AsusOverlap $match $handled $want) {
-          $script:Manual.Add("ASUS $($p.Title) overlaps a current or newer driver. Review the remaining devices manually.")
-          continue
-        }
-        if (-not $cfg['SilentInstallRun'] -or -not $want) {
-          $script:Manual.Add("ASUS $($p.Title): verify version and install from $(Get-BoardSupportUrl)")
-          continue
-        }
-        $haveText = if ($result.Have) { $result.Have } else { 'missing or generic' }
-        $wd = Join-Path $ini.DirectoryName "$($cfg['SilentInstallPath'])"
-        if (-not (Test-Path $wd)) { $wd = $ini.DirectoryName }
-        Info "  installing $want silently (installed: $haveText)"
-        $timeout = 900
-        if ("$($cfg['InstallFinishTimeOutSecond'])" -match '^\d+$') { $timeout = [math]::Max(300, [int]$cfg['InstallFinishTimeOutSecond'] * 2) }
-        # cmd /s /c "..." keeps the quotes inside the ASUS command intact. Minimized,
-        # not hidden, so a window that asks something can still be found.
-        Assert-DriverReady
-        Add-RunAction $progress 'Installer attempts' $p.File
-        Register-UpdateResume $progress -Checkpoint
-        $rc = Invoke-Installer cmd.exe ('/s /c "' + $cfg['SilentInstallRun'] + '"') $wd $timeout -Minimized -Driver
-        if ($InstallerOk -contains $rc) {
-          foreach ($dv in $fresh) { $handled[$dv.Id] = $true }
-          Add-RunAction $progress 'Installer completions' $p.File
-          Info "  done (exit code $rc)"
-          if ($rc -in 3010,1641) {
-            Register-UpdateResume $progress
-            if ($rc -eq 3010) { Request-UpdateRestart $progress }
-            exit 0
+          $zip = Join-Path $Downloads $p.File
+          if (-not (Test-Path -LiteralPath $zip)) {
+            try { Invoke-VendorRequest $p.Url $zip }
+            catch { Fail "ASUS download failed: $($_.Exception.Message)"; continue }
           }
-          Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
-        } else {
-          $script:DevInv = $null   # Retry candidates against the actual state after a partial failure.
-          Fail "ASUS $($p.Title): installer $(if ($null -eq $rc) { 'did not finish' } else { "exit code $rc" })"
+          if (-not (Test-Path -LiteralPath $zip) -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $p.Sha256) {
+            Fail "ASUS $($p.Title): download failed or checksum does not match"
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          # Short folder name: some ASUS zips nest deep enough to pass the 260-char path limit.
+          $dir = Join-Path $Downloads 'asus'
+          # Do not let an INF from an earlier package survive into this one.
+          if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+          try { Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force -ErrorAction Stop }
+          catch { Fail "ASUS $($p.Title): could not unpack ($($_.Exception.Message))"; continue }
+          $ini = Get-ChildItem $dir -Recurse -Filter 'AsusSetup.ini' | Select-Object -First 1
+          $cfg = @{}
+          if ($ini) {
+            foreach ($l in Get-Content $ini.FullName) {
+              if ($l -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*(;;.*)?$' -and -not $cfg.ContainsKey($Matches[1])) { $cfg[$Matches[1]] = $Matches[2] }
+            }
+          }
+          $ids = @(Select-DeviceIds @("$($cfg['HardwareID'])".Split(',') | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ }))
+          $want = ConvertTo-Version $cfg['Version']
+          if (-not $want) { $want = ConvertTo-Version $p.Version }
+          if ($ids.Count) { Save-AsusMetadata $p $ids $want }
+          $match = @(Find-Devices $ids)
+          if (-not $match.Count -and $p.Category -eq 'Bluetooth' -and (Get-BluetoothTarget $p)) {
+            if (Invoke-BluetoothRecovery $p $dir $ids $want $handled $progress -Probe) { exit 0 }
+            Remove-Item -LiteralPath $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          if ($ids.Count -eq 0) {
+            Info '  no automatic install in this package, skipped'
+            $script:Manual.Add("ASUS $($p.Title): install it from $(Get-BoardSupportUrl)")
+            Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          if ($match.Count -eq 0) {
+            Info '  not for the hardware in this PC'
+            Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          $fresh = @($match | Where-Object { -not $handled.ContainsKey($_.Id) })
+          if ($fresh.Count -eq 0) {
+            Info '  a newer package for this hardware was already used'
+            Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          if (Test-BluetoothTarget $p $match) {
+            if (Invoke-BluetoothRecovery $p $dir $ids $want $handled $progress) { exit 0 }
+            Remove-Item -LiteralPath $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          $result = Get-DriverStatus $fresh $want
+          if ($result.Status -in 'problem','notpc') {
+            if ($result.Status -eq 'problem') { $script:Manual.Add("ASUS $($p.Short) - $($result.Detail). Check Device Manager.") }
+            continue
+          }
+          if ($result.Status -eq 'ok') {
+            foreach ($dv in $fresh) { $handled[$dv.Id] = $true }
+            Skip "ASUS $($p.Short) $($result.Have)"
+            Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+          }
+          if (Test-AsusOverlap $match $handled $want) {
+            $script:Manual.Add("ASUS $($p.Title) overlaps a current or newer driver. Review the remaining devices manually.")
+            continue
+          }
+          if (-not $cfg['SilentInstallRun'] -or -not $want) {
+            $script:Manual.Add("ASUS $($p.Title): verify version and install from $(Get-BoardSupportUrl)")
+            continue
+          }
+          $haveText = if ($result.Have) { $result.Have } else { 'missing or generic' }
+          $wd = Join-Path $ini.DirectoryName "$($cfg['SilentInstallPath'])"
+          if (-not (Test-Path $wd)) { $wd = $ini.DirectoryName }
+          Info "  installing $want silently (installed: $haveText)"
+          $timeout = 900
+          if ("$($cfg['InstallFinishTimeOutSecond'])" -match '^\d+$') { $timeout = [math]::Max(300, [int]$cfg['InstallFinishTimeOutSecond'] * 2) }
+          # cmd /s /c "..." keeps the quotes inside the ASUS command intact. Minimized,
+          # not hidden, so a window that asks something can still be found.
+          Assert-DriverReady
+          Add-RunAction $progress 'Installer attempts' $p.File
+          Register-UpdateResume $progress -Checkpoint
+          $rc = Invoke-Installer cmd.exe ('/s /c "' + $cfg['SilentInstallRun'] + '"') $wd $timeout -Minimized -Driver
+          if ($InstallerOk -contains $rc) {
+            foreach ($dv in $fresh) { $handled[$dv.Id] = $true }
+            Add-RunAction $progress 'Installer completions' $p.File
+            Info "  done (exit code $rc)"
+            if ($rc -in 3010,1641) {
+              Register-UpdateResume $progress
+              if ($rc -eq 3010) { Request-UpdateRestart $progress }
+              exit 0
+            }
+            Remove-Item $dir, $zip -Recurse -Force -ErrorAction SilentlyContinue
+          } else {
+            $script:DevInv = $null   # Retry candidates against the actual state after a partial failure.
+            Fail "ASUS $($p.Title): installer $(if ($null -eq $rc) { 'did not finish' } else { "exit code $rc" })"
+          }
         }
       }
+    } else {
+      Step 'Mainboard drivers'
+      Info "$((Get-Board).Maker) boards are not automated (only ASUS has a public driver list)."
+      $script:Manual.Add("Mainboard drivers: $(Get-BoardSupportUrl)")
     }
-  } else {
-    Step 'Mainboard drivers'
-    Info "$((Get-Board).Maker) boards are not automated (only ASUS has a public driver list)."
-    $script:Manual.Add("Mainboard drivers: $(Get-BoardSupportUrl)")
   }
 }
 
@@ -3055,13 +3627,13 @@ function Install-SelectedApps {
     foreach ($a in Get-SelectedApps) { Install-App $a }
     if ($armoury) { Install-App $ArmouryApp }
   }
-  if ($armoury) { Install-CorsairAura }
+  if ($armoury -and -not $noaura) { Install-CorsairAura }
   if ($magician) { Install-Magician }
 }
 Install-SelectedApps
 if ($progress.Owner) { Remove-UpdateResume }
 
-if ($DoTweaks -or $utc) {
+if ($utc) {
   function Set-Reg($path, $name, $value, $type, $label) {
     if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
     if ("$(Get-Reg $path $name)" -eq "$value") { Skip $label; return }
@@ -3070,26 +3642,11 @@ if ($DoTweaks -or $utc) {
     Add-RunAction $progress 'Settings' $label
     Info "set: $label"
   }
-  if ($utc) { Set-Reg $RegTime 'RealTimeIsUniversal' 1 DWord 'Hardware clock in UTC' }
+  Set-Reg $RegTime 'RealTimeIsUniversal' 1 DWord 'Hardware clock in UTC'
 }
 if ($DoTweaks) {
   Step 'Gaming settings'
-  if ((Get-Reg $RegGameBar 'AutoGameModeEnabled') -ne 0) { Skip 'Game Mode on' }
-  else { Set-Reg $RegGameBar 'AutoGameModeEnabled' 1 DWord 'Game Mode on' }
-  Set-Reg $RegDvr1 'GameDVR_Enabled' 0 DWord 'Background game recording off'
-  Set-Reg $RegDvr2 'AppCaptureEnabled' 0 DWord 'Game Bar captures off'
-  Set-Reg $RegMouse 'MouseSpeed' '0' String 'Mouse acceleration off (1/3)'
-  Set-Reg $RegMouse 'MouseThreshold1' '0' String 'Mouse acceleration off (2/3)'
-  Set-Reg $RegMouse 'MouseThreshold2' '0' String 'Mouse acceleration off (3/3)'
-  Set-Reg $RegPower 'HiberbootEnabled' 0 DWord 'Fast Startup off'
-  if (Test-X3D) {
-    if ((Get-ActivePlan) -eq $BalancedPlan) { Skip 'Balanced power plan (X3D)' }
-    else {
-      powercfg /setactive $BalancedPlan
-      if ($LASTEXITCODE -eq 0) { Add-RunAction $progress 'Settings' 'Balanced'; Info 'set: Balanced power plan (X3D)' }
-      else { Fail 'Could not activate the Balanced power plan' }
-    }
-  }
+  Invoke-GamingSettings
 }
 
 Step 'Final state'

@@ -27,7 +27,40 @@
 #   --lan=CIDR      allow sharing from a private IPv4 subnet (default: none)
 #   --sunshine      also install Sunshine (stream games to Moonlight clients)
 #   --lact          also install LACT (GPU fan curves, power limit, clocks)
+#   --help          show flags, defaults and recovery
+#   --menu          choose, preview or save a setup interactively
+#   --profile NAME  minimal, gaming, developer, workstation or custom
+#   --config FILE   load local JSON, custom defaults to my-pc.json
+#   --export-config FILE  save options and exit (new file only)
+#   --preview       plan only, no sudo, updates, installs or guide
+#   --health        read-only hardware overview
+#   --drivers-only  essential driver stack without system upgrade or apps
+#   --apps-only     selected apps without full upgrade or driver setup
+#   --dev-core --python --node --rust --editors --ai-tools --containers
+#   --rocm          AMD compute runtime (separate from new profiles)
+#   --steam --heroic --browsers  individual launchers or Firefox + Chromium
+#   --undo-x3d      remove only recorded, unchanged X3D files
 set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "$0")"
+SETUP_DIR="$(dirname "$SCRIPT_PATH")"
+if [[ ${1:-} == --help ]]; then
+  sed -n '2,/^set -euo pipefail/{ /^#/s/^# *//p; }' "$SCRIPT_PATH"
+  cat <<'HELP'
+
+Default setup includes development, ROCm on AMD and gaming.
+Minimal selects updates and drivers. Gaming adds codecs and games.
+Developer adds tools. Workstation combines both. Add --rocm explicitly.
+Individual package flags start from minimal unless a profile is supplied.
+Use --apps-only with app flags. Use --drivers-only or --undo-x3d alone.
+Preview, check and guide are separate modes. Rerun to resume after a stop.
+  --preview --profile gaming --browsers
+  --apps-only --python --node
+  --export-config my-pc.json --profile workstation --rocm
+  --profile custom
+HELP
+  exit
+fi
 
 if [[ $EUID -eq 0 ]]; then
   echo "Run this as your normal user, not root. It uses sudo where needed." >&2
@@ -41,49 +74,198 @@ if [[ $OS_ID != fedora ]] || ! command -v dnf >/dev/null 2>&1 || ! command -v rp
   exit 1
 fi
 
-MODE=apply
-MANUAL=false
-UPDATE=true
-DEV=true
-GAMING=true
-ALLOW_LAN=true
-EAC=off
-X3D=false
-SNAPSHOTS=false
-LAN=""
-SUNSHINE=false
-LACT=false
-CHECK_FLAGS=()
+die() { echo "$*" >&2; exit 1; }
+
+overview() {
+  printf 'CPU   %s\n' "$(awk -F ': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
+  printf 'Board %s\n' "$(cat /sys/class/dmi/id/board_name 2>/dev/null || echo unverified)"
+  awk '/MemTotal/{printf "RAM   %.1f GiB usable\n",$2/1048576}' /proc/meminfo
+  lspci 2>/dev/null | grep -Ei 'VGA|3D controller|Display controller' || echo 'GPU names unverified'
+  lsblk -d -o NAME,MODEL,SIZE,REV 2>/dev/null || echo 'Storage unverified'
+}
+
+if [[ ${1:-} == --menu ]]; then
+  (( $# == 1 )) || die "Use --menu alone."
+  overview
+  echo '1 Recommended gaming  2 Profile  3 Customize  4 Drivers  5 Apps'
+  echo '6 Check  7 Diagnostics  8 Guide  9 Resume saved setup  H Health  Q Exit'
+  read -r -p 'Choose: ' choice || exit 0
+  case $choice in
+    1) set -- --profile gaming ;;
+    2) read -r -p 'minimal, gaming, developer, workstation or custom: ' choice
+       set -- --profile "$choice" ;;
+    3) set -- --profile minimal ;;
+    4) set -- --drivers-only ;;
+    5) set -- --apps-only ;;
+    6) exec bash "$SCRIPT_PATH" --check ;;
+    7) exec bash "$SCRIPT_PATH" --diagnostics ;;
+    8) exec bash "$SCRIPT_PATH" --guide ;;
+    9) set -- --profile custom ;;
+    h|H) exec bash "$SCRIPT_PATH" --health ;;
+    *) exit 0 ;;
+  esac
+  picks=(dev-core python node rust editors ai-tools containers rocm steam heroic browsers)
+  if [[ $1 == --profile ]]; then picks+=(no-update no-gaming no-dev sunshine lact snapshots x3d); fi
+  if [[ $1 == --drivers-only ]]; then picks=(); fi
+  declare -A chosen=()
+  while true; do
+    echo "Setup $* with these overrides"
+    selected=()
+    for i in "${!picks[@]}"; do
+      mark=" "
+      if [[ -n ${chosen[$i]:-} ]]; then mark=x; selected+=("--${picks[$i]}"); fi
+      printf '%2d [%s] %-14s' "$((i+1))" "$mark" "${picks[$i]}"
+      if (( (i+1)%3 == 0 )); then echo; fi
+    done
+    echo
+    read -r -p 'Toggle a number, P preview, S save, R run, Q exit: ' choice || exit 0
+    case $choice in
+      p|P) bash "$SCRIPT_PATH" --preview "$@" "${selected[@]}" || echo "Check the selections." ;;
+      s|S) read -r -p 'New filename (e.g. my-pc.json): ' file
+           bash "$SCRIPT_PATH" --export-config "$file" "$@" "${selected[@]}" || echo "Could not save." ;;
+      r|R) exec bash "$SCRIPT_PATH" "$@" "${selected[@]}" ;;
+      q|Q) exit 0 ;;
+      [1-9]|[1-9][0-9])
+        i=$((choice-1))
+        if [[ -n ${chosen[$i]:-} ]]; then chosen[$i]=""; else chosen[$i]=x; fi ;;
+    esac
+  done
+fi
+
+# Read data only. The same allowlist and conflicts apply to files and CLI.
+config_path() {
+  local leaf="${1#./}"
+  [[ $leaf =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.json$ && ! -L $SETUP_DIR/$leaf ]] ||
+    die "Use a regular JSON filename in the setup folder."
+  printf '%s/%s' "$SETUP_DIR" "$leaf"
+}
+
+PROFILE_NAME="" CONFIG="" EXPORT_FILE="" MODE=apply
+CLI=()
+set_mode() {
+  [[ $MODE == apply ]] || die "Choose one action."
+  MODE=$1
+}
+while (( $# )); do
+  case "$1" in
+    --profile|--config|--export-config)
+      [[ -n ${2:-} ]] || die "Missing value for $1."
+      case "$1" in
+        --profile) [[ -z $PROFILE_NAME ]] || die "Choose one profile."; PROFILE_NAME=$2 ;;
+        --config) [[ -z $CONFIG ]] || die "Choose one config."; CONFIG="$(config_path "$2")" ;;
+        --export-config) set_mode export; EXPORT_FILE="$(config_path "$2")" ;;
+      esac
+      shift ;;
+    --check|--guide|--preview|--health|--diagnostics|--undo-x3d) set_mode "${1#--}" ;;
+    *) CLI+=("$1") ;;
+  esac
+  shift
+done
+if [[ $MODE == diagnostics || $MODE == health || $MODE == undo-x3d ]]; then
+  [[ -z $CONFIG$PROFILE_NAME && ${#CLI[@]} == 0 ]] || die "Run --$MODE by itself."
+fi
+if [[ $PROFILE_NAME == custom ]]; then
+  if [[ -z $CONFIG ]]; then CONFIG="$(config_path my-pc.json)"; fi
+  PROFILE_NAME=""
+fi
+SAVED=()
+if [[ -n $CONFIG ]]; then
+  [[ -f $CONFIG ]] || die "Missing configuration."
+  raw="$(python3 -I - "$CONFIG" <<'PYCFG'
+import json, re, sys
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        sys.exit("Duplicate JSON key.")
+    return dict(pairs)
+with open(sys.argv[1], encoding="utf-8-sig") as f:
+    data = f.read(16385)
+if len(data) > 16384:
+    sys.exit("Configuration too large.")
+obj = json.loads(data, object_pairs_hook=unique)
+if type(obj) != dict or set(obj) != {"profile", "options"} or type(obj["options"]) != list:
+    sys.exit("Expected profile and options array.")
+if obj["profile"] not in ("default","minimal","developer","gaming","workstation"):
+    sys.exit("Unknown profile.")
+print(obj["profile"])
+for opt in obj["options"]:
+    if type(opt) != str or not re.fullmatch(r"--[a-z-]+|--lan=[0-9./]+", opt):
+        sys.exit("Invalid option.")
+    print(opt)
+PYCFG
+)"
+  mapfile -t lines <<< "$raw"
+  PROFILE_NAME="${PROFILE_NAME:-${lines[0]}}"
+  SAVED=("${lines[@]:1}")
+fi
+set -- "${SAVED[@]}" "${CLI[@]}"
+MANUAL=false UPDATE=true ALLOW_LAN=true EAC=off X3D=false SNAPSHOTS=false
+LAN="" SUNSHINE=false LACT=false ONLY_APPS=false ONLY_DRIVERS=false
+NO_DEV=false NO_GAMING=false EXPLICIT_DEV=false EXPLICIT_GAMES=false
+CORE=false PYTHON=false NODE=false RUST=false EDITORS=false AI_TOOLS=false
+CONTAINERS=false ROCM=false STEAM=false HEROIC=false BROWSERS=false
 for arg in "$@"; do
   case "$arg" in
-    --diagnostics)
-      if (( $# != 1 )); then echo "Run --diagnostics by itself." >&2; exit 1; fi
-      MODE=diagnostics ;;
-    --check)        MODE=check ;;
-    --guide)        MODE=guide ;;
-    --no-update)    UPDATE=false ;;
-    --no-dev)       DEV=false ;;
-    --no-gaming)    GAMING=false ;;
-    --no-tuning)    ALLOW_LAN=false ;;
-    --eac)          EAC=enable ;;
-    --undo-eac)     EAC=undo ;;
-    --x3d)          X3D=true ;;
-    --snapshots)    SNAPSHOTS=true ;;
+    --dev-core) CORE=true; EXPLICIT_DEV=true ;;
+    --python) PYTHON=true; EXPLICIT_DEV=true ;;
+    --node) NODE=true; EXPLICIT_DEV=true ;;
+    --rust) RUST=true; EXPLICIT_DEV=true ;;
+    --editors) EDITORS=true; EXPLICIT_DEV=true ;;
+    --ai-tools) AI_TOOLS=true; EXPLICIT_DEV=true ;;
+    --containers) CONTAINERS=true; EXPLICIT_DEV=true ;;
+    --rocm) ROCM=true; EXPLICIT_DEV=true ;;
+    --steam) STEAM=true; EXPLICIT_GAMES=true ;;
+    --heroic) HEROIC=true; EXPLICIT_GAMES=true ;;
+    --browsers) BROWSERS=true ;;
+    --drivers-only) ONLY_DRIVERS=true; UPDATE=false ;;
+    --apps-only) ONLY_APPS=true; UPDATE=false ;;
+    --no-update) UPDATE=false ;;
+    --no-dev) NO_DEV=true ;;
+    --no-gaming) NO_GAMING=true ;;
+    --no-tuning) ALLOW_LAN=false ;;
+    --eac) EAC=enable ;;
+    --undo-eac) EAC=undo ;;
+    --x3d) X3D=true ;;
+    --snapshots) SNAPSHOTS=true ;;
     --no-snapshots) SNAPSHOTS=false ;;
-    --lan=*)        LAN="${arg#*=}"; [[ -n $LAN ]] || { echo "Missing LAN subnet" >&2; exit 1; } ;;
-    --sunshine)     SUNSHINE=true ;;
-    --lact)         LACT=true ;;
-    *) echo "Unknown option: $arg" >&2; exit 1 ;;
+    --lan=*) LAN="${arg#*=}"; [[ -n $LAN ]] || die "Missing LAN subnet" ;;
+    --sunshine) SUNSHINE=true ;;
+    --lact) LACT=true ;;
+    *) die "Unknown option: $arg" ;;
   esac
-  case "$arg" in --check|--guide|--diagnostics) ;; *) CHECK_FLAGS+=("$arg") ;; esac
 done
-
 if [[ $EAC != off ]]; then
-  case "$*" in
-    --eac|--eac\ --check|--check\ --eac|--undo-eac) ;;
-    *) echo "Use EAC mode separately. Only --eac accepts --check." >&2; exit 1 ;;
-  esac
+  [[ -z $CONFIG$PROFILE_NAME && $# == 1 && ( $MODE == apply || ( $MODE == check && $EAC == enable ) ) ]] ||
+    die "Use EAC mode separately. Only --eac accepts --check."
 fi
+if $ONLY_DRIVERS && [[ $# != 1 || -n $PROFILE_NAME && $PROFILE_NAME != minimal ]]; then die "Use --drivers-only alone."; fi
+if $ONLY_APPS && { $X3D || $SNAPSHOTS || $LACT || $SUNSHINE || [[ -n $LAN ]]; }; then die "Use --apps-only without system settings."; fi
+if $NO_DEV && $EXPLICIT_DEV; then die "Remove conflicting --no-dev."; fi
+if $NO_GAMING && $EXPLICIT_GAMES; then die "Remove conflicting --no-gaming."; fi
+if $EXPLICIT_DEV || $EXPLICIT_GAMES || $BROWSERS || $ONLY_APPS || $ONLY_DRIVERS; then
+  PROFILE_NAME="${PROFILE_NAME:-minimal}"
+fi
+CHECK_FLAGS=()
+if [[ -n $PROFILE_NAME ]]; then CHECK_FLAGS+=(--profile "$PROFILE_NAME"); fi
+CHECK_FLAGS+=("$@")
+PROFILE_NAME="${PROFILE_NAME:-default}"
+DEV=false GAMING=false
+case $PROFILE_NAME in
+  default) DEV=true; GAMING=true; if ! $NO_DEV; then ROCM=true; fi ;;
+  minimal) ;;
+  developer) DEV=true ;;
+  gaming) GAMING=true ;;
+  workstation) DEV=true; GAMING=true ;;
+  *) die "Unknown profile. See --help." ;;
+esac
+if $NO_DEV; then DEV=false; fi
+if $NO_GAMING; then GAMING=false; fi
+if $DEV; then CORE=true PYTHON=true NODE=true RUST=true EDITORS=true AI_TOOLS=true CONTAINERS=true; fi
+if $GAMING; then STEAM=true HEROIC=true; fi
+if $ONLY_APPS && ! $EXPLICIT_DEV && ! $EXPLICIT_GAMES && ! $BROWSERS && ! $DEV && ! $GAMING; then
+  die "Choose apps for --apps-only."
+fi
+CODECS=false
+if ! $ONLY_APPS && [[ $PROFILE_NAME != minimal ]]; then CODECS=true; fi
 if ! $GAMING && $X3D; then
   echo "--x3d requires gaming. Remove --no-gaming." >&2
   exit 1
@@ -108,13 +290,41 @@ fi
 # Installers put their tools here; check them even in a shell that predates them.
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
 
-SCRIPT_PATH="$(readlink -f "$0")"
+if [[ $MODE == export ]]; then
+  python3 -I - "$EXPORT_FILE" "$PROFILE_NAME" "$@" <<'PYSAVE'
+import json, sys
+with open(sys.argv[1], "x", encoding="utf-8") as f:
+    json.dump(dict(profile=sys.argv[2], options=sys.argv[3:]), f, indent=2)
+PYSAVE
+  echo "Saved $EXPORT_FILE"
+  exit
+fi
+if [[ $MODE == health ]]; then
+  overview
+  if command -v mokutil >/dev/null; then mokutil --sb-state || echo "Secure Boot unverified"; fi
+  if [[ -r /sys/class/tpm/tpm0/tpm_version_major ]]; then
+    echo "TPM version $(cat /sys/class/tpm/tpm0/tpm_version_major)"
+  else echo "TPM unverified"; fi
+  if command -v kscreen-doctor >/dev/null; then kscreen-doctor -o || echo "Displays unverified"; fi
+  if [[ -r /sys/devices/system/cpu/amd_pstate/prefcore ]]; then
+    echo "AMD preferred cores $(cat /sys/devices/system/cpu/amd_pstate/prefcore)"
+  else echo "AMD preferred core support unverified"; fi
+  if [[ -d /sys/class/bluetooth/hci0 ]]; then echo "Bluetooth controller detected"
+  else echo "Bluetooth controller unverified"; fi
+  for sensor in /sys/class/nvme/nvme*/device/hwmon/hwmon*/temp1_input /sys/class/nvme/nvme*/hwmon*/temp1_input; do
+    if [[ -r $sensor ]]; then awk '{printf "NVMe temperature %.1f C\n",$1/1000}' "$sensor"; fi
+  done
+  echo "Verify memory speed, EXPO and preferred cores in firmware."
+  exit
+fi
+
 printf -v VERIFY ' %q' "$SCRIPT_PATH" --check "${CHECK_FLAGS[@]}"
 printf -v REFRESH ' %q' "$SCRIPT_PATH" --guide "${CHECK_FLAGS[@]}"
 # The guide lives next to the script, so the folder stays complete.
 GUIDE_FILE="$(dirname "$SCRIPT_PATH")/fedora-setup-guide.txt"
 
-step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+STAGE=0
+step() { STAGE=$((STAGE+1)); printf '\n\033[1;34m==> [%d] %s\033[0m\n' "$STAGE" "$*"; }
 SKIPS=0
 skip() { SKIPS=$((SKIPS + 1)); printf '    already done: %s\n' "$*"; }
 note() { printf '    NOTE: %s\n' "$*"; }
@@ -385,7 +595,16 @@ wait_reboot() { row REBOOT "$1"; N_REBOOT=$((N_REBOOT + 1)); }
 # item LABEL TEST...: the test passes or the thing is missing.
 item() {
   local label="$1"; shift
-  if "$@" >/dev/null 2>&1; then pass "$label"; else absent "$label"; fi
+  if "$@" >/dev/null 2>&1; then
+    pass "$label"
+  elif [[ $MODE == preview ]]; then
+    case "$1" in
+      rpm|pkg_ok|flatpak|app_ok|have|distrobox_ok) absent "$label (install or repair)" ;;
+      *) absent "$label (check or configure)" ;;
+    esac
+  else
+    absent "$label"
+  fi
 }
 
 # Epic's Fedora recipe includes intel_iommu=on on AMD as well.
@@ -660,82 +879,113 @@ report() {
   printf ' %s, kernel %s\n' "$(cat /etc/fedora-release)" "$(uname -r)"
   printf ' CPU: %s, graphics set up for: %s\n' "$(cpu_name)" "$GPU_LABEL"
 
-  group "Base system"
-  item "RPM Fusion repos" rpm -q rpmfusion-free-release rpmfusion-nonfree-release
-  if on_newest_kernel; then pass "Running the newest installed kernel"
-  else wait_reboot "Running the newest installed kernel ($(newest_kernel))"; fi
-  case $GPU in
-    nvidia)
-      item "Secure Boot key enrolled (or Secure Boot off)" sb_key_ok
+  if $ONLY_APPS && $STEAM; then
+    item "RPM Fusion repos for Steam" rpm -q rpmfusion-free-release rpmfusion-nonfree-release
+  fi
+  if ! $ONLY_APPS; then
+    group "Base system"
+    if $CODECS || $STEAM || [[ $GPU == nvidia ]]; then
+      item "RPM Fusion repos" rpm -q rpmfusion-free-release rpmfusion-nonfree-release
+    fi
+    if on_newest_kernel; then pass "Running the newest installed kernel"
+    else wait_reboot "Running the newest installed kernel ($(newest_kernel))"; fi
+    case $GPU in
+      nvidia)
+        item "Secure Boot key enrolled (or Secure Boot off)" sb_key_ok
 
-      group "NVIDIA ($(driver_rpm))"
-      item "Kernel module loaded" kmod_loaded
-      item "Open kernel module in use" kmod_is_open
-      item "Matching module for the newest kernel" kmod_for_newest
-      if driver_live; then pass "Loaded driver matches the installed packages"
-      else wait_reboot "Loaded driver matches the installed packages"; fi
-      item "CUDA runtime" rpm -q xorg-x11-drv-nvidia-cuda
-      if $GAMING; then item "32-bit libraries" rpm -q xorg-x11-drv-nvidia-libs.i686; fi
-      item "Video acceleration (VA-API)" rpm -q libva-nvidia-driver.x86_64
-      if $GAMING; then
-        item "Flatpak GL runtime matches the driver" gl_flatpak GL
-        item "Flatpak 32-bit GL runtime matches the driver" gl_flatpak GL32
-      fi
-      ;;
-    amd)
-      group "AMD graphics (Mesa $(mesa_version))"
-      if [[ -n $RADEON_PCI ]]; then
-        item "Navi 48 bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
-      else
-        item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
-      fi
-      item "Mesa OpenGL" rpm -q mesa-dri-drivers.x86_64
-      item "Vulkan diagnostic tools" rpm -q vulkan-tools
-      item "GPU firmware" rpm -q amd-gpu-firmware
-      item "Vulkan driver (RADV)" rpm -q mesa-vulkan-drivers.x86_64
-      if $GAMING; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
-      item "Video acceleration with full codecs (VA-API)" rpm -q "${VA_PACKAGES[@]}"
-      if $DEV; then
-        item "ROCm runtime (HIP, OpenCL)" rpm -q "${ROCM_PACKAGES[@]}"
-        if [[ ! -r /dev/kfd || ! -w /dev/kfd ]]; then
-          row INFO "ROCm needs access to /dev/kfd. Check rocminfo after reboot."
+        group "NVIDIA ($(driver_rpm))"
+        item "Kernel module loaded" kmod_loaded
+        item "Open kernel module in use" kmod_is_open
+        item "Matching module for the newest kernel" kmod_for_newest
+        if driver_live; then pass "Loaded driver matches the installed packages"
+        else wait_reboot "Loaded driver matches the installed packages"; fi
+        item "CUDA runtime" rpm -q xorg-x11-drv-nvidia-cuda
+        if $STEAM; then item "32-bit libraries" rpm -q xorg-x11-drv-nvidia-libs.i686; fi
+        if $CODECS; then item "Video acceleration (VA-API)" rpm -q libva-nvidia-driver.x86_64; fi
+        if $HEROIC; then
+          item "Flatpak GL runtime matches the driver" gl_flatpak GL
+          item "Flatpak 32-bit GL runtime matches the driver" gl_flatpak GL32
         fi
-      fi
-      ;;
-    *)
-      group "Graphics"
-      row INFO "No NVIDIA or AMD card found: Fedora's Mesa driver is used as it is"
-      if $GAMING; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
-      ;;
-  esac
+        ;;
+      amd)
+        group "AMD graphics (Mesa $(mesa_version))"
+        if [[ -n $RADEON_PCI ]]; then
+          item "Navi 48 bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
+        else
+          item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
+        fi
+        item "Mesa OpenGL" rpm -q mesa-dri-drivers.x86_64
+        item "Vulkan diagnostic tools" rpm -q vulkan-tools
+        item "GPU firmware" rpm -q amd-gpu-firmware
+        item "Vulkan driver (RADV)" rpm -q mesa-vulkan-drivers.x86_64
+        if $STEAM; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
+        if $CODECS; then item "Video acceleration with full codecs (VA-API)" rpm -q "${VA_PACKAGES[@]}"; fi
+        ;;
+      *)
+        group "Graphics"
+        row INFO "No NVIDIA or AMD card found: Fedora's Mesa driver is used as it is"
+        if $STEAM; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
+        ;;
+    esac
+  fi
+  if $ROCM && [[ $GPU != amd && $PROFILE_NAME != default ]]; then
+    unverified "ROCm requires a primary AMD GPU"
+  fi
+  if $ROCM && [[ $GPU == amd ]]; then
+    item "ROCm runtime (HIP, OpenCL)" rpm -q "${ROCM_PACKAGES[@]}"
+    if [[ ! -r /dev/kfd || ! -w /dev/kfd ]]; then
+      row INFO "ROCm needs access to /dev/kfd. Check rocminfo after reboot."
+    fi
+  fi
 
-  group "Codecs"
-  item "Full ffmpeg" rpm -q ffmpeg
-  item "GStreamer plugins" rpm -q gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld
-
-  if $DEV; then
-    group "Dev tools"
+  if $CODECS; then
+    group "Codecs"
+    item "Full ffmpeg" rpm -q ffmpeg
+    item "GStreamer plugins" rpm -q gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld
+  fi
+  if $CORE; then
     item "Compiler toolchain" rpm -q gcc make cmake clang
+  fi
+  if $PYTHON; then
+    item "Python + pip" rpm -q python3 python3-pip python3-devel
+  fi
+  if $NODE; then
+    item "Node.js and npm" rpm -q nodejs npm
+  fi
+  if $RUST; then
     item "Rust (rustup)" have rustup
+  fi
+  if $CONTAINERS; then
+    item "Distrobox and Podman" rpm -q distrobox podman
+  fi
+  if $EDITORS; then
     item "VS Code" have code
     item "Cursor" have cursor
+  fi
+  if $AI_TOOLS; then
     item "Claude Code" have claude
     item "OpenCode" have opencode
     item "Codex CLI" have codex
-    item "Distrobox" have distrobox
+  fi
+  if $BROWSERS; then
+    item "Firefox and Chromium" rpm -q firefox chromium
   fi
 
+  if $STEAM; then
+    item "Steam" rpm -q steam
+  fi
+  if $HEROIC; then
+    item "Heroic" flatpak info com.heroicgameslauncher.hgl
+    item "MangoHud for Heroic" flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$(hud_layer)"
+  fi
   if $GAMING; then
     group "Gaming"
-    item "Steam" rpm -q steam
     item "GameMode 64-bit" rpm -q gamemode.x86_64
     item "GameMode 32-bit" rpm -q gamemode.i686
     item "MangoHud 64-bit + 32-bit" rpm -q mangohud.x86_64 mangohud.i686
     item "gamescope" rpm -q gamescope
     item "Lutris" rpm -q lutris
     item "GOverlay" rpm -q goverlay
-    item "Heroic" flatpak info com.heroicgameslauncher.hgl
-    item "MangoHud for Heroic" flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$(hud_layer)"
     item "ProtonUp-Qt" flatpak info net.davidotek.pupgui2
     item "Protontricks" flatpak info com.github.Matoking.protontricks
     item "GPU Screen Recorder" flatpak info com.dec05eba.gpu_screen_recorder
@@ -792,6 +1042,25 @@ write_guide() {
     echo 'Use --diagnostics alone for a local archive with the default checks,'
     echo 'kernel graphics messages and hardware details. Review it before sharing.'
     echo 'Delete the diagnostics archive in this folder when finished.'
+    cat <<'PROFILE_HELP'
+Profiles and maintenance
+  Use --menu for interactive selection or --help for the full list.
+  --profile minimal selects updates and drivers. Gaming adds codecs and
+  gaming tools. Developer adds codecs and dev tools to minimal. Workstation
+  combines both. Add --rocm for AMD compute with any of these profiles.
+  Without a profile, individual selectors start from minimal. Choose
+  --dev-core --python --node --rust --editors --ai-tools --containers
+  --steam --heroic or --browsers (Firefox and Chromium).
+  --drivers-only skips upgrades and apps. Use --apps-only with app flags
+  for just those apps and dependencies. Keep package databases current.
+  --preview prints a plan without sudo or installation. --health displays
+  local hardware details. Rerun the same command after an interruption.
+  --export-config my-pc.json saves options only. Load with --profile custom
+  or --config my-pc.json. Use Python 3 and a new filename in this folder.
+  --undo-x3d checks fedora-x3d-files.txt and removes unchanged files
+  created by --x3d. Keep the record. Review edited files manually.
+  Reboot after undo. Other settings, apps, drivers and updates stay in place.
+PROFILE_HELP
     echo 'Setup checks free space, DNS and package tools before installing.'
     echo 'The final package counts include dependencies and system upgrades.'
     printf 'Check the system:   bash%s\n' "$VERIFY"
@@ -1353,6 +1622,108 @@ package_summary() {
     <(printf '%s\n' "$PKG_BEFORE") <(printf '%s\n' "$after")
 }
 
+# Track only files this run actually created. Never read deletion paths
+# from state. Validate every recorded file before removing any of them.
+X3D_STATE="$SETUP_DIR/fedora-x3d-files.txt"
+x3d_rule() {
+  printf '%s ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency\n' "$(id -un)"
+}
+x3d_setter() {
+  cat <<'EOF'
+#!/usr/bin/bash
+set -euo pipefail
+mode="${1:-}"
+case "$mode" in
+  cache|frequency) ;;
+  *) echo "usage: x3d-mode-set cache|frequency" >&2; exit 2 ;;
+esac
+shopt -s nullglob
+files=(/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode)
+if (( ${#files[@]} == 0 )); then
+  echo "amd_x3d_vcache driver not active (BIOS CPPC must be 'Driver')." >&2
+  exit 1
+fi
+for f in "${files[@]}"; do echo "$mode" > "$f"; done
+EOF
+}
+x3d_wrapper() {
+  cat <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+files=(/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode)
+case "${1:-status}" in
+  game|cache)    sudo -n /usr/local/libexec/x3d-mode-set cache 2>/dev/null \
+                   || sudo /usr/local/libexec/x3d-mode-set cache ;;
+  dev|frequency) sudo -n /usr/local/libexec/x3d-mode-set frequency 2>/dev/null \
+                   || sudo /usr/local/libexec/x3d-mode-set frequency ;;
+  status) ;;
+  *) echo "usage: x3d-mode [game|dev|status]" >&2; exit 2 ;;
+esac
+if (( ${#files[@]} == 0 )); then
+  echo "x3d-mode: driver not active (set BIOS CPPC Dynamic Preferred Cores = Driver)."
+  exit 1
+fi
+echo "x3d-mode: $(cat "${files[0]}")"
+EOF
+}
+x3d_hooks_file() {
+  cat <<'EOF'
+[custom]
+start=/usr/local/bin/x3d-mode game
+end=/usr/local/bin/x3d-mode dev
+script_timeout=10
+
+[cpu]
+park_cores=no
+pin_cores=no
+EOF
+}
+record_x3d() {
+  printf '%s\n' "$1" >> "$X3D_STATE"
+}
+undo_x3d() {
+  local key path generator phase
+  local -a prefix
+  [[ -f $X3D_STATE && ! -L $X3D_STATE ]] || die "No X3D rollback record in this folder."
+  if grep -Eq '^(setter|wrapper|rule)$' "$X3D_STATE"; then sudo -v; fi
+  for phase in verify remove; do
+    for key in hooks wrapper rule setter; do
+      grep -Fxq "$key" "$X3D_STATE" || continue
+      prefix=(sudo)
+      case $key in
+        hooks) prefix=(); path="$HOME/.config/gamemode.ini"; generator=x3d_hooks_file ;;
+        wrapper) path=/usr/local/bin/x3d-mode; generator=x3d_wrapper ;;
+        rule) path=/etc/sudoers.d/x3d-mode; generator=x3d_rule ;;
+        setter) path=/usr/local/libexec/x3d-mode-set; generator=x3d_setter ;;
+      esac
+      if "${prefix[@]}" test -L "$path"; then die "Review link at $path. Record kept."; fi
+      if ! "${prefix[@]}" test -e "$path"; then continue; fi
+      "${prefix[@]}" test -f "$path" && "$generator" | "${prefix[@]}" cmp -s - "$path" ||
+        die "Changed X3D file at $path. Review manually. Record kept."
+      if [[ $phase == remove ]]; then "${prefix[@]}" rm -- "$path"; fi
+    done
+  done
+  rm -- "$X3D_STATE"
+  echo "Removed recorded X3D files. Reboot to restore the firmware default."
+}
+if [[ $MODE == undo-x3d ]]; then
+  undo_x3d
+  exit
+fi
+
+if [[ $MODE == preview ]]; then
+  echo "Preview ($PROFILE_NAME). OK stays unchanged. MISSING needs installation or review."
+  if $UPDATE; then echo "Will update system packages. Kernel or driver changes may need a reboot."
+  else echo "No system upgrade. Driver changes may need a reboot."; fi
+  if $ONLY_APPS; then echo "Skipping driver setup. Apps can add dependencies."; fi
+  if $ROCM && [[ $GPU != amd ]]; then echo "ROCm skipped without a primary AMD GPU."; fi
+  if $SNAPSHOTS; then echo "Will configure snapshots if root is Btrfs."; fi
+  if $X3D; then echo "Will check X3D support before adding GameMode hooks."; fi
+  if [[ -n $LAN ]]; then echo "Will check firewall rules for $LAN."; fi
+  report
+  exit 0
+fi
 if [[ $MODE == diagnostics ]]; then
   diagnostics
   exit
@@ -1411,101 +1782,112 @@ if $UPDATE; then
 fi
 
 # 2. RPM Fusion (free + nonfree) -------------------------------------------
-step "Enabling RPM Fusion"
-if rpm -q rpmfusion-free-release rpmfusion-nonfree-release >/dev/null 2>&1; then
-  skip "RPM Fusion repos"
-else
-  FED="$(rpm -E %fedora)"
-  sudo dnf install -y \
-    "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FED}.noarch.rpm" \
-    "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FED}.noarch.rpm"
+if $CODECS || $STEAM || { ! $ONLY_APPS && [[ $GPU == nvidia ]]; }; then
+  step "Enabling RPM Fusion"
+  if rpm -q rpmfusion-free-release rpmfusion-nonfree-release >/dev/null 2>&1; then
+    skip "RPM Fusion repos"
+  else
+    FED="$(rpm -E %fedora)"
+    sudo dnf install -y \
+      "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FED}.noarch.rpm" \
+      "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FED}.noarch.rpm"
+  fi
 fi
 
 # 3-4. Graphics stack for the card found ------------------------------------
 MOK_PENDING=false
-case $GPU in
-nvidia)
-  # 3. Secure Boot key (only if Secure Boot is on). Only the NVIDIA module needs
-  # it: it is built on this PC, so the kernel only loads it signed with this key.
-  need_pkgs mokutil
-  if secure_boot_on; then
-    if mok_enrolled; then
-      skip "Secure Boot signing key"
-    elif mok_queued; then
-      echo "The akmods key is pending. Verify the key before enrolling it at reboot."
-      MOK_PENDING=true
-    else
-      step "Secure Boot is ON: creating a signing key for the NVIDIA module"
-      need_pkgs kmodtool akmods openssl
-      sudo test -f "$MOK_KEY" || sudo kmodgenca -a
-      echo "You'll now set a one-time password. Remember it: you type it once at the blue MOK screen after reboot."
-      if [[ -n "$(mokutil --list-new)" ]]; then
-        echo "Another key is pending. Review mokutil --list-new before retrying." >&2
-        exit 1
+if ! $ONLY_APPS; then
+  case $GPU in
+  nvidia)
+    # 3. Secure Boot key (only if Secure Boot is on). Only the NVIDIA module needs
+    # it: it is built on this PC, so the kernel only loads it signed with this key.
+    need_pkgs mokutil
+    if secure_boot_on; then
+      if mok_enrolled; then
+        skip "Secure Boot signing key"
+      elif mok_queued; then
+        echo "The akmods key is pending. Verify the key before enrolling it at reboot."
+        MOK_PENDING=true
+      else
+        step "Secure Boot is ON: creating a signing key for the NVIDIA module"
+        need_pkgs kmodtool akmods openssl
+        sudo test -f "$MOK_KEY" || sudo kmodgenca -a
+        echo "You'll now set a one-time password. Remember it: you type it once at the blue MOK screen after reboot."
+        if [[ -n "$(mokutil --list-new)" ]]; then
+          echo "Another key is pending. Review mokutil --list-new before retrying." >&2
+          exit 1
+        fi
+        sudo mokutil --import "$MOK_KEY"
+        MOK_PENDING=true
       fi
-      sudo mokutil --import "$MOK_KEY"
-      MOK_PENDING=true
     fi
-  fi
 
-  # 4. NVIDIA driver + CUDA runtime
-  step "Installing the NVIDIA driver and CUDA runtime"
-  need_pkgs kernel-devel akmod-nvidia xorg-x11-drv-nvidia-cuda nvtop
-  # Keep dnf autoremove from ever taking the driver out (RPM Fusion's advice).
-  sudo dnf mark user akmod-nvidia >/dev/null 2>&1 || true
+    # 4. NVIDIA driver + CUDA runtime
+    step "Installing the NVIDIA driver and CUDA runtime"
+    need_pkgs kernel-devel akmod-nvidia xorg-x11-drv-nvidia-cuda nvtop
+    # Keep dnf autoremove from ever taking the driver out (RPM Fusion's advice).
+    sudo dnf mark user akmod-nvidia >/dev/null 2>&1 || true
 
-  if ! kmod_for_newest; then
-    step "Building the NVIDIA kernel module (can take a few minutes)"
-    sudo akmods --force --kernels "$(newest_kernel)"
-  fi
-  if kmod_for_newest; then
-    echo "NVIDIA module built: version $(modinfo -k "$(newest_kernel)" -F version nvidia)"
-  else
-    echo "WARNING: missing or mismatched module. Verify the newest kernel before reboot."
-  fi
-  ;;
-amd)
-  step "Installing AMD firmware, Mesa and Vulkan"
-  need_pkgs amd-gpu-firmware mesa-dri-drivers.x86_64 mesa-vulkan-drivers.x86_64 \
-    vulkan-tools nvtop
-  if $DEV; then
-    step "Installing ROCm for local AI"
-    need_pkgs "${ROCM_PACKAGES[@]}"
-  fi
-  ;;
-*)
-  step "Graphics driver"
-  echo "No NVIDIA or AMD card found, so Fedora's Mesa driver stays as it is."
-  ;;
-esac
-
-# 4b. Full codecs + hardware video acceleration ------------------------------
-# Bazzite and Nobara ship these out of the box; stock Fedora has the patent-free set.
-step "Installing full codecs and video acceleration"
-if rpm -q ffmpeg-free >/dev/null 2>&1; then
-  note "Review package removals before accepting the codec swap."
-  sudo dnf swap ffmpeg-free ffmpeg --allowerasing
+    if ! kmod_for_newest; then
+      step "Building the NVIDIA kernel module (can take a few minutes)"
+      sudo akmods --force --kernels "$(newest_kernel)"
+    fi
+    if kmod_for_newest; then
+      echo "NVIDIA module built: version $(modinfo -k "$(newest_kernel)" -F version nvidia)"
+    else
+      echo "WARNING: missing or mismatched module. Verify the newest kernel before reboot."
+    fi
+    ;;
+  amd)
+    step "Installing AMD firmware, Mesa and Vulkan"
+    need_pkgs amd-gpu-firmware mesa-dri-drivers.x86_64 mesa-vulkan-drivers.x86_64 \
+      vulkan-tools nvtop
+    ;;
+  *)
+    step "Graphics driver"
+    echo "No NVIDIA or AMD card found, so Fedora's Mesa driver stays as it is."
+    ;;
+  esac
 fi
-need_pkgs ffmpeg gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld libva-utils
-case $GPU in
-nvidia)
-  need_pkgs libva-nvidia-driver.x86_64 vdpauinfo
-  if $GAMING; then need_pkgs libva-nvidia-driver.i686; fi
-  ;;
-amd)
-  # Fedora's Mesa leaves out H.264 and HEVC; RPM Fusion's build has them. It sits
-  # next to Fedora's (dri-freeworld); --allowerasing replaces the separate
-  # mesa-va-drivers package that older Fedora releases still have.
-  if rpm -q "${VA_PACKAGES[@]}" >/dev/null 2>&1; then
-    skip "mesa-va-drivers-freeworld"
-  else
-    note "Review package removals before accepting the Mesa codec transaction."
-    sudo dnf install --allowerasing "${VA_PACKAGES[@]}"
+if $CODECS; then
+  # 4b. Full codecs + hardware video acceleration ------------------------------
+  # Bazzite and Nobara ship these out of the box; stock Fedora has the patent-free set.
+  step "Installing full codecs and video acceleration"
+  if rpm -q ffmpeg-free >/dev/null 2>&1; then
+    note "Review package removals before accepting the codec swap."
+    sudo dnf swap ffmpeg-free ffmpeg --allowerasing
   fi
-  ;;
-esac
+  need_pkgs ffmpeg gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld libva-utils
+  case $GPU in
+  nvidia)
+    need_pkgs libva-nvidia-driver.x86_64 vdpauinfo
+    if $GAMING; then need_pkgs libva-nvidia-driver.i686; fi
+    ;;
+  amd)
+    # Fedora's Mesa leaves out H.264 and HEVC; RPM Fusion's build has them. It sits
+    # next to Fedora's (dri-freeworld); --allowerasing replaces the separate
+    # mesa-va-drivers package that older Fedora releases still have.
+    if rpm -q "${VA_PACKAGES[@]}" >/dev/null 2>&1; then
+      skip "mesa-va-drivers-freeworld"
+    else
+      note "Review package removals before accepting the Mesa codec transaction."
+      sudo dnf install --allowerasing "${VA_PACKAGES[@]}"
+    fi
+    ;;
+  esac
+fi
 
-if $DEV; then
+if $ROCM && [[ $GPU == amd ]]; then
+  step "Installing ROCm for local AI"
+  need_pkgs "${ROCM_PACKAGES[@]}"
+elif $ROCM && [[ $PROFILE_NAME != default ]]; then
+  note "ROCm skipped. No primary AMD GPU detected."
+  MANUAL=true
+fi
+if $BROWSERS; then need_pkgs firefox chromium; fi
+if $PYTHON; then need_pkgs python3 python3-pip python3-devel; fi
+if $NODE; then need_pkgs nodejs npm; fi
+if $CORE; then
   # 5. Dev tools -------------------------------------------------------------
   step "Installing dev tools"
   # rpm, not "dnf group list": dnf can stop to ask a question, which would be
@@ -1517,11 +1899,13 @@ if $DEV; then
   fi
   need_pkgs \
     git git-lfs gcc-c++ clang clang-tools-extra cmake ninja-build gdb \
-    python3 python3-pip python3-devel nodejs npm \
     jq ripgrep fd-find htop curl wget unzip \
-    distrobox btop fastfetch compsize lm_sensors p7zip
+    btop fastfetch compsize lm_sensors p7zip
   git lfs install --skip-repo >/dev/null
-
+fi
+if $CONTAINERS; then need_pkgs distrobox podman; fi
+if $RUST; then
+  need_pkgs curl gcc
   # Rust (official rustup: stable toolchain + editor/lint tools)
   step "Installing Rust"
   if have rustup; then
@@ -1536,7 +1920,8 @@ if $DEV; then
   for c in rust-analyzer clippy rustfmt; do
     [[ "$RUST_HAVE" == *"$c"* ]] || rustup component add "$c"
   done
-
+fi
+if $EDITORS; then
   # 6. VS Code (Microsoft repo) ---------------------------------------------
   step "Installing VS Code"
   if rpm -q code >/dev/null 2>&1; then
@@ -1579,7 +1964,9 @@ EOF
     fi
     sudo dnf install -y cursor || echo "NOTE: Cursor didn't install; get it from https://cursor.com instead."
   fi
-
+fi
+if $AI_TOOLS; then
+  need_pkgs curl unzip
   # 7. Claude Code (native installer, auto-updates) --------------------------
   if have claude; then
     skip "Claude Code"
@@ -1609,14 +1996,16 @@ EOF
 fi
 
 # 9. Gaming (optional) -----------------------------------------------------
-if $GAMING; then
-  step "Installing gaming tools"
+if $STEAM; then
+  step "Installing Steam and graphics libraries"
   # 32-bit graphics libraries for Steam and older games.
   if [[ $GPU == nvidia ]]; then GPU32=(xorg-x11-drv-nvidia-libs.i686)
   else GPU32=(mesa-dri-drivers.i686 mesa-vulkan-drivers.i686); fi
+  need_pkgs steam steam-devices "${GPU32[@]}"
+fi
+if $GAMING; then
+  step "Installing gaming tools"
   need_pkgs \
-    steam steam-devices \
-    "${GPU32[@]}" \
     gamemode.x86_64 gamemode.i686 mangohud.x86_64 mangohud.i686 gamescope \
     goverlay lsof
   # Same flag Bazzite uses: Lutris fetches its own runners, so skip the weak deps.
@@ -1625,17 +2014,19 @@ if $GAMING; then
   else
     sudo dnf install -y --setopt=install_weak_deps=False lutris
   fi
-
+fi
+if $HEROIC; then
   # Flathub apps. Protontricks is the Flatpak on purpose: the RPM drags in 2 GiB
   # of Wine + mingw. GPU Screen Recorder is Nobara's low-overhead recorder (NVENC
   # on NVIDIA, VA-API on AMD).
   need_pkgs flatpak
   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-  need_flatpaks \
-    com.heroicgameslauncher.hgl \
-    net.davidotek.pupgui2 \
-    com.github.Matoking.protontricks \
-    com.dec05eba.gpu_screen_recorder
+  need_flatpaks com.heroicgameslauncher.hgl
+  if $GAMING; then
+    need_flatpaks net.davidotek.pupgui2 \
+      com.github.Matoking.protontricks \
+      com.dec05eba.gpu_screen_recorder
+  fi
   # Heroic's "Enable Mangohud" needs the layer built for Heroic's own runtime.
   HUD_BRANCH="$(hud_layer)"
   if [[ -n "$HUD_BRANCH" ]] && ! flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$HUD_BRANCH" >/dev/null 2>&1; then
@@ -1654,7 +2045,8 @@ if $GAMING; then
       fi
     done
   fi
-
+fi
+if $GAMING; then
   # The group only exists on some builds of GameMode.
   if getent group gamemode >/dev/null; then
     if id -nG "$USER" | grep -qw gamemode; then
@@ -1718,28 +2110,15 @@ if x3d_gaming && ! x3d_active >/dev/null; then
   note "X3D driver inactive. Set CPPC Dynamic Preferred Cores to Driver in the BIOS, reboot and rerun setup."
 elif x3d_gaming; then
   step "Installing x3d-mode helper"
+  [[ ! -L $X3D_STATE && ( ! -e $X3D_STATE || -f $X3D_STATE ) ]] || die "Invalid X3D state file."
+  touch "$X3D_STATE"
 
   # Root-only setter: accepts exactly "cache" or "frequency", nothing else.
-  put_file /usr/local/libexec/x3d-mode-set 0755 <<'EOF' || true
-#!/usr/bin/bash
-set -euo pipefail
-mode="${1:-}"
-case "$mode" in
-  cache|frequency) ;;
-  *) echo "usage: x3d-mode-set cache|frequency" >&2; exit 2 ;;
-esac
-shopt -s nullglob
-files=(/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode)
-if (( ${#files[@]} == 0 )); then
-  echo "amd_x3d_vcache driver not active (BIOS CPPC must be 'Driver')." >&2
-  exit 1
-fi
-for f in "${files[@]}"; do echo "$mode" > "$f"; done
-EOF
+  if put_file /usr/local/libexec/x3d-mode-set 0755 < <(x3d_setter); then record_x3d setter; fi
 
   # Allow your user to run only that setter, only with those two values, without a password.
   # A cached sudo password does not prove that GameMode can switch unattended.
-  SUDOERS_RULE="$(id -un) ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency"
+  SUDOERS_RULE="$(x3d_rule)"
   if printf '%s\n' "$SUDOERS_RULE" | sudo cmp -s - /etc/sudoers.d/x3d-mode; then
     skip "x3d-mode sudo rule"
   elif sudo test -e /etc/sudoers.d/x3d-mode; then
@@ -1748,6 +2127,7 @@ EOF
   else
     if printf '%s\n' "$SUDOERS_RULE" | sudo visudo -cf - >/dev/null; then
       printf '%s\n' "$SUDOERS_RULE" | sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/x3d-mode
+      record_x3d rule
     else
       echo "X3D sudo rule failed validation. GameMode hooks were not installed." >&2
       exit 1
@@ -1755,40 +2135,14 @@ EOF
   fi
 
   # User-facing command
-  put_file /usr/local/bin/x3d-mode 0755 <<'EOF' || true
-#!/usr/bin/env bash
-set -euo pipefail
-shopt -s nullglob
-files=(/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode)
-case "${1:-status}" in
-  game|cache)    sudo -n /usr/local/libexec/x3d-mode-set cache 2>/dev/null \
-                   || sudo /usr/local/libexec/x3d-mode-set cache ;;
-  dev|frequency) sudo -n /usr/local/libexec/x3d-mode-set frequency 2>/dev/null \
-                   || sudo /usr/local/libexec/x3d-mode-set frequency ;;
-  status) ;;
-  *) echo "usage: x3d-mode [game|dev|status]" >&2; exit 2 ;;
-esac
-if (( ${#files[@]} == 0 )); then
-  echo "x3d-mode: driver not active (set BIOS CPPC Dynamic Preferred Cores = Driver)."
-  exit 1
-fi
-echo "x3d-mode: $(cat "${files[0]}")"
-EOF
+  if put_file /usr/local/bin/x3d-mode 0755 < <(x3d_wrapper); then record_x3d wrapper; fi
 
   # GameMode hook: cache mode while a game runs, back to frequency after.
   GM_INI="$HOME/.config/gamemode.ini"
   mkdir -p "$HOME/.config"
   if [[ ! -e $GM_INI && ! -L $GM_INI ]]; then
-    cat > "$GM_INI" <<'EOF'
-[custom]
-start=/usr/local/bin/x3d-mode game
-end=/usr/local/bin/x3d-mode dev
-script_timeout=10
-
-[cpu]
-park_cores=no
-pin_cores=no
-EOF
+    (set -C; x3d_hooks_file > "$GM_INI")
+    record_x3d hooks
   else
     skip "existing $GM_INI"
     if ! x3d_hooks; then
@@ -1811,6 +2165,7 @@ step "Done"
 package_summary
 printf 'Checks missing or unverified %d before, %d now. Skipped steps %d. Elapsed %ds.\n' \
   "$INITIAL_MISSING" "$N_MISSING" "$SKIPS" "$((SECONDS - START_SECONDS))"
+echo " Verified checks $N_OK. Reboot checks $N_REBOOT. Manual attention $MANUAL."
 echo " Instructions: $GUIDE_FILE"
 printf ' Check again anytime: bash%s\n' "$VERIFY"
 if $MOK_PENDING; then

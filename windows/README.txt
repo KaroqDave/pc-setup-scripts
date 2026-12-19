@@ -11,11 +11,37 @@ Before installing Windows on a Ryzen X3D / ASUS X870 desktop
   - Test memory at defaults first. Try EXPO only on a supported, stable kit.
     Leave voltages on Auto. Setup never changes BIOS settings.
 
+Profiles and maintenance
+  Double-click windows-setup.cmd for the menu. Use -help for all options.
+  -profile minimal installs updates and drivers. Gaming adds runtimes,
+  7-Zip, Steam, Battle.net, Epic, EA, Ubisoft and GOG. Developer adds dev
+  tools to minimal. Workstation includes both. Add -tweaks separately.
+  -preview prints a plan with no setup writes or elevation. Catalog and
+  WinGet checks may use the network. A pending item can need manual review.
+  -exportconfig my-pc.json saves options only. Use -config my-pc.json or
+  -profile custom to reuse them. Choose a new filename in this folder.
+  Resuming after sign-in uses the original switches even if the file changes.
+  -appsonly accepts individual choices such as -steam -battlenet -epic -ea
+  -ubisoft -gog -discord -obs -vlc -runtimes -sevenzip -vscode -cursor
+  -aitools. Use -nobase to skip base apps or -noaura to omit the RGB plugin.
+  Choose one of -chipsetonly -gpuonly -boardonly -bluetoothonly for a
+  driver task without Windows Update, other apps or scripted restarts.
+  -gpuonly includes Adrenalin unless you add -noapps. Type YES only if you
+  want to replace a signed Radeon driver on an unverified branch.
+  -nochipset or -noboard also skips Windows Update driver offers because
+  the catalog cannot reliably identify board and chipset components.
+  -health checks hardware, display events and Windows Update history.
+  Confirm active HDR in Display settings and Smart Access Memory in AMD
+  Software. A history entry cannot prove the source of a loaded driver.
+  -undotweaks restores gaming settings from backups\gaming-settings.json.
+  Keep this folder. Use the same account. Review later edits when asked.
+  Sign out or reboot afterward. Apps, updates, UTC and drivers stay in place.
+
 Fresh Windows 11 setup
 1. Connect to the internet. Extract to a local folder and keep it there.
-2. Save your work. Double-click windows-setup.cmd or run from PowerShell
+2. Save your work. Open the menu or run from PowerShell
    in that folder, for example
-   .\windows-setup.cmd -gaming -tweaks -armoury -hwinfo -magician
+   .\windows-setup.cmd -profile gaming -tweaks -armoury -hwinfo -magician
 3. Approve UAC. Setup runs Windows Update until no eligible updates remain.
    System updates come first, then eligible Windows Update drivers. It
    skips feature upgrades, optional updates, firmware-class drivers and

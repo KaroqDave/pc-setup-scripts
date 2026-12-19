@@ -6,7 +6,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
 $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish-InstallRecord',
-    'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+    'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Get-LocalConfigPath','Read-SetupConfig','Get-SetupSwitches','Resolve-SetupOptions','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
     'Get-WingetResult','Request-WingetRestart','Test-ExcludedDriver','Test-RadeonInstall',
     'Get-BluetoothTarget','Get-BluetoothIds','Get-BluetoothProvider','Test-BluetoothBinding','Reset-GraphicsPreferences',
     'Test-BluetoothTarget','Get-BluetoothInf','Confirm-BluetoothRecovery','Invoke-BluetoothRecovery',
@@ -354,6 +354,10 @@ Assert-Equal (Test-App $app) $false
 $queryCode = 0
 $queryOutput = 'No upgrades'
 Assert-Equal (Test-AppUpdate $app) $false
+$queryOutput = 'Kein verfuegbares Upgrade gefunden.'
+Assert-Equal (Test-AppUpdate $app) $false
+$queryOutput = @('Name Id Version Verfuegbar', '-----------------', 'Example.App 1 2')
+Assert-Equal (Test-AppUpdate $app) $true
 $queryOutput = @('Name Id Version Available', '-----------------', 'Example.App 1 2')
 Assert-Equal (Test-AppUpdate $app) $true
 $queryCode = 5
@@ -997,6 +1001,16 @@ function Test-ResumeLifecycle {
         $assignment.Extent.Text + "`n" + 'return $SetupOptions')
     $SetupOptions = & $optionsBlock -firefox -armoury -chrome -gaming -hwinfo -lghub -magician -norestart -tweaks
     Assert-Equal $SetupOptions '-armoury -chrome -firefox -gaming -hwinfo -lghub -magician -norestart -tweaks'
+    $ConfigRoot = [IO.Path]::GetDirectoryName($ResumeFile)
+    $localName = [IO.Path]::GetRandomFileName() + '.json'
+    $localFile = Join-Path $ConfigRoot $localName
+    try {
+        [IO.File]::WriteAllText($localFile,'{"profile":"gaming","applications":{"firefox":true},"gamingTweaks":true}')
+        $SetupOptions = & $optionsBlock -config $localName -norestart
+        Assert-Equal ($SetupOptions -match '-steam') $true
+        Assert-Equal ($SetupOptions -match '-config') $false
+        Assert-Equal ($SetupOptions -match '-tweaks') $true
+    } finally { [IO.File]::Delete($localFile) }
     $bootStamp = '1'
     $norestart = $true
     try {
@@ -1148,6 +1162,7 @@ function Test-PartialUpdates {
 # Reproduce the signed Windows driver and missing Adrenalin app on a 9070 XT.
 # Run discovery, selection, the real checkpoint logic and verification together.
 function Test-RadeonSetup {
+    function Confirm-RadeonBranch { return $true }
     $AmdSupport = 'https://www.amd.com/en/support/download/drivers.html'
     $AmdProducts = 'https://www.amd.com/en/support/downloads/drivers.html'
     $full = 'https://drivers.amd.com/drivers/whql-amd-software-adrenalin-edition-26.12.1-win11-b.exe'

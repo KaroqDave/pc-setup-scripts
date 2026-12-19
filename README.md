@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Native package totals, NVIDIA version checks and filtered diagnostics |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Native package totals, NVIDIA version checks and filtered diagnostics |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Restart recovery for selective app and driver maintenance, filtered diagnostics |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Profiles, preview, X3D rollback, native package totals and diagnostics |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA module for every kernel or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Profiles, preview, X3D rollback, native package totals and diagnostics |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Profiles, preview, selective drivers, gaming settings backup, restart recovery and diagnostics |
 
 ## Download
 
@@ -21,6 +21,67 @@ Every version is on the [Releases](../../releases) page:
 New release: `git tag v1.2.0 && git push origin v1.2.0`, or without git:
 Actions > Release > Run workflow, enter the version. A GitHub Action
 builds the archives and publishes the release.
+
+## Choose and preview a setup
+
+Double-click `windows-setup.cmd` or use `--menu` on Linux for hardware details,
+a profile and optional selections. Preview before choosing Run. Commands with
+flags and automatic Windows resume skip the menu. The PowerShell script and
+Linux scripts keep their original defaults when run without arguments.
+
+| Profile | Selection |
+|---|---|
+| `minimal` | System updates and essential drivers |
+| `gaming` | Minimal plus game runtimes, tools and launchers. Linux adds codecs |
+| `developer` | Minimal plus development tools and editors. Linux adds codecs |
+| `workstation` | Gaming and developer combined |
+| `custom` | Load `my-pc.json` from the extracted folder |
+
+Windows gaming settings remain opt-in. Linux profiles leave ROCm off until
+you add `--rocm`. Existing full Linux runs still select ROCm on AMD by default.
+Individual Linux app flags start from minimal when no profile is given.
+On Windows use `-appsonly` for just the selected apps and prerequisites.
+
+```powershell
+.\windows-setup.cmd -preview -profile gaming -tweaks -armoury -lghub -hwinfo -magician -firefox
+.\windows-setup.cmd -exportconfig my-pc.json -profile gaming -tweaks -armoury -lghub -hwinfo -magician -firefox
+.\windows-setup.cmd -profile custom
+```
+
+```bash
+bash fedora-setup.sh --preview --profile gaming --browsers
+bash cachyos-setup.sh --export-config my-pc.json --profile developer --rocm
+bash cachyos-setup.sh --config my-pc.json
+```
+
+Preview queries inventory and may query catalogs. It does not install, write
+setup files, elevate or reboot. Availability, final download sizes and reboot
+counts can change during setup. Plan for installer prompts and save your work.
+
+Use a new local JSON filename. Exports save options only and exit. On Linux
+the file contains a profile and an array of switches such as
+`{"profile":"minimal","options":["--steam","--python"]}`. Windows exports
+resolved switches without leading dashes and also accepts named selections.
+
+```json
+{
+  "profile": "gaming",
+  "windowsUpdate": true,
+  "drivers": {"chipset": true, "graphics": true, "motherboard": true},
+  "applications": {
+    "firefox": true, "chrome": false, "armouryCrate": true,
+    "corsairAura": true, "logitechGHub": true,
+    "hwinfo": true, "samsungMagician": true
+  },
+  "gamingTweaks": true, "development": false, "dualBoot": false
+}
+```
+
+Use the format for the target system. Commands, paths and credentials are
+rejected in the file. CLI selections extend the saved choices. Windows
+checkpoints the resolved switches so edits to a config cannot change a
+pending run. Keep the setup folder until the last sign-in. On Linux rerun the
+same command to continue. Use `-help` or `--help` for conflicts and recovery.
 
 ## Checking the result
 
@@ -123,6 +184,13 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 
 | Flag | What it does |
 |---|---|
+| `--help`, `--menu`, `--health` | Show usage, choose interactively or read hardware details |
+| `--preview`, `--profile NAME` | Plan without sudo or select a profile |
+| `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
+| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps with dependencies, without a full upgrade |
+| `--dev-core`, `--python`, `--node`, `--rust`, `--editors`, `--ai-tools`, `--containers` | Choose development groups individually |
+| `--rocm`, `--steam`, `--heroic`, `--browsers` | AMD compute, Steam, Heroic or Firefox and Chromium |
+| `--undo-x3d` | Remove recorded, unchanged X3D files. Reboot afterward |
 | `--diagnostics` | Save a local diagnostic archive only. Run alone |
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
@@ -159,6 +227,13 @@ bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
 
 | Flag | What it does |
 |---|---|
+| `--help`, `--menu`, `--health` | Show usage, choose interactively or read hardware details |
+| `--preview`, `--profile NAME` | Plan without sudo or select a profile |
+| `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
+| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps with dependencies, without a full upgrade |
+| `--dev-core`, `--python`, `--node`, `--rust`, `--editors`, `--ai-tools`, `--containers` | Choose development groups individually |
+| `--rocm`, `--steam`, `--heroic`, `--browsers` | AMD compute, Steam, Heroic or Firefox and Chromium |
+| `--undo-x3d` | Remove recorded, unchanged X3D files. Reboot afterward |
 | `--diagnostics` | Save a local diagnostic archive only. Run alone |
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
@@ -246,7 +321,7 @@ Other examples
 
 ```bat
 windows-setup.cmd -check              :: look only
-windows-setup.cmd                     :: set up
+windows-setup.cmd                     :: open the menu
 windows-setup.cmd -gaming -tuning     :: plus more launchers and tuning tools
 windows-setup.cmd -firefox            :: default setup plus Mozilla Firefox
 windows-setup.cmd -hwinfo -magician   :: default setup plus hardware and SSD monitoring
@@ -255,6 +330,15 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 
 | Flag | What it does |
 |---|---|
+| `-help`, `-menu`, `-preview` | Usage, interactive selection or a read-only plan |
+| `-profile NAME`, `-config FILE`, `-exportconfig FILE` | Choose, load or save selections |
+| `-health` | Read hardware status, display recoveries in the last week and Windows Update history. Verify HDR and Smart Access Memory manually |
+| `-chipsetonly`, `-gpuonly`, `-boardonly`, `-bluetoothonly` | Pick one driver task without update rounds or scripted restarts. GPU includes Adrenalin unless `-noapps`. Bluetooth limits ASUS packages to that category |
+| `-nochipset`, `-noboard` | Omit that vendor step. Both also skip Windows Update driver offers because chipset and board categories overlap |
+| `-nobase`, `-noaura` | Omit automatic base apps or skip the Corsair memory plugin |
+| `-steam`, `-battlenet`, `-epic`, `-ea`, `-ubisoft`, `-gog` | Choose launchers individually |
+| `-discord`, `-obs`, `-vlc`, `-runtimes`, `-sevenzip`, `-vscode`, `-cursor`, `-aitools` | Select apps, game runtimes, editors or the three coding CLIs |
+| `-undotweaks` | Restore previous gaming values and power plan in the original account. Confirm before overwriting later edits. No app, UTC, driver or update rollback |
 | `-diagnostics` | Save a local diagnostic ZIP only. Run alone and keep `windows-diagnostics.ps1` next to setup |
 | `-appsonly` | Base apps by default. Supply app flags to install only those selections and their prerequisites |
 | `-driversonly` | Only vendor driver steps, with the same Radeon driver-only option as `-noapps` |
@@ -313,7 +397,10 @@ firmware settings alone.
 
 Setup checks for **AMD Software Adrenalin Edition** separately from the
 signed display driver. If Windows already supplied the driver and the app
-is missing, setup still starts AMD's installer. Choose **Default** and leave
+is missing, setup offers AMD's installer. A healthy driver on an unknown
+branch needs explicit confirmation before replacement. Review the installed
+version before typing `YES`. Windows Update history can suggest a source
+but cannot prove how the active driver was installed. Choose **Default** and leave
 **Factory Reset** off. Use `-noapps` to allow a driver-only installation.
 
 On Windows 11 with a recognized RX 9070 XT, setup prefers AMD's full WHQL
@@ -381,6 +468,12 @@ script links to the board's support page instead.
 
 ## Files the scripts create
 
+All three can export a local JSON file of selections. Keep the Windows
+`backups/gaming-settings.json` for `-undotweaks` and the Linux
+`fedora-x3d-files.txt` or `cachyos-x3d-files.txt` for `--undo-x3d`.
+A successful restore removes its record. Edited X3D files require manual
+review. Fedora's EAC rollback is separate.
+
 The scripts keep their files in their own folders. Windows also uses a temporary
 `PC-Setup-Resume-*` task in Task Scheduler through updates, drivers and apps. Setup removes
 the task and progress after app setup or on cancellation. The task expires after
@@ -407,7 +500,7 @@ The guides are refreshed at the end of every run, or on demand with `--guide`
 
 ## Checks
 
-Every push runs mocked behavior tests, `shellcheck` on the Linux scripts, a parse
+Every push checks the documented flags and runs mocked behavior tests, `shellcheck` on the Linux scripts, a parse
 of the Windows script in Windows PowerShell 5.1 (the version it runs in), and
 the line endings each system needs (LF for the
 `.sh` files, CRLF for the Windows files). A release only builds what passes.

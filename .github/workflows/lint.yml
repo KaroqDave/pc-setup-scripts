@@ -28,6 +28,9 @@ jobs:
       - name: Linux behavior checks
         run: bash tests/linux.sh
 
+      - name: Check public options and help
+        run: python3 -B tests/flags.py
+
       - name: Offline vendor audit tests
         run: python3 -B tests/vendors.py
 
@@ -69,6 +72,10 @@ jobs:
       - name: Windows behavior checks
         shell: powershell
         run: ./tests/windows.ps1
+
+      - name: Windows selection, preview and rollback tests
+        shell: powershell
+        run: ./tests/options.ps1
 
       - name: Load vendor catalog and signature checks without network access
         shell: powershell

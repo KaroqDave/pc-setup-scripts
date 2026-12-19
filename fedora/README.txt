@@ -1,5 +1,23 @@
 FEDORA SETUP
 
+Profiles and maintenance
+  Use --menu for interactive selection or --help for the full list.
+  --profile minimal selects updates and drivers. Gaming adds codecs and
+  gaming tools. Developer adds codecs and dev tools to minimal. Workstation
+  combines both. Add --rocm for AMD compute with any of these profiles.
+  Without a profile, individual selectors start from minimal. Choose
+  --dev-core --python --node --rust --editors --ai-tools --containers
+  --steam --heroic or --browsers (Firefox and Chromium).
+  --drivers-only skips upgrades and apps. Use --apps-only with app flags
+  for just those apps and dependencies. Keep package databases current.
+  --preview prints a plan without sudo or installation. --health displays
+  local hardware details. Rerun the same command after an interruption.
+  --export-config my-pc.json saves options only. Load with --profile custom
+  or --config my-pc.json. Use Python 3 and a new filename in this folder.
+  --undo-x3d checks fedora-x3d-files.txt and removes unchanged files
+  created by --x3d. Keep the record. Review edited files manually.
+  Reboot after undo. Other settings, apps, drivers and updates stay in place.
+
 1. Run it as your normal user, not root (it asks for your sudo password):
      bash fedora-setup.sh
 2. Reboot when it says so. With an NVIDIA card and Secure Boot on, the first

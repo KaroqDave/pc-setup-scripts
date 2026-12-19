@@ -147,7 +147,7 @@ for os in fedora cachyos; do
       if (source <(sed -n '/^# Never install from partially/,/^# 2\./p' "$file") <<< n); then exit 1; fi
       [[ ! -s $HOME/order && ! -s $HOME/unexpected ]]
       have() { return 0; }
-      export GPU=nvidia STEAM_GPU=lib32-nvidia-utils
+      export STEAM=true HEROIC=true ONLY_DRIVERS=false ONLY_APPS=false GPU=nvidia STEAM_GPU=lib32-nvidia-utils
       need_app() { touch "$HOME/app"; }
       flatpak_apps() { [[ -e $HOME/app ]]; }
       flathub_ready() { :; }
@@ -245,6 +245,61 @@ for os in fedora cachyos; do
   if grep -Eq 'snapper root config|ROCm runtime|x3d-mode helper' "$tmp/report"; then exit 1; fi
   [[ ! -e $tmp/$os-setup-guide.txt ]]
   if bash "$tmp/run.sh" --diagnostics --check; then exit 1; fi
+  plan() { bash "$tmp/run.sh" --preview "$@" > "$tmp/plan"; }
+  plan --profile minimal
+  if grep -Eq 'Steam|ROCm|GameMode|ffmpeg|Compiler|RPM Fusion' "$tmp/plan"; then exit 1; fi
+  plan --profile gaming
+  grep -q 'MISSING .*Steam' "$tmp/plan"
+  if grep -Eq 'Compiler|ROCm' "$tmp/plan"; then exit 1; fi
+  plan --profile developer
+  grep -q 'Compiler' "$tmp/plan"
+  if grep -Eq 'Steam|ROCm' "$tmp/plan"; then exit 1; fi
+  plan --profile workstation --rocm
+  for term in Steam Compiler ROCm; do grep -q "$term" "$tmp/plan"; done
+  plan --profile workstation --no-dev --no-gaming
+  if grep -Eq 'Steam|Compiler|ROCm' "$tmp/plan"; then exit 1; fi
+  plan --apps-only --node --python --browsers
+  for term in Node.js 'Python + pip' Firefox; do grep -q "$term" "$tmp/plan"; done
+  if grep -Eq 'Steam|Compiler|ROCm|AMD graphics|Codecs' "$tmp/plan"; then exit 1; fi
+  plan --heroic
+  grep -q Heroic "$tmp/plan"
+  if grep -Eq 'Steam|Compiler|ROCm' "$tmp/plan"; then exit 1; fi
+  plan --drivers-only
+  grep -q 'Navi 48' "$tmp/plan"
+  printf '3\n3\np\nq\n' | bash "$tmp/run.sh" --menu > "$tmp/menu"
+  grep -q 'MISSING .*Node.js' "$tmp/menu"
+  [[ ! -e $tmp/$os-setup-guide.txt && ! -e $HOME/unexpected-sudo && ! -e $tmp/$os-x3d-files.txt ]]
+  bash "$tmp/run.sh" --export-config "$os.json" --profile gaming --python --no-update
+  plan --config "$os.json"
+  cp "$tmp/plan" "$tmp/first"
+  plan --profile gaming --python --no-update
+  cmp "$tmp/first" "$tmp/plan"
+  cp "$tmp/$os.json" "$tmp/my-pc.json"
+  plan --profile custom
+  cmp "$tmp/first" "$tmp/plan"
+  if plan --check || plan --no-dev --python || plan --drivers-only --steam ||
+     plan --no-gaming --heroic || plan --profile unknown || plan --apps-only ||
+     plan --config ../outside.json || plan --export-config bad.json; then exit 1; fi
+  for bad in '{' '{}' '{"profile":"gaming","options":["--undo-eac"]}' \
+      '{"profile":"gaming","options":["--check"]}' '{"profile":"minimal","options":["--unknown"]}' \
+      '{"profile":"gaming","profile":"default","options":[]}' '{"profile":"minimal","options":["--node;echo bad"]}'; do
+    echo "$bad" > "$tmp/bad.json"
+    if plan --config bad.json 2>/dev/null; then exit 1; fi
+  done
+  (
+    # shellcheck disable=SC1090 # Only the user GameMode file in a temporary HOME.
+    source <(sed -n '/^x3d_hooks_file() {/,/^}/p' "$tmp/run.sh")
+    mkdir -p "$HOME/.config"
+    x3d_hooks_file > "$HOME/.config/gamemode.ini"
+    echo hooks > "$tmp/$os-x3d-files.txt"
+    echo custom >> "$HOME/.config/gamemode.ini"
+    if bash "$tmp/run.sh" --undo-x3d; then exit 1; fi
+    [[ -s $HOME/.config/gamemode.ini && -e $tmp/$os-x3d-files.txt ]]
+    x3d_hooks_file > "$HOME/.config/gamemode.ini"
+    bash "$tmp/run.sh" --undo-x3d
+    [[ ! -e $HOME/.config/gamemode.ini && ! -e $tmp/$os-x3d-files.txt ]]
+    rmdir "$HOME/.config"
+  )
   bash "$tmp/run.sh" --diagnostics
   archive="$(find "$tmp" -name "$os-diagnostics-*.tar.gz" -print -quit)"
   [[ $(tar -tzf "$archive" | wc -l) == 3 && ! -e $tmp/$os-setup-guide.txt ]]
@@ -270,6 +325,31 @@ for os in fedora cachyos; do
   grep -q 'easy.ac/support/articles#linux-setup' "$tmp/$os-setup-guide.txt"
   [[ ! -e $HOME/unexpected-sudo ]]
   export READY=yes
+  plan --profile gaming
+  grep -q 'OK .*Steam' "$tmp/plan"
+  bash "$tmp/run.sh" --apps-only --node --steam --browsers > "$tmp/report"
+  grep -q 'OK .*Node.js' "$tmp/report"
+  grep -q 'OK .*Firefox' "$tmp/report"
+  grep -q 'OK .*Steam' "$tmp/report"
+  if grep -Eq 'ROCm|Heroic|Compiler|Checking Radeon|Installing AMD' "$tmp/report"; then exit 1; fi
+  [[ ! -e $HOME/unexpected-sudo ]]
+  (
+    # Simulate unavailable packages without ever touching the host database.
+    # shellcheck disable=SC1090
+    source <(sed -n '/^need_pkgs() {/,/^}/p' "$tmp/run.sh")
+    MANUAL=false
+    note() { :; }
+    pkg_avail() { return 1; }
+    rpm() { return 1; }
+    pacman() { echo unknown-package; return 127; }
+    sudo() { return 1; }
+    if [[ $os == cachyos ]]; then
+      need_pkgs unknown-package
+      $MANUAL
+      pacman() { return 2; }
+      if need_pkgs unknown-package; then exit 1; fi
+    elif need_pkgs unknown-package; then exit 1; fi
+  )
   run_setup() {
     bash "$tmp/run.sh" --no-dev --no-update "$@" </dev/null > "$tmp/report"
   }

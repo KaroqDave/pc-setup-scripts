@@ -1,0 +1,160 @@
+# Run the shipping front end against simulated inventory. Remove all apply code.
+$ErrorActionPreference = 'Stop'
+$root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+$null = [IO.Directory]::CreateDirectory($root)
+$source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../windows/windows-setup.ps1'))
+$testScript = Join-Path $root 'setup.ps1'
+function Expect($condition, $why) { if (-not $condition) { throw $why } }
+function Reject([scriptblock]$action) {
+    try { & $action } catch { return }
+    throw "Expected rejection of $action"
+}
+function Get-CimInstance { }
+function Read-Host { $answers.Dequeue() }
+function Start-Process { throw 'Unexpected elevation or installer' }
+$fixture = @'
+function Get-Board { @{Maker='ASUS'; Model='X870'} }
+function Get-Cpu { @{Name='9950X3D'; Manufacturer='AuthenticAMD'} }
+function Get-Gpus { @() }
+function Get-Reg { }
+function Get-BoardSupportUrl { 'test' }
+function Test-RebootPending { $false }
+function Get-TpmState { 'unknown' }
+function Get-SecureBootState { 'unknown' }
+function Get-RamInfo { '64GB' }
+function Get-ActivePlan { 'test' }
+function Test-Winget { $true }
+function Test-App($app) { $app.Id -eq 'VideoLAN.VLC' }
+function Test-AppUpdate { $true }
+function Get-AsusPackages { @() }
+function Get-WindowsUpdates { throw 'offline' }
+function Get-AmdChipsetLatest {}
+function Get-AmdChipsetInstalled {}
+function Get-Service {}
+function Get-AppxPackage {}
+function Get-CorsairAura {}
+function Test-Magician { $false }
+function Get-PhysicalDisk {}
+function Get-WinEvent { @{ProviderName='Display'} }
+function Get-ItemProperty {}
+function Get-UpdateHistorySearcher { throw 'history unavailable' }
+function Write-GuideFile { throw 'Unexpected write' }
+'@
+try {
+    $text = $source.Substring(0,$source.IndexOf('# --- Apply '))
+    $text = $text.Replace('# --- Modes without changes', $fixture + "`n# --- Modes without changes")
+    $text = $text.Replace('function Test-Admin {', "function Test-Admin { throw 'Unexpected admin request'")
+    [IO.File]::WriteAllText($testScript, $text + "`nthrow 'Preview fell through'")
+    $apps = (& $testScript -preview -appsonly -discord -obs -vlc 6>&1 | Out-String)
+    Expect ($apps -match 'INSTALL +Discord' -and $apps -match 'INSTALL +OBS Studio' -and $apps -match 'UPDATE +VLC') $apps
+    Expect ($apps -notmatch 'Steam|Battle.net|Afterburner|Installing') 'Unexpected apps'
+    $result = (& $testScript -preview -profile gaming -armoury -lghub -hwinfo -magician -firefox -tweaks 6>&1 | Out-String)
+    foreach ($label in 'Steam','Battle.net','EA app','Epic Games','Logitech G HUB','Samsung Magician','Firefox','HWiNFO','Armoury Crate','offline','CHANGE +Mouse') {
+        Expect ($result -match $label) "Missing $label in $result"
+    }
+    Expect ($result -notmatch 'GitHub CLI|Hardware clock in UTC|Afterburner') 'Unexpected profile selection'
+    $minimal = (& $testScript -preview -profile minimal 6>&1 | Out-String)
+    Expect ($minimal -notmatch 'Steam|Battle.net|VLC|Armoury Crate|GitHub CLI|WinGet') $minimal
+    $small = (& $testScript -preview -profile gaming -nobase 6>&1 | Out-String)
+    Expect ($small -match 'Epic Games' -and $small -notmatch 'Steam|Battle.net|Visual C\+\+') $small
+    $status = (& $testScript -health 6>&1 | Out-String)
+    Expect ($status -match 'Display recovery events in 7 days: 1' -and $status -match 'history unverified') $status
+    $answers = [Collections.Queue]::new()
+    foreach ($answer in '1','p','q') { $answers.Enqueue($answer) }
+    $menu = (& $testScript -menu 6>&1 | Out-String)
+    Expect ($menu -match 'Preview of setup .*?-steam' -and -not $answers.Count) 'Menu did not preview gaming'
+    Expect (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 1) 'Preview created files'
+    & $testScript -exportconfig my-pc.json -profile gaming -tweaks -armoury -firefox
+    $first = (& $testScript -preview -profile custom 6>&1 | Out-String)
+    $second = (& $testScript -preview -profile gaming -tweaks -armoury -firefox 6>&1 | Out-String)
+    Expect ($first -eq $second) 'Saved options do not reproduce the original preview'
+    Reject { & $testScript -exportconfig my-pc.json }
+    Reject { & $testScript -exportconfig windows-setup-resume.json }
+    Reject { & $testScript -preview -config ../outside.json }
+    Reject { & $testScript -preview -guide }
+    Reject { & $testScript -preview -undotweaks }
+    Reject { & $testScript -preview -gpuonly -nogpu }
+    Reject { & $testScript -preview -boardonly -chipsetonly }
+    Reject { & $testScript -preview -bluetoothonly -appsonly }
+    Reject { & $testScript -preview -profile invalid }
+    $path = Join-Path $root 'my-pc.json'
+    foreach ($bad in '{','{}','{"profile":"gaming","profile":"developer"}','{"options":["resume"]}',
+        '{"options":["-dev"]}','{"applications":{"firefox":"true"}}','{"drivers":{"command":true}}',
+        '{"options":["firefox -dev"]}','{"config":"other"}','{"password":"secret"}') {
+        [IO.File]::WriteAllText($path,$bad)
+        Reject { & $testScript -preview -profile custom }
+    }
+    [IO.File]::WriteAllText($path,'{"profile":"gaming","windowsUpdate":false,"drivers":{"graphics":false,"motherboard":false},"applications":{"firefox":true,"chrome":false,"corsairAura":false,"steam":false},"gamingTweaks":true,"development":false,"dualBoot":false}')
+    $custom = (& $testScript -preview -config .\my-pc.json -chrome 6>&1 | Out-String)
+    Expect ($custom -match '-noaura' -and $custom -match '-nogpu' -and $custom -match 'Google Chrome' -and
+        $custom -match 'Firefox' -and $custom -notmatch 'Steam|GitHub CLI|offline') $custom
+    $result = (& $testScript -preview -appsonly -ea -vscode -cursor -aitools 6>&1 | Out-String)
+    Expect ($result -match 'EA app' -and $result -match 'VS Code' -and $result -match 'Codex CLI' -and $result -notmatch 'GitHub CLI') $result
+    foreach ($flag in 'chipsetonly','gpuonly','boardonly','bluetoothonly') {
+        $params = @{preview=$true}
+        $params[$flag] = $true
+        $result = (& $testScript @params 6>&1 | Out-String)
+        Expect (($result -match 'AMD chipset driver') -eq ($flag -eq 'chipsetonly')) $result
+        Expect (($result -match 'ASUS mainboard drivers') -eq ($flag -in 'boardonly','bluetoothonly')) $result
+        Expect (($result -match 'No graphics card found') -eq ($flag -eq 'gpuonly')) $result
+        Expect ($result -notmatch 'Steam|offline') $result
+    }
+
+    $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
+    foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
+        if ($fn.Name -in 'Get-GamingSettings','Invoke-GamingSettings','Confirm-RadeonBranch','Get-AsusStatus','Get-AsusPending') {
+            . ([scriptblock]::Create($fn.Extent.Text))
+        }
+    }
+    function Get-AsusPackages {
+        foreach ($kind in 'LAN','Bluetooth','Wireless') {
+            @{Category=$kind; File=$kind; Sha256=('a'*64)}
+        }
+    }
+    function ConvertTo-Version {}
+    function Get-AsusState { @{} }
+    $bluetoothonly = $true
+    Expect ((@(Get-AsusPending).Category -join ',') -eq 'Bluetooth') 'Bluetooth selector leaked'
+    function Warn {}
+    $answers.Enqueue('no')
+    $answers.Enqueue('YES')
+    $answers.Enqueue('no')
+    $display=@{Device=@{Id='GPU'};Version='1.0'}
+    $offer=@{Version='2.1'}
+    Expect (-not (Confirm-RadeonBranch $display $offer)) 'Unknown driver accepted silently'
+    Expect (Confirm-RadeonBranch $display $offer) 'User confirmation lost'
+    Expect (Confirm-RadeonBranch $display $offer) 'Duplicate prompt on same adapter'
+    $display.Version='1.1'
+    Expect (-not (Confirm-RadeonBranch $display $offer)) 'Approval reused on different version'
+
+    function Test-DesktopOwner { $true }
+    function Test-X3D { $true }
+    function Add-RunAction {}
+    function Info {}
+    function Skip {}
+    function Get-GamingValue($spec) { $values[$spec.Name] }
+    function New-ItemProperty($Name,$Value) { $values[$Name] = $Value }
+    function Remove-ItemProperty($Name) { $values.Remove($Name) }
+    function powercfg($command,$id) { $values.PowerPlan=$id; $script:LASTEXITCODE=0 }
+    $ResumeOwner='test'
+    $RegGameBar=$RegDvr1=$RegDvr2=$RegPower=$RegMouse=$root
+    $BalancedPlan=[guid]::NewGuid().ToString()
+    $plan=[guid]::NewGuid().ToString()
+    $BackupDir=Join-Path $root 'backups'
+    $BackupFile=Join-Path $BackupDir 'gaming-settings.json'
+    $values=@{PowerPlan=$plan;MouseSpeed='1';MouseThreshold1='6';AutoGameModeEnabled=0}
+    Invoke-GamingSettings
+    Expect ($values.PowerPlan -eq $BalancedPlan -and $values.MouseSpeed -eq '0') 'Settings not applied'
+    Invoke-GamingSettings
+    $values.MouseSpeed='2'
+    $answers.Enqueue('n')
+    Reject { Invoke-GamingSettings -Undo }
+    Expect ($values.MouseSpeed -eq '2' -and [IO.File]::Exists($BackupFile)) 'Manual edit lost'
+    $answers.Enqueue('YES')
+    Invoke-GamingSettings -Undo
+    Expect ($values.PowerPlan -eq $plan -and $values.MouseSpeed -eq '1' -and $values.Count -eq 4) 'Original values not restored'
+    Expect (-not [IO.File]::Exists($BackupFile)) 'Stale backup'
+    Write-Host 'Windows selection, preview, AMD confirmation and rollback tests passed'
+} finally {
+    Remove-Item -Recurse -Force -LiteralPath $root
+}
