@@ -134,12 +134,13 @@ try {
 function Get-AsusStatus { @{Status='ok'; Have='1.0'; Package=@{Category='LAN'; Short='fixture'}} }
 # --- Modes without changes
 '@)
-    [IO.File]::WriteAllText($testScript, $boardFixture)
-    $verified = (& $testScript -check -boardonly 6>&1 | Out-String)
-    Expect ($LASTEXITCODE -eq 0 -and $verified -match 'OK +ASUS LAN') $verified
     [IO.File]::WriteAllText($testScript, $boardFixture.Replace("Status='ok'", "Status='notpc'"))
     $unmatched = (& $testScript -check -boardonly 6>&1 | Out-String)
     Expect ($LASTEXITCODE -eq 1 -and $unmatched -match 'No matching mainboard') $unmatched
+    # Finish with the success case so the Actions shell sees its exit code.
+    [IO.File]::WriteAllText($testScript, $boardFixture)
+    $verified = (& $testScript -check -boardonly 6>&1 | Out-String)
+    Expect ($LASTEXITCODE -eq 0 -and $verified -match 'OK +ASUS LAN') $verified
 
     $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
     foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
