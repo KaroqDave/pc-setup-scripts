@@ -5,22 +5,31 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA with kernel build and GPU checks or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Profiles, preview, X3D rollback, native package totals and diagnostics |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA runtime and per-kernel module checks or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Profiles, preview, X3D rollback, native package totals and diagnostics |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA with kernel build and GPU checks or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Profiles with optional X3D switching, preview, X3D rollback, native package totals and diagnostics |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA runtime and per-kernel module checks or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Profiles with optional X3D switching, preview, X3D rollback, native package totals and diagnostics |
 | [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Profiles, preview, selective drivers, gaming settings backup, restart recovery and diagnostics |
 
 ## Download
 
-Every version is on the [Releases](../../releases) page:
+Download the archive for your system and `SHA256SUMS.txt` from the
+[latest release](../../releases/latest). Older versions are on the
+[Releases](../../releases) page.
 
 - `fedora-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash fedora-setup.sh`
 - `cachyos-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash cachyos-setup.sh`
 - `windows-setup-vX.Y.Z.zip`: unzip on the PC, then double-click `windows-setup.cmd`
 - `SHA256SUMS.txt`: checksums of all archives
 
-New release: `git tag v1.2.0 && git push origin v1.2.0`, or without git:
-Actions > Release > Run workflow, enter the version. A GitHub Action
-builds the archives and publishes the release.
+Before extracting, compare the archive's SHA-256 with its entry in
+`SHA256SUMS.txt`. For example, for v1.7.1 use
+`sha256sum fedora-setup-v1.7.1.tar.gz` on Linux or
+`Get-FileHash .\windows-setup-v1.7.1.zip -Algorithm SHA256` in PowerShell.
+Use the actual filename you downloaded.
+
+To publish a release, select **Actions > Release > Run workflow**, choose
+the branch and enter an unused version such as `v1.7.2`. Alternatively,
+tag the tested commit and push that tag. The workflow runs the checks
+before building and publishing all three archives and their checksums.
 
 ## Choose and preview a setup
 
@@ -49,7 +58,9 @@ On Windows use `-appsonly` for just the selected apps and prerequisites.
 ```
 
 ```bash
-bash fedora-setup.sh --preview --profile gaming --browsers
+bash fedora-setup.sh --export-config my-pc.json --profile gaming --x3d --browsers
+bash fedora-setup.sh --preview --profile custom
+
 bash cachyos-setup.sh --export-config my-pc.json --profile developer --rocm
 bash cachyos-setup.sh --config my-pc.json
 ```
@@ -205,7 +216,7 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--no-update` | Skip the full `dnf upgrade` at the start |
 | `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
 | `--no-gaming` | Skip gaming: 32-bit Mesa, Steam, GameMode, X3D helper, MangoHud, gamescope, Lutris, Heroic, ProtonUp-Qt, dlss-swapper (NVIDIA) |
-| `--x3d` | Add and check GameMode cache switching for supported two-CCD CPUs, including a passwordless sudo rule limited to two mode changes |
+| `--x3d` | Enable GameMode cache switching on supported two-CCD Ryzen X3D CPUs. Requires gaming and adds a passwordless sudo rule limited to two mode changes |
 | `--snapshots` | Create a Btrfs root snapshot before the main upgrade and configure the dnf hook |
 | `--no-tuning`, `--no-snapshots` | Compatibility flags. `--no-tuning` also rejects `--lan` |
 | `--check --eac` | Only check EAC Linux v2 prerequisites, without sudo |
@@ -248,7 +259,7 @@ bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--no-update` | Skip the full `pacman -Syu` at the start |
 | `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, GitHub CLI, Python with uv, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
 | `--no-gaming` | Skip gaming: 32-bit drivers, Steam, Proton-CachyOS, GameMode, X3D helper, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) |
-| `--x3d` | Add and check GameMode cache switching for supported two-CCD CPUs, including a passwordless sudo rule limited to two mode changes |
+| `--x3d` | Enable GameMode cache switching on supported two-CCD Ryzen X3D CPUs. Requires gaming and adds a passwordless sudo rule limited to two mode changes |
 | `--snapshots` | Snapshot Btrfs root before upgrading if Snapper is present. Otherwise ask before an uncovered upgrade. Install snap-pac for later transactions |
 | `--no-tuning`, `--no-snapshots` | Compatibility flags. `--no-tuning` also rejects `--lan` |
 | `--check --eac` | Only check EAC Linux v2 prerequisites, without sudo |
@@ -491,7 +502,9 @@ script links to the board's support page instead.
 
 ## Files the scripts create
 
-All three can export a local JSON file of selections. Keep the Windows
+All three can export a local JSON file of selections. On Linux, a saved
+`--x3d` selection still requires gaming. Preview it with
+`--preview --config my-pc.json` before applying it. Keep the Windows
 `backups/gaming-settings.json` for `-undotweaks` and the Linux
 `fedora-x3d-files.txt` or `cachyos-x3d-files.txt` for `--undo-x3d`.
 A successful restore removes its record. Edited X3D files require manual

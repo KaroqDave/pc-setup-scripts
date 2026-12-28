@@ -14,6 +14,8 @@ Profiles and maintenance
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
   or --config my-pc.json. Use Python 3 and a new filename in this folder.
+  To save X3D switching, add --profile gaming --x3d when exporting.
+  Review the saved choices with --preview --profile custom.
   --undo-x3d checks cachyos-x3d-files.txt and removes unchanged files
   created by --x3d. Keep the record. Review edited files manually.
   Reboot after undo. Other settings, apps, drivers and updates stay in place.

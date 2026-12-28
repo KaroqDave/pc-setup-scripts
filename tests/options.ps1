@@ -70,6 +70,13 @@ try {
     $first = (& $testScript -preview -profile custom 6>&1 | Out-String)
     $second = (& $testScript -preview -profile gaming -tweaks -armoury -firefox 6>&1 | Out-String)
     Expect ($first -eq $second) 'Saved options do not reproduce the original preview'
+    foreach ($preset in 'minimal','gaming','developer','workstation','default') {
+        $file = "$preset.json"
+        & $testScript -exportconfig $file -profile $preset
+        $direct = (& $testScript -preview -profile $preset 6>&1 | Out-String)
+        $saved = (& $testScript -preview -config $file 6>&1 | Out-String)
+        Expect ($saved -eq $direct) "Export changed the $preset preview"
+    }
     Reject { & $testScript -exportconfig my-pc.json }
     Reject { & $testScript -exportconfig windows-setup-resume.json }
     Reject { & $testScript -preview -config ../outside.json }

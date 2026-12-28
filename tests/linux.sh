@@ -342,18 +342,28 @@ for os in fedora cachyos; do
   printf '3\n3\np\nq\n' | bash "$tmp/run.sh" --menu > "$tmp/menu"
   grep -q 'MISSING .*Node.js' "$tmp/menu"
   [[ ! -e $tmp/$os-setup-guide.txt && ! -e $HOME/unexpected-sudo && ! -e $tmp/$os-x3d-files.txt ]]
-  bash "$tmp/run.sh" --export-config "$os.json" --profile gaming --python --no-update
-  plan --config "$os.json"
-  cp "$tmp/plan" "$tmp/first"
-  plan --profile gaming --python --no-update
-  cmp "$tmp/first" "$tmp/plan"
-  cp "$tmp/$os.json" "$tmp/my-pc.json"
-  plan --profile custom
-  cmp "$tmp/first" "$tmp/plan"
+  for profile in gaming minimal developer workstation default; do
+    choices=(--profile "$profile")
+    if [[ $profile == gaming ]]; then choices+=(--x3d --python --no-update); fi
+    file="$os-$profile.json"
+    bash "$tmp/run.sh" --export-config "$file" "${choices[@]}"
+    plan "${choices[@]}"
+    cp "$tmp/plan" "$tmp/first"
+    plan --config "$file"
+    cmp "$tmp/first" "$tmp/plan"
+    if [[ $profile == gaming ]]; then
+      grep -q 'Will check X3D support' "$tmp/plan"
+      if plan --config "$file" --no-gaming; then exit 1; fi
+    fi
+    cp "$tmp/$file" "$tmp/my-pc.json"
+    plan --profile custom
+    cmp "$tmp/first" "$tmp/plan"
+  done
   if plan --check || plan --no-dev --python || plan --drivers-only --steam ||
      plan --no-gaming --heroic || plan --profile unknown || plan --apps-only ||
      plan --config ../outside.json || plan --export-config bad.json; then exit 1; fi
-  for bad in '{' '{}' '{"profile":"gaming","options":["--undo-eac"]}' \
+  for bad in '{"profile":"gaming","options":["--x3d;echo bad"]}' \
+      '{' '{}' '{"profile":"gaming","options":["--undo-eac"]}' \
       '{"profile":"gaming","options":["--check"]}' '{"profile":"minimal","options":["--unknown"]}' \
       '{"profile":"gaming","profile":"default","options":[]}' '{"profile":"minimal","options":["--node;echo bad"]}'; do
     echo "$bad" > "$tmp/bad.json"

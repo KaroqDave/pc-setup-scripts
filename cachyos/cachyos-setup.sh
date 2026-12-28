@@ -23,7 +23,7 @@
 #   --no-gaming     skip gaming tools and 32-bit graphics packages
 #   --eac           only check CachyOS EAC v2 prerequisites (read-only)
 #   --check --eac   only check EAC Linux v2 on the current boot
-#   --x3d           opt into GameMode hooks on supported two-CCD Ryzen CPUs
+#   --x3d           enable GameMode hooks on two-CCD Ryzen X3D (requires gaming)
 #   --snapshots     opt into Snapper transaction snapshots on Btrfs root
 #   --no-snapshots  keep snapshots off (default)
 #   --no-tuning     compatibility flag, also disallows --lan
@@ -196,7 +196,7 @@ if obj["profile"] not in ("default","minimal","developer","gaming","workstation"
     sys.exit("Unknown profile.")
 print(obj["profile"])
 for opt in obj["options"]:
-    if type(opt) != str or not re.fullmatch(r"--[a-z-]+|--lan=[0-9./]+", opt):
+    if type(opt) != str or not re.fullmatch(r"--[a-z][a-z0-9-]*|--lan=[0-9./]+", opt):
         sys.exit("Invalid option.")
     print(opt)
 PYCFG
@@ -1089,6 +1089,8 @@ Profiles and maintenance
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
   or --config my-pc.json. Use Python 3 and a new filename in this folder.
+  To save X3D switching, add --profile gaming --x3d when exporting.
+  Review the saved choices with --preview --profile custom.
   --undo-x3d checks cachyos-x3d-files.txt and removes unchanged files
   created by --x3d. Keep the record. Review edited files manually.
   Reboot after undo. Other settings, apps, drivers and updates stay in place.
