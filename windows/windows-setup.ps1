@@ -27,6 +27,8 @@ Double-click windows-setup.cmd for a menu. Explicit flags skip it.
   -undotweaks  restore backed-up gaming settings
   -chipsetonly -gpuonly -boardonly -bluetoothonly   pick one driver task
   -nochipset -noboard -nobase -noaura   skip individual components
+  -nosteam -nobattlenet -noruntimes -nosevenzip -noepic -noea -noubisoft
+  -nogog -noobs -nohwinfo -novscode -nocursor -noaitools   exclude group apps
   -steam -battlenet -epic -ea -ubisoft -gog -discord -obs -vlc
   -runtimes -sevenzip -vscode -cursor -aitools   select individual installs
 Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
@@ -66,6 +68,9 @@ param(
   [switch]$undotweaks,
   [string]$profile, [string]$config, [string]$exportconfig,
   [switch]$nobase,
+  [switch]$nosteam, [switch]$nobattlenet, [switch]$noruntimes, [switch]$nosevenzip,
+  [switch]$noepic, [switch]$noea, [switch]$noubisoft, [switch]$nogog,
+  [switch]$noobs, [switch]$nohwinfo, [switch]$novscode, [switch]$nocursor, [switch]$noaitools,
   [switch]$noaura,
   [switch]$nochipset,
   [switch]$noboard,
@@ -134,6 +139,8 @@ function Get-SetupSwitches {
     'riot','other','dev','all','nobase','noaura','nochipset','noboard','chipsetonly','gpuonly'
     'boardonly','bluetoothonly','steam','battlenet','epic','ea','ubisoft','gog','discord','obs'
     'vlc','runtimes','vscode','cursor','aitools','sevenzip'
+    'nosteam','nobattlenet','noruntimes','nosevenzip','noepic','noea','noubisoft','nogog'
+    'noobs','nohwinfo','novscode','nocursor','noaitools'
   )
 }
 
@@ -218,6 +225,18 @@ function Resolve-SetupOptions($preset, $file, $explicitFlags) {
     $keys = @($keys | Where-Object { $_ -notin 'runtimes','sevenzip','steam','battlenet' })
   }
   $keys = @(($keys + $data.flags) | Where-Object { $_ -notin $data.omit })
+  # A group can select an app without its individual flag. Preserve exclusions
+  # as ordinary switches so export, elevation and sign-in use the same selection.
+  foreach ($app in 'steam','battlenet','runtimes','sevenzip','epic','ea','ubisoft','gog','obs','hwinfo','vscode','cursor','aitools') {
+    $exclude = "no$app"
+    if ($app -in $explicitFlags) {
+      if ($exclude -in $explicitFlags) { throw "Choose either -$app or -$exclude." }
+      $keys = @($keys | Where-Object { $_ -ne $exclude })
+    } elseif ($app -in $data.omit -or $exclude -in $explicitFlags -or $exclude -in $keys) {
+      $keys = @($keys | Where-Object { $_ -ne $app })
+      if ($app -in $data.omit) { $keys += $exclude }
+    }
+  }
   $keys += @($explicitFlags)
   foreach ($key in $keys) {
     if ($key -notin (Get-SetupSwitches)) { throw 'Unknown setup selection.' }
@@ -529,7 +548,7 @@ $Apps = @(
   @{ Group = 'tuning'; Name = 'RivaTuner Statistics Server (Afterburner overlay)'; Id = 'Guru3D.RTSS' }
   @{ Group = 'lghub';  Name = 'Logitech G HUB';      Id = 'Logitech.GHUB'
      Path = "$env:ProgramFiles\LGHUB\lghub.exe"; Interactive = $true }
-  @{ Group = 'hwinfo'; Name = 'HWiNFO';              Id = 'REALiX.HWiNFO' }
+  @{ Group = 'hwinfo'; Name = 'HWiNFO'; Pick = 'hwinfo'; Id = 'REALiX.HWiNFO' }
   @{ Group = 'tuning'; Name = 'CPU-Z';               Id = 'CPUID.CPU-Z' }
   @{ Group = 'tuning'; Name = 'GPU-Z';               Id = 'TechPowerUp.GPU-Z' }
 
@@ -1443,7 +1462,10 @@ function Test-AppUpdate($app) {
 }
 function Get-SelectedApps {
   $flags = $SetupOptions -split ' '
-  $Apps | Where-Object { $AppGroups[$_.Group].On -or ($_.Pick -and "-$($_.Pick)" -in $flags) }
+  $Apps | Where-Object {
+    ($AppGroups[$_.Group].On -or ($_.Pick -and "-$($_.Pick)" -in $flags)) -and
+      (-not $_.Pick -or "-no$($_.Pick)" -notin $flags)
+  }
 }
 
 # Gaming settings ------------------------------------------------------------
@@ -1861,8 +1883,14 @@ function Report([switch]$BeforeSetup) {
             Unverified "AMD Software: Adrenalin Edition (installed, version not readable$(if ($nv) { "; newest: $nv" }))"
           } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
         }
-        'Intel' { AppRow @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true }
-        default { Note 'No graphics card found' }
+        'Intel' {
+          AppRow @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true
+          if ($gpuonly -or $driversonly) { Unverified 'Verify the graphics driver in Intel Driver & Support Assistant.' }
+        }
+        default {
+          if ($gpuonly -or $driversonly) { Unverified 'No graphics card found. Check Device Manager.' }
+          else { Note 'No graphics card found' }
+        }
       }
     }
     if (-not $nochipset) {
@@ -1875,6 +1903,7 @@ function Report([switch]$BeforeSetup) {
         Compare-Version 'AMD chipset driver' (Get-AmdChipsetInstalled) $(if ($new) { $new.Version })
       } else {
         AppRow @{ Name = 'Intel Driver & Support Assistant (chipset)'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true
+        if ($chipsetonly -or $driversonly) { Unverified 'Verify the chipset driver on the board support page.' }
       }
     }
     if (-not $noboard) {
@@ -1883,6 +1912,10 @@ function Report([switch]$BeforeSetup) {
         else {
           Write-Host '    (comparing the ASUS driver list with the drivers of this PC)'
           $st = @(Get-AsusStatus)
+          if (($boardonly -or $bluetoothonly -or $driversonly) -and
+              -not @($st | Where-Object { $_.Status -notin 'catalog','notpc' }).Count) {
+            Unverified 'No matching mainboard driver could be verified. Check the ASUS support page.'
+          }
           foreach ($s in $st) {
             $name = "ASUS $($s.Package.Category): $($s.Package.Short)"
             switch ($s.Status) {
@@ -1908,7 +1941,9 @@ function Report([switch]$BeforeSetup) {
           if ($notPc) { Note "$notPc ASUS package(s) are for hardware this PC doesn't have" }
         }
       } else {
-        Note "Mainboard drivers: not automated for $((Get-Board).Maker), see the support link below"
+        $message = "Mainboard drivers: not automated for $($b.Maker), see the support link below"
+        if ($boardonly -or $bluetoothonly -or $driversonly) { Unverified $message }
+        else { Note $message }
       }
     }
   }
@@ -2054,6 +2089,9 @@ Profiles and maintenance
   -exportconfig my-pc.json saves options only. Use -config my-pc.json or
   -profile custom to reuse them. Choose a new filename in this folder.
   Resuming after sign-in uses the original switches even if the file changes.
+  Set individual apps to false in applications to exclude them from groups.
+  For example, -dev -nocursor skips Cursor. An explicit -cursor overrides a
+  saved exclusion. Driver-only checks return 1 for unverified hardware.
   -appsonly accepts individual choices such as -steam -battlenet -epic -ea
   -ubisoft -gog -discord -obs -vlc -runtimes -sevenzip -vscode -cursor
   -aitools. Use -nobase to skip base apps or -noaura to omit the RGB plugin.
@@ -3574,7 +3612,7 @@ function Install-NvidiaDriver {
 
 function Get-NvidiaExtractor {
   $path = "$env:ProgramFiles\7-Zip\7z.exe"
-  if (-not $noapps -and (-not $nobase -or $sevenzip) -and -not (Test-Path -LiteralPath $path)) {
+  if (-not $noapps -and -not $nosevenzip -and (-not $nobase -or $sevenzip) -and -not (Test-Path -LiteralPath $path)) {
     Install-App ($Apps | Where-Object { $_.Id -eq '7zip.7zip' })
   }
   if (Test-Path -LiteralPath $path) { return $path }

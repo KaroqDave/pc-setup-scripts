@@ -10,6 +10,7 @@ Profiles and maintenance
   --steam --heroic or --browsers (Firefox and Chromium).
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
+  --check --apps-only --steam also verifies 32-bit graphics libraries.
   --preview prints a plan without sudo or installation. --health displays
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom

@@ -100,7 +100,11 @@ def manifest(package):
                                   encoding='utf-8-sig', timeout=45)
     fields = dict(re.findall(r'(?m)^(PackageIdentifier|ManifestType|PackageVersion):[ \t]*(.+)$', raw))
     def field(name):
-        return fields.get(name, '').strip().strip("\"'")
+        # These three fields are single tokens. YAML permits trailing comments.
+        value = re.split(r'[ \t]+#', fields.get(name, '').strip(), maxsplit=1)[0]
+        if len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]:
+            return value[1:-1]
+        return value
     if (field('PackageIdentifier') != package or field('PackageVersion') != version
             or field('ManifestType') not in ('version', 'singleton')):
         raise ValueError('Unexpected WinGet manifest identity, version or type')

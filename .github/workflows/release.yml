@@ -1,6 +1,6 @@
 # Builds the download archives and publishes a GitHub release for every
 # version tag. To release, either:
-#   git tag v1.2.0 && git push origin v1.2.0
+#   git tag v1.7.3 && git push origin v1.7.3
 # or, from any browser/the GitHub app: Actions > Release > Run workflow, enter
 # the version. That tags the latest commit on the chosen branch and releases it.
 name: Release
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, e.g. v1.2.0'
+        description: 'Version to release, e.g. v1.7.3'
         required: true
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             v="$INPUT_VERSION"
             if ! [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Version must look like v1.2.0 (got: $v)" >&2; exit 1
+              echo "Version must look like v1.7.3 (got: $v)" >&2; exit 1
             fi
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$v" >/dev/null 2>&1; then
               echo "Tag $v already exists" >&2; exit 1
@@ -63,7 +63,8 @@ jobs:
           done
 
           # Windows: zip, the format Windows opens without extra tools.
-          cp -r windows "dist/windows-setup-$v"
+          mkdir "dist/windows-setup-$v"
+          cp windows/{README.txt,windows-setup.cmd,windows-setup.ps1,windows-diagnostics.ps1} "dist/windows-setup-$v/"
           (cd dist && zip -qr "windows-setup-$v.zip" "windows-setup-$v")
 
           # Fail the release if the Windows files lost their CRLF line endings.
@@ -75,6 +76,9 @@ jobs:
           (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
           rm -rf "dist/fedora-setup-$v" "dist/cachyos-setup-$v" "dist/windows-setup-$v"
           ls -l dist
+
+      - name: Verify checksums and test extracted downloads
+        run: bash tests/release.sh "$VERSION"
 
       - name: Publish release
         env:

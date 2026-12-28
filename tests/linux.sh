@@ -217,6 +217,7 @@ if [[ -n ${NV_FIXTURE:-} ]]; then
   esac
 fi
 [[ ${READY:-} == yes ]] || exit 1
+if [[ -n ${MISSING_PKG:-} && " $* " == *" $MISSING_PKG "* ]]; then exit 1; fi
 [[ $* != '-q ffmpeg-free' ]] || exit 1
 if [[ $* == *--show-runtime* ]]; then echo org.freedesktop.Platform/x86_64/25.08; fi
 STUB
@@ -287,6 +288,22 @@ for os in fedora cachyos; do
   [[ ! -e $tmp/$os-setup-guide.txt ]]
   if bash "$tmp/run.sh" --diagnostics --check; then exit 1; fi
   plan() { bash "$tmp/run.sh" --preview "$@" > "$tmp/plan"; }
+  check_steam() {
+    local pkg
+    READY=yes bash "$tmp/run.sh" --check --apps-only --steam > "$tmp/report"
+    grep -q 'OK .*32-bit.*Steam' "$tmp/report"
+    for pkg in "$@"; do
+      if READY=yes MISSING_PKG="$pkg" bash "$tmp/run.sh" --check --apps-only --steam > "$tmp/report"; then
+        echo "Steam reported ready without $pkg" >&2
+        exit 1
+      fi
+      grep -q 'MISSING .*Steam' "$tmp/report"
+      READY=yes MISSING_PKG="$pkg" plan --apps-only --steam
+      grep -q 'MISSING .*Steam' "$tmp/plan"
+    done
+  }
+  if [[ $os == fedora ]]; then check_steam mesa-dri-drivers.i686 mesa-vulkan-drivers.i686 steam-devices
+  else check_steam lib32-mesa lib32-vulkan-radeon; fi
   # A mixed system must verify the right GPU, driver and PCI binding.
   nv="$tmp/pci/devices/0000:01:00.0"
   mkdir -p "$nv" "$tmp/module/nvidia" "$tmp/module/nvidia_drm/parameters"
@@ -297,6 +314,8 @@ for os in fedora cachyos; do
   echo Y > "$tmp/module/nvidia_drm/parameters/modeset"
   ln -sfn ../../drivers/nvidia "$nv/driver"
   export NV_FIXTURE=610.20 NV_CARD_NAME='GB202 [GeForce RTX 5090]'
+  if [[ $os == fedora ]]; then check_steam xorg-x11-drv-nvidia-libs.i686
+  else check_steam lib32-nvidia-utils; fi
   bash "$tmp/run.sh" --health > "$tmp/report"
   grep -q 'OK .*bound to nvidia' "$tmp/report"
   grep -q 'OK .*RTX 5090, 610.20, 32607 MiB, 41 C' "$tmp/report"

@@ -21,6 +21,9 @@ Profiles and maintenance
   -exportconfig my-pc.json saves options only. Use -config my-pc.json or
   -profile custom to reuse them. Choose a new filename in this folder.
   Resuming after sign-in uses the original switches even if the file changes.
+  Set individual apps to false in applications to exclude them from groups.
+  For example, -dev -nocursor skips Cursor. An explicit -cursor overrides a
+  saved exclusion. Driver-only checks return 1 for unverified hardware.
   -appsonly accepts individual choices such as -steam -battlenet -epic -ea
   -ubisoft -gog -discord -obs -vlc -runtimes -sevenzip -vscode -cursor
   -aitools. Use -nobase to skip base apps or -noaura to omit the RGB plugin.

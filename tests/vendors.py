@@ -57,6 +57,13 @@ class VendorChecks(unittest.TestCase):
         request.side_effect = [entries, valid]
         audit.manifest('Example.C++')
         self.assertTrue(request.call_args.args[0][2].endswith('/e/Example/C%2B%2B/1.0/Example.C%2B%2B.yaml'))
+        commented = valid.replace('Example.C++', 'Example.C++    # example ID').replace('1.0', '"1.0"  # version')
+        request.side_effect = [entries, commented]
+        audit.manifest('Example.C++')
+        for wrong in ('1.1', '1.0#bad'):
+            request.side_effect = [entries, commented.replace('1.0', wrong)]
+            with self.assertRaisesRegex(ValueError, 'version'):
+                audit.manifest('Example.C++')
         for missing in ('[]', '[{"type":"dir","name":"Preview"}]'):
             request.side_effect = [missing]
             with self.assertRaisesRegex(ValueError, 'No published'):

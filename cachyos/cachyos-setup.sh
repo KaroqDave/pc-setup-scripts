@@ -38,7 +38,7 @@
 #   --preview       plan only, no sudo, updates, installs or guide
 #   --health        hardware overview with NVIDIA runtime verification
 #   --drivers-only  essential driver stack without system upgrade or apps
-#   --apps-only     selected apps without full upgrade or driver setup
+#   --apps-only     apps and dependencies only, including Steam graphics libs
 #   --dev-core --python --node --rust --editors --ai-tools --containers
 #   --rocm          AMD compute runtime (separate from new profiles)
 #   --steam --heroic --browsers  individual launchers or Firefox + Chromium
@@ -914,7 +914,6 @@ report() {
         done < <(kernels)
         item "CUDA and OpenCL" pkg_ok nvidia-utils opencl-nvidia
         item "Vulkan diagnostic tools" pkg_ok vulkan-tools
-        if $STEAM; then item "32-bit libraries" pkg_ok lib32-nvidia-utils; fi
         item "Video acceleration (VA-API)" pkg_ok libva-nvidia-driver
         if ! $ONLY_DRIVERS && flatpak_apps; then
           item "Flatpak GL runtime matches the driver" gl_flatpak GL
@@ -933,19 +932,16 @@ report() {
         item "Mesa OpenGL" pkg_ok mesa
         item "Vulkan diagnostic tools" pkg_ok vulkan-tools
         item "Vulkan driver (RADV)" pkg_ok vulkan-radeon
-        if $STEAM; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
         item "Video acceleration (VA-API)" pkg_ok libva-mesa-driver
         ;;
       intel)
         group "Intel graphics (Mesa $(pkg_ver mesa))"
         item "Vulkan driver (ANV)" pkg_ok vulkan-intel
-        if $STEAM; then item "32-bit Mesa and Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
         item "Video acceleration (VA-API)" pkg_ok intel-media-driver
         ;;
       *)
         group "Graphics"
         row INFO "No NVIDIA, AMD or Intel graphics found: Mesa is used as it is"
-        if $STEAM; then item "Mesa and software Vulkan for Steam" pkg_ok "${STEAM_GPU[@]}"; fi
         ;;
     esac
   fi
@@ -996,6 +992,7 @@ report() {
 
   if $STEAM; then
     item "Steam" pkg_ok steam
+    item "32-bit graphics libraries for Steam" pkg_ok "${STEAM_GPU[@]}"
   fi
   if $HEROIC; then
     item "Heroic" app_ok com.heroicgameslauncher.hgl heroic-games-launcher heroic-games-launcher-bin
@@ -1085,6 +1082,7 @@ Profiles and maintenance
   --steam --heroic or --browsers (Firefox and Chromium).
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
+  --check --apps-only --steam also verifies 32-bit graphics libraries.
   --preview prints a plan without sudo or installation. --health displays
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
@@ -2023,7 +2021,7 @@ if $AI_TOOLS; then
     step "Installing OpenCode"
     if pkg_avail opencode; then need_pkgs opencode
     else verified_installer https://opencode.ai/install \
-      63662e2a1afe320ec3eda1a52b3ce9dad20af7fe6eb8a5779da8eb3878298f5e bash || MANUAL=true
+      46db1938207f40fa82c49e5c3ea55e774e3fc684eda4f0567a3e8b4ee036397b bash || MANUAL=true
     fi
   fi
   if have codex; then

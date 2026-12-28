@@ -86,6 +86,7 @@ try {
     Reject { & $testScript -preview -boardonly -chipsetonly }
     Reject { & $testScript -preview -bluetoothonly -appsonly }
     Reject { & $testScript -preview -profile invalid }
+    Reject { & $testScript -preview -cursor -nocursor }
     $path = Join-Path $root 'my-pc.json'
     foreach ($bad in '{','{}','{"profile":"gaming","profile":"developer"}','{"options":["resume"]}',
         '{"options":["-dev"]}','{"applications":{"firefox":"true"}}','{"drivers":{"command":true}}',
@@ -96,7 +97,20 @@ try {
     [IO.File]::WriteAllText($path,'{"profile":"gaming","windowsUpdate":false,"drivers":{"graphics":false,"motherboard":false},"applications":{"firefox":true,"chrome":false,"corsairAura":false,"steam":false},"gamingTweaks":true,"development":false,"dualBoot":false}')
     $custom = (& $testScript -preview -config .\my-pc.json -chrome 6>&1 | Out-String)
     Expect ($custom -match '-noaura' -and $custom -match '-nogpu' -and $custom -match 'Google Chrome' -and
-        $custom -match 'Firefox' -and $custom -notmatch 'Steam|GitHub CLI|offline') $custom
+        $custom -match 'Firefox' -and $custom -notmatch 'INSTALL +Steam|GitHub CLI|offline') $custom
+    [IO.File]::WriteAllText($path,'{"profile":"developer","applications":{"vscode":false,"cursor":false,"aiTools":false}}')
+    $limited = (& $testScript -preview -profile custom 6>&1 | Out-String)
+    Expect ($limited -match 'INSTALL +GitHub CLI' -and $limited -notmatch 'INSTALL +(VS Code|Cursor|Codex CLI|Claude Code|OpenCode)') $limited
+    & $testScript -exportconfig limited.json -profile custom
+    Expect ((& $testScript -preview -config limited.json 6>&1 | Out-String) -eq $limited) 'Lost exclusions on export'
+    $override = (& $testScript -preview -config limited.json -cursor 6>&1 | Out-String)
+    Expect ($override -match 'INSTALL +Cursor' -and $override -notmatch 'INSTALL +VS Code') $override
+    [IO.File]::WriteAllText($path,'{"profile":"default","applications":{"steam":false,"sevenzip":false}}')
+    $base = (& $testScript -preview -profile custom 6>&1 | Out-String)
+    Expect ($base -match 'INSTALL +Battle.net' -and $base -notmatch 'INSTALL +(Steam|7-Zip)') $base
+    [IO.File]::WriteAllText($path,'{"profile":"default","options":["all"],"applications":{"epic":false,"obs":false,"hwinfo":false}}')
+    $groups = (& $testScript -preview -profile custom 6>&1 | Out-String)
+    Expect ($groups -match 'INSTALL +EA app' -and $groups -notmatch 'INSTALL +(Epic Games|OBS Studio|HWiNFO)') $groups
     $result = (& $testScript -preview -appsonly -ea -vscode -cursor -aitools 6>&1 | Out-String)
     Expect ($result -match 'EA app' -and $result -match 'VS Code' -and $result -match 'Codex CLI' -and $result -notmatch 'GitHub CLI') $result
     foreach ($flag in 'chipsetonly','gpuonly','boardonly','bluetoothonly') {
@@ -108,6 +122,24 @@ try {
         Expect (($result -match 'No graphics card found') -eq ($flag -eq 'gpuonly')) $result
         Expect ($result -notmatch 'Steam|offline') $result
     }
+
+    $gpuCheck = (& $testScript -check -gpuonly 6>&1 | Out-String)
+    Expect ($LASTEXITCODE -eq 1 -and $gpuCheck -match 'check +No graphics card') $gpuCheck
+    [IO.File]::WriteAllText($testScript, $text.Replace("Maker='ASUS'", "Maker='MSI'"))
+    $boardCheck = (& $testScript -check -boardonly 6>&1 | Out-String)
+    Expect ($LASTEXITCODE -eq 1 -and $boardCheck -match 'check +Mainboard drivers') $boardCheck
+
+    $boardFixture = $text.Replace('function Get-AsusPackages { @() }', 'function Get-AsusPackages { @(1) }')
+    $boardFixture = $boardFixture.Replace('# --- Modes without changes', @'
+function Get-AsusStatus { @{Status='ok'; Have='1.0'; Package=@{Category='LAN'; Short='fixture'}} }
+# --- Modes without changes
+'@)
+    [IO.File]::WriteAllText($testScript, $boardFixture)
+    $verified = (& $testScript -check -boardonly 6>&1 | Out-String)
+    Expect ($LASTEXITCODE -eq 0 -and $verified -match 'OK +ASUS LAN') $verified
+    [IO.File]::WriteAllText($testScript, $boardFixture.Replace("Status='ok'", "Status='notpc'"))
+    $unmatched = (& $testScript -check -boardonly 6>&1 | Out-String)
+    Expect ($LASTEXITCODE -eq 1 -and $unmatched -match 'No matching mainboard') $unmatched
 
     $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
     foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {

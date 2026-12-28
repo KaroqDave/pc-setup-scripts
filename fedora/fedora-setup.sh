@@ -36,7 +36,7 @@
 #   --preview       plan only, no sudo, updates, installs or guide
 #   --health        hardware overview with NVIDIA runtime verification
 #   --drivers-only  essential driver stack without system upgrade or apps
-#   --apps-only     selected apps without full upgrade or driver setup
+#   --apps-only     apps and dependencies only, including Steam graphics libs
 #   --dev-core --python --node --rust --editors --ai-tools --containers
 #   --rocm          AMD compute runtime (separate from new profiles)
 #   --steam --heroic --browsers  individual launchers or Firefox + Chromium
@@ -417,6 +417,8 @@ detect_gpu() {
   esac
 }
 GPU="$(detect_gpu)"
+STEAM_GPU=(mesa-dri-drivers.i686 mesa-vulkan-drivers.i686)
+if [[ $GPU == nvidia ]]; then STEAM_GPU=(xorg-x11-drv-nvidia-libs.i686); fi
 case $GPU in
   nvidia) GPU_LABEL="NVIDIA (${NVIDIA_PCI[*]})" ;;
   amd)
@@ -975,7 +977,6 @@ report() {
         item "Matching module for the newest kernel" kmod_for_newest
         item "CUDA runtime" rpm -q xorg-x11-drv-nvidia-cuda
         item "Vulkan diagnostic tools" rpm -q vulkan-tools
-        if $STEAM; then item "32-bit libraries" rpm -q xorg-x11-drv-nvidia-libs.i686; fi
         if $CODECS; then item "Video acceleration (VA-API)" rpm -q libva-nvidia-driver.x86_64; fi
         if $HEROIC; then
           item "Flatpak GL runtime matches the driver" gl_flatpak GL
@@ -993,13 +994,11 @@ report() {
         item "Vulkan diagnostic tools" rpm -q vulkan-tools
         item "GPU firmware" rpm -q amd-gpu-firmware
         item "Vulkan driver (RADV)" rpm -q mesa-vulkan-drivers.x86_64
-        if $STEAM; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
         if $CODECS; then item "Video acceleration with full codecs (VA-API)" rpm -q "${VA_PACKAGES[@]}"; fi
         ;;
       *)
         group "Graphics"
         row INFO "No NVIDIA or AMD card found: Fedora's Mesa driver is used as it is"
-        if $STEAM; then item "32-bit Mesa for Steam" rpm -q mesa-dri-drivers.i686 mesa-vulkan-drivers.i686; fi
         ;;
     esac
   fi
@@ -1048,6 +1047,8 @@ report() {
 
   if $STEAM; then
     item "Steam" rpm -q steam
+    item "Steam device rules" rpm -q steam-devices
+    item "32-bit graphics libraries for Steam" rpm -q "${STEAM_GPU[@]}"
   fi
   if $HEROIC; then
     item "Heroic" flatpak info com.heroicgameslauncher.hgl
@@ -1128,6 +1129,7 @@ Profiles and maintenance
   --steam --heroic or --browsers (Firefox and Chromium).
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
+  --check --apps-only --steam also verifies 32-bit graphics libraries.
   --preview prints a plan without sudo or installation. --health displays
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
@@ -2075,7 +2077,7 @@ if $AI_TOOLS; then
   else
     step "Installing OpenCode"
     verified_installer https://opencode.ai/install \
-      63662e2a1afe320ec3eda1a52b3ce9dad20af7fe6eb8a5779da8eb3878298f5e bash || MANUAL=true
+      46db1938207f40fa82c49e5c3ea55e774e3fc684eda4f0567a3e8b4ee036397b bash || MANUAL=true
   fi
 
   # 8b. Codex CLI (OpenAI, terminal) -----------------------------------------
@@ -2091,10 +2093,7 @@ fi
 # 9. Gaming (optional) -----------------------------------------------------
 if $STEAM; then
   step "Installing Steam and graphics libraries"
-  # 32-bit graphics libraries for Steam and older games.
-  if [[ $GPU == nvidia ]]; then GPU32=(xorg-x11-drv-nvidia-libs.i686)
-  else GPU32=(mesa-dri-drivers.i686 mesa-vulkan-drivers.i686); fi
-  need_pkgs steam steam-devices "${GPU32[@]}"
+  need_pkgs steam steam-devices "${STEAM_GPU[@]}"
 fi
 if $GAMING; then
   step "Installing gaming tools"

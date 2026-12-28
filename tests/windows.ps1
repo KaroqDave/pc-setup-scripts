@@ -1017,9 +1017,11 @@ function Test-ResumeLifecycle {
     $localName = [IO.Path]::GetRandomFileName() + '.json'
     $localFile = Join-Path $ConfigRoot $localName
     try {
-        [IO.File]::WriteAllText($localFile,'{"profile":"gaming","applications":{"firefox":true},"gamingTweaks":true}')
+        [IO.File]::WriteAllText($localFile,'{"profile":"workstation","applications":{"firefox":true,"cursor":false},"gamingTweaks":true}')
         $SetupOptions = & $optionsBlock -config $localName -norestart
         Assert-Equal ($SetupOptions -match '-steam') $true
+        Assert-Equal ($SetupOptions -match '-nocursor') $true
+        Assert-Equal ((Get-ResumeArguments) -match '-nocursor') $true
         Assert-Equal ($SetupOptions -match '-config') $false
         Assert-Equal ($SetupOptions -match '-tweaks') $true
     } finally { [IO.File]::Delete($localFile) }
@@ -1433,6 +1435,9 @@ function Test-NetworkAndExtractor {
     function Install-App { throw 'Unexpected app install' }
     $noapps = $true
     $available = $false
+    Assert-Equal (Get-NvidiaExtractor) $null
+    $noapps = $false
+    $nosevenzip = $true
     Assert-Equal (Get-NvidiaExtractor) $null
     $available = $true
     Assert-Equal ((Get-NvidiaExtractor) -like '*7z.exe') $true
