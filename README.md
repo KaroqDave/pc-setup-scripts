@@ -555,7 +555,9 @@ runs the help command from each archive.
 The **Vendor checks** workflow runs every Monday at 06:17 UTC or manually
 from Actions. It checks pinned downloads, fallback executable signatures
 and publishers, exact WinGet manifest IDs and versions, and the Samsung
-and Corsair catalogs. It tries the rendered Corsair page as well.
+and Corsair catalogs. It searches Corsair's public downloads catalog for
+the ASUS Aura Sync memory plugin and compares the latest listed version
+with the pinned ZIP. A newer version fails the check for review.
 It exercises the Windows driver parsers against AMD, ASUS and NVIDIA using sample hardware. Dynamic catalogs can
 require manual version checks. Review failures before changing a pin. The
 workflow never runs the downloaded installers or updates checksums.

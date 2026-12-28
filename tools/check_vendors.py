@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote
+from urllib.parse import quote, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,12 +40,13 @@ def inventory():
     return pins, pages, fallback, packages
 
 
-def fetch(url, dest):
+def fetch(url, dest, headers=()):
     # curl enforces HTTPS across all redirects. Nothing is piped into a shell.
+    header_args = [arg for header in headers for arg in ('--header', header)]
     subprocess.run(['curl', '-q', '--proto', '=https', '--proto-redir', '=https',
                     '--fail', '--silent', '--show-error', '--location',
                     '--retry', '2', '--connect-timeout', '12', '--max-time', '180',
-                    '--max-filesize', '536870912', '--output', str(dest), '--', url], check=True)
+                    '--max-filesize', '536870912', '--output', str(dest), *header_args, '--', url], check=True)
     if not dest.stat().st_size:
         raise ValueError('Empty download')
 
@@ -60,26 +61,69 @@ def pinned(url, expected, dest):
         raise ValueError(f'Checksum changed. Review the vendor release. Observed SHA-256 {digest.hexdigest()}')
 
 
-def version_status(page, url, pattern):
-    versions = re.findall(pattern, page, re.I)
+def corsair_plugin_version(item, pattern):
+    filename = urlsplit(item.get('url') or '').path.rsplit('/', 1)[-1]
+    match = re.fullmatch(pattern, filename, re.I)
+    if not match and (item.get('title') or '').casefold() != 'corsair rgb memory plugin for asus aura sync':
+        return None
+    version = (item.get('version') or '').strip().lstrip('vV')
+    if match:
+        if version and version != match[1]:
+            raise ValueError('Corsair plugin version disagrees with its ZIP filename')
+        version = match[1]
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', version):
+        raise ValueError('Invalid Corsair Aura Sync plugin version')
+    return version
+
+
+def corsair_versions(dest, pattern):
+    # The public downloads page shows only the first six items before a search.
+    # Use its read-only search and storefront headers, without a browser session.
+    headers = ('x-pylot-backend: corsair', 'Store: default', 'x-pylot-query: downloads',
+               'locale: en', 'region: US')
+    versions = []
+    for page in range(1, 11):
+        query = ('query downloads{downloads(keywordSearch:"Aura",page:"download",'
+                 f'pageSize:25,currentPage:{page})'
+                 '{items{title url version} page_info{current_page total_pages}}}')
+        endpoint = 'https://www.corsair.com/graphql?' + urlencode({
+            'query': query, 'operationName': 'downloads', 'locale': 'en-US',
+        })
+        fetch(endpoint, dest, headers)
+        response = json.loads(dest.read_bytes())
+        try:
+            catalog = response['data']['downloads']
+            info = catalog['page_info']
+            items = catalog['items']
+            if (response.get('errors') or info['current_page'] != page
+                    or not isinstance(info['total_pages'], int) or not isinstance(items, list)):
+                raise ValueError('Incomplete Corsair download results')
+            for item in items:
+                version = corsair_plugin_version(item, pattern)
+                if version:
+                    versions.append(version)
+            if page >= info['total_pages']:
+                return versions
+        except (KeyError, TypeError, AttributeError) as error:
+            raise ValueError('Invalid Corsair downloads response') from error
+    raise ValueError('Too many pages in Corsair Aura search')
+
+
+def catalog_status(page, url, pattern, dest):
+    if urlsplit(page).hostname == 'www.corsair.com':
+        versions = corsair_versions(dest, pattern)
+    else:
+        fetch(page, dest)
+        versions = re.findall(pattern, dest.read_text(errors='replace'), re.I)
     if not versions:
         return 'Version unavailable in the catalog. Check the interactive catalog manually.'
+
     def number(v):
         return tuple(map(int, v.split('.')))
     latest = max(versions, key=number)
     if number(latest) > number(re.search(pattern, url, re.I)[1]):
         raise ValueError(f'New installer version {latest} available')
-    return 'No newer version listed'
-
-
-def catalog_status(page, url, pattern, text):
-    # The Corsair product list is rendered in the browser. The workflow
-    # captures only the public page in a separate step without a GitHub token.
-    if 'www.corsair.com/' in page and os.getenv('CORSAIR_DOM'):
-        dom = Path(os.environ['CORSAIR_DOM'])
-        if dom.is_file():
-            text += '\n' + dom.read_text(errors='replace')
-    return version_status(text, url, pattern)
+    return f'Latest listed version {latest}'
 
 
 def manifest(package):
@@ -125,10 +169,14 @@ def main():
     pins, pages, fallback, packages = inventory()
     problems = []
     warnings = []
+    catalogs = []
+
     def check(label, action):
         try:
             result = action()
             print(label, result or 'OK', flush=True)
+            if result and result.startswith('Latest listed version'):
+                catalogs.append(f'{urlsplit(label).hostname} — {result}')
             if result and result.startswith('Version unavailable'):
                 warnings.append(label + ' ' + result)
                 print(f'::warning::{label} {result}')
@@ -142,8 +190,7 @@ def main():
             check(url, lambda: pinned(url, digest, dest))
         for page, (url, pattern) in pages.items():
             def catalog():
-                fetch(page, dest)
-                return catalog_status(page, url, pattern, dest.read_text(errors='replace'))
+                return catalog_status(page, url, pattern, dest)
             check(page, catalog)
         for url in fallback:
             def installer():
@@ -158,7 +205,7 @@ def main():
     print(summary)
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
-            print(summary, *[f'- {item}' for item in problems + warnings], sep='\n', file=stream)
+            print(summary, *[f'- {item}' for item in problems + warnings + catalogs], sep='\n', file=stream)
     return int(bool(problems))
 
 

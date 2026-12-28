@@ -1,10 +1,12 @@
 """Offline regression tests for the scheduled download checks."""
 import hashlib
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import check_vendors as audit
@@ -32,23 +34,56 @@ class VendorChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Checksum changed'):
                 audit.pinned('fixture', expected, dest)
 
-    def test_catalog_versions(self):
+    @patch.object(audit, 'fetch')
+    def test_catalog_versions(self, fetch):
         pattern = r'App-([\d.]+)\.zip'
         current = 'App-2.9.zip'
-        self.assertIn('No newer', audit.version_status(current, current, pattern))
-        self.assertIn('unavailable', audit.version_status('', current, pattern))
-        with self.assertRaisesRegex(ValueError, '2.10'):
-            audit.version_status('App-2.10.zip App-2.1.zip', current, pattern)
-
-    def test_dynamic_catalog(self):
-        page = 'https://www.corsair.com/de/de/s/downloads'
         with tempfile.TemporaryDirectory() as folder:
-            dom = Path(folder) / 'catalog'
-            with patch.dict(audit.os.environ, CORSAIR_DOM=str(dom)):
-                self.assertIn('unavailable', audit.catalog_status(page, 'v1.zip', r'v(\d+)', ''))
-                dom.write_text('v2.zip')
-                with self.assertRaisesRegex(ValueError, 'New installer version'):
-                    audit.catalog_status(page, 'v1.zip', r'v(\d+)', '')
+            dest = Path(folder) / 'catalog'
+
+            def status(text):
+                dest.write_text(text)
+                return audit.catalog_status('https://example.com', current, pattern, dest)
+            self.assertIn('Latest listed version 2.9', status(current))
+            self.assertIn('unavailable', status(''))
+            with self.assertRaisesRegex(ValueError, '2.10'):
+                status('App-2.10.zip App-2.1.zip')
+
+    def corsair_status(self, *pages):
+        site, (_, pattern) = next((p, v) for p, v in audit.inventory()[1].items() if 'corsair' in p)
+        pin = 'CorsairPluginForAuraSync-2.9.0.zip'
+
+        def fetch(endpoint, dest, headers):
+            self.assertIn('x-pylot-backend: corsair', headers)
+            query = parse_qs(urlsplit(endpoint).query)['query'][0]
+            self.assertIn('keywordSearch:"Aura"', query)
+            self.assertIn(f'currentPage:{request.call_count})', query)
+            dest.write_text(json.dumps(pages[request.call_count - 1]))
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(audit, 'fetch', side_effect=fetch) as request:
+            return audit.catalog_status(site, pin, pattern, Path(folder) / 'catalog')
+
+    @staticmethod
+    def results(items, page=1, total=1):
+        info = {'current_page': page, 'total_pages': total}
+        return {'data': {'downloads': {'items': items, 'page_info': info}}}
+
+    def test_corsair_plugin_search(self):
+        other = {'title': 'Other Aura software', 'url': 'other.zip', 'version': '99.0.0'}
+        plugin = {'url': 'https://assets.corsair.com/CorsairPluginForAuraSync-2.9.0.zip?dl=1'}
+        self.assertIn('unavailable', self.corsair_status(self.results([other])))
+        self.assertIn('2.9.0', self.corsair_status(self.results([other, plugin])))
+        newer = {'title': 'CORSAIR RGB Memory Plugin for ASUS AURA SYNC',
+                 'url': 'renamed.zip', 'version': '2.10.0'}
+        with self.assertRaisesRegex(ValueError, 'New installer version 2.10.0'):
+            self.corsair_status(self.results([plugin], 1, 2), self.results([newer], 2, 2))
+
+    def test_corsair_invalid_results(self):
+        mismatched = {'url': 'CorsairPluginForAuraSync-2.9.0.zip', 'version': '2.8.0'}
+        for result in ({}, self.results([mismatched]), self.results([], 2, 2),
+                       dict(self.results([]), errors=[{'message': 'partial results'}])):
+            with self.assertRaises(ValueError):
+                self.corsair_status(result)
 
     @patch.object(audit.subprocess, 'check_output')
     def test_manifest(self, request):
