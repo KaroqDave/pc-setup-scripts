@@ -4,7 +4,12 @@
 # No uploads, new event subscriptions, policy changes, driver queries online,
 # memory dump contents, command lines or full registry exports.
 [CmdletBinding()]
-param([ValidateRange(1,30)][int]$Days = 7)
+param(
+    [ValidateRange(1,30)][int]$Days = 7,
+    [ValidatePattern('^(development|v[0-9]+\.[0-9]+\.[0-9]+)$')][string]$SetupVersion = 'development',
+    [ValidateSet('default','minimal','gaming','developer','workstation','custom')][string]$SetupProfile = 'default',
+    [ValidatePattern('^(-[a-z]+( -[a-z]+)*)?$')][string]$Selections = ''
+)
 
 $ErrorActionPreference = 'Stop'
 $since = (Get-Date).AddDays(-$Days)
@@ -39,6 +44,11 @@ function Inventory($class,$fields) {
         "[$class]"
         Get-CimInstance -ClassName $class -OperationTimeoutSec 20 | Format-List -Property $fields | Out-String -Width 1024
     } catch { $notes.Add("$class - $($_.Exception.Message)") }
+}
+Section 'Setup' {
+    "Setup version: $SetupVersion"
+    "Profile: $SetupProfile"
+    "Selected switches: $Selections"
 }
 Section 'System' {
     "Collected locally at $((Get-Date).ToString('o'))"

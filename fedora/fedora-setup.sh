@@ -29,7 +29,14 @@
 #   --sunshine      also install Sunshine (stream games to Moonlight clients)
 #   --lact          also install LACT (GPU fan curves, power limit, clocks)
 #   --help          show flags, defaults and recovery
-#   --menu          choose, preview or save a setup interactively
+#   --version       show the release version
+#   --menu          edit profile selections, preview, check, save or run
+#   --vscode --cursor --claude --opencode --codex --firefox --chromium
+#   --gaming-tools  gaming utilities independently of Steam and Heroic
+#   Omit individual apps or groups with these switches:
+#   --no-dev-core --no-python --no-node --no-rust --no-containers --no-rocm
+#   --no-vscode --no-cursor --no-claude --no-opencode --no-codex
+#   --no-steam --no-heroic --no-gaming-tools --no-firefox --no-chromium
 #   --profile NAME  minimal, gaming, developer, workstation or custom
 #   --config FILE   load local JSON, custom defaults to my-pc.json
 #   --export-config FILE  save options and exit (new file only)
@@ -45,7 +52,12 @@ set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "$0")"
 SETUP_DIR="$(dirname "$SCRIPT_PATH")"
+SETUP_VERSION=development
+if [[ -f $SETUP_DIR/VERSION.txt ]] && read -r release < "$SETUP_DIR/VERSION.txt" &&
+   [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then SETUP_VERSION=$release; fi
+if [[ ${1:-} == --version ]]; then echo "$SETUP_VERSION"; exit; fi
 if [[ ${1:-} == --help ]]; then
+  echo "PC setup $SETUP_VERSION"
   sed -n '2,/^set -euo pipefail/{ /^#/s/^# *//p; }' "$SCRIPT_PATH"
   cat <<'HELP'
 
@@ -85,8 +97,11 @@ overview() {
   lsblk -d -o NAME,MODEL,SIZE,REV 2>/dev/null || echo 'Storage unverified'
 }
 
+MENU=false
 if [[ ${1:-} == --menu ]]; then
+  MENU=true
   (( $# == 1 )) || die "Use --menu alone."
+  echo "PC setup $SETUP_VERSION"
   overview
   echo '1 Recommended gaming  2 Profile  3 Customize  4 Drivers  5 Apps'
   echo '6 Check  7 Diagnostics  8 Guide  9 Resume saved setup  H Health  Q Exit'
@@ -105,33 +120,67 @@ if [[ ${1:-} == --menu ]]; then
     h|H) exec bash "$SCRIPT_PATH" --health ;;
     *) exit 0 ;;
   esac
-  picks=(dev-core python node rust editors ai-tools containers rocm steam heroic browsers)
-  if [[ $1 == --profile ]]; then picks+=(no-update no-gaming no-dev sunshine lact snapshots x3d); fi
-  if [[ $1 == --drivers-only ]]; then picks=(); fi
-  declare -A chosen=()
+fi
+
+# Render the same resolved selections used by preview and installation.
+# Save only differences from the profile, including explicit opt-outs.
+selection_menu() {
+  local name mark choice token index file
+  local -a picks=("${app_names[@]}") args numbers
+  if $ONLY_DRIVERS; then
+    picks=()
+  elif ! $ONLY_APPS; then
+    picks+=(no-update sunshine lact snapshots x3d)
+    apps[no-update]=false
+    if ! $UPDATE; then apps[no-update]=true; fi
+    apps[sunshine]=$SUNSHINE apps[lact]=$LACT apps[snapshots]=$SNAPSHOTS apps[x3d]=$X3D
+  fi
   while true; do
-    echo "Setup $* with these overrides"
-    selected=()
-    for i in "${!picks[@]}"; do
-      mark=" "
-      if [[ -n ${chosen[$i]:-} ]]; then mark=x; selected+=("--${picks[$i]}"); fi
-      printf '%2d [%s] %-14s' "$((i+1))" "$mark" "${picks[$i]}"
-      if (( (i+1)%3 == 0 )); then echo; fi
+    args=(--profile "$PROFILE_NAME")
+    printf '\nProfile %s   [x] included   [ ] skipped\n' "$PROFILE_NAME"
+    if $ONLY_DRIVERS; then args+=(--drivers-only); echo 'Driver maintenance only.'
+    elif $ONLY_APPS; then args+=(--apps-only); echo 'Apps and dependencies only.'
+    else
+      if ! $ALLOW_LAN; then args+=(--no-tuning); fi
+      if [[ -n $LAN ]]; then args+=("--lan=$LAN"); echo "LAN sharing $LAN"; fi
+    fi
+    for index in "${!picks[@]}"; do
+      name=${picks[index]}
+      mark=' '
+      if ${apps[$name]}; then mark=x; fi
+      printf '%2d [%s] %-16s' "$((index+1))" "$mark" "$name"
+      if (( (index+1)%3 == 0 )); then echo; fi
+      if [[ ${apps[$name]} != "${defaults[$name]:-false}" ]]; then
+        if ${apps[$name]}; then args+=("--$name"); else args+=("--no-$name"); fi
+      fi
     done
     echo
-    read -r -p 'Toggle a number, P preview, S save, R run, Q exit: ' choice || exit 0
+    echo 'P Preview   C Check   D Diagnostics   S Save   R Run   B Back   Q Exit'
+    read -r -p 'Action or numbers to toggle (e.g. 2 3): ' choice || exit 0
     case $choice in
-      p|P) bash "$SCRIPT_PATH" --preview "$@" "${selected[@]}" || echo "Check the selections." ;;
-      s|S) read -r -p 'New filename (e.g. my-pc.json): ' file
-           bash "$SCRIPT_PATH" --export-config "$file" "$@" "${selected[@]}" || echo "Could not save." ;;
-      r|R) exec bash "$SCRIPT_PATH" "$@" "${selected[@]}" ;;
+      p|P) bash "$SCRIPT_PATH" --preview "${args[@]}" || echo "Check the selections." ;;
+      c|C) bash "$SCRIPT_PATH" --check "${args[@]}" || echo "Review missing or unverified items." ;;
+      d|D) bash "$SCRIPT_PATH" --diagnostics "${args[@]}" || echo "Could not collect diagnostics." ;;
+      s|S) read -r -p 'New filename (e.g. my-pc.json): ' file || exit 0
+           bash "$SCRIPT_PATH" --export-config "$file" "${args[@]}" || echo "Could not save." ;;
+      r|R) exec bash "$SCRIPT_PATH" "${args[@]}" ;;
+      b|B) exec bash "$SCRIPT_PATH" --menu ;;
       q|Q) exit 0 ;;
-      [1-9]|[1-9][0-9])
-        i=$((choice-1))
-        if [[ -n ${chosen[$i]:-} ]]; then chosen[$i]=""; else chosen[$i]=x; fi ;;
+      *)
+        read -ra numbers <<< "$choice"
+        for token in "${numbers[@]}"; do
+          if [[ ! $token =~ ^[1-9][0-9]?$ ]] || (( token > ${#picks[@]} )); then
+            echo "Choose a listed number or action."
+            continue
+          fi
+          name=${picks[token-1]}
+          if ${apps[$name]}; then apps[$name]=false; else apps[$name]=true; fi
+          if [[ $name == x3d ]] && ${apps[x3d]}; then apps[gaming-tools]=true; fi
+          if [[ $name == gaming-tools ]] && ! ${apps[gaming-tools]}; then apps[x3d]=false; fi
+        done ;;
     esac
   done
-fi
+}
 
 # Read data only. The same allowlist and conflicts apply to files and CLI.
 config_path() {
@@ -162,7 +211,7 @@ while (( $# )); do
   esac
   shift
 done
-if [[ $MODE == diagnostics || $MODE == health || $MODE == undo-x3d ]]; then
+if [[ $MODE == health || $MODE == undo-x3d ]]; then
   [[ -z $CONFIG$PROFILE_NAME && ${#CLI[@]} == 0 ]] || die "Run --$MODE by itself."
 fi
 if [[ $PROFILE_NAME == custom ]]; then
@@ -201,22 +250,26 @@ fi
 set -- "${SAVED[@]}" "${CLI[@]}"
 MANUAL=false UPDATE=true ALLOW_LAN=true EAC=off X3D=false SNAPSHOTS=false
 LAN="" SUNSHINE=false LACT=false ONLY_APPS=false ONLY_DRIVERS=false
-NO_DEV=false NO_GAMING=false EXPLICIT_DEV=false EXPLICIT_GAMES=false
-CORE=false PYTHON=false NODE=false RUST=false EDITORS=false AI_TOOLS=false
-CONTAINERS=false ROCM=false STEAM=false HEROIC=false BROWSERS=false
+NO_DEV=false NO_GAMING=false EXPLICIT_APP=false
+dev_names=(dev-core python node rust vscode cursor claude opencode codex containers)
+game_names=(steam heroic gaming-tools)
+app_names=("${dev_names[@]}" rocm "${game_names[@]}" firefox chromium)
+declare -A apps=() defaults=()
 for arg in "$@"; do
   case "$arg" in
-    --dev-core) CORE=true; EXPLICIT_DEV=true ;;
-    --python) PYTHON=true; EXPLICIT_DEV=true ;;
-    --node) NODE=true; EXPLICIT_DEV=true ;;
-    --rust) RUST=true; EXPLICIT_DEV=true ;;
-    --editors) EDITORS=true; EXPLICIT_DEV=true ;;
-    --ai-tools) AI_TOOLS=true; EXPLICIT_DEV=true ;;
-    --containers) CONTAINERS=true; EXPLICIT_DEV=true ;;
-    --rocm) ROCM=true; EXPLICIT_DEV=true ;;
-    --steam) STEAM=true; EXPLICIT_GAMES=true ;;
-    --heroic) HEROIC=true; EXPLICIT_GAMES=true ;;
-    --browsers) BROWSERS=true ;;
+    --editors) apps[vscode]=true apps[cursor]=true; EXPLICIT_APP=true ;;
+    --ai-tools) apps[claude]=true apps[opencode]=true apps[codex]=true; EXPLICIT_APP=true ;;
+    --browsers) apps[firefox]=true apps[chromium]=true; EXPLICIT_APP=true ;;
+    --dev-core|--python|--node|--rust|--containers|--rocm|--steam|--heroic|--gaming-tools)
+      apps[${arg#--}]=true; EXPLICIT_APP=true ;;
+    --vscode|--cursor|--claude|--opencode|--codex|--firefox|--chromium)
+      apps[${arg#--}]=true; EXPLICIT_APP=true ;;
+    --no-dev-core|--no-python|--no-node|--no-rust|--no-containers|--no-rocm)
+      apps[${arg#--no-}]=false ;;
+    --no-vscode|--no-cursor|--no-claude|--no-opencode|--no-codex|--no-firefox|--no-chromium)
+      apps[${arg#--no-}]=false ;;
+    --no-steam|--no-heroic|--no-gaming-tools)
+      apps[${arg#--no-}]=false ;;
     --drivers-only) ONLY_DRIVERS=true; UPDATE=false ;;
     --apps-only) ONLY_APPS=true; UPDATE=false ;;
     --no-update) UPDATE=false ;;
@@ -240,35 +293,50 @@ if [[ $EAC != off ]]; then
 fi
 if $ONLY_DRIVERS && [[ $# != 1 || -n $PROFILE_NAME && $PROFILE_NAME != minimal ]]; then die "Use --drivers-only alone."; fi
 if $ONLY_APPS && { $X3D || $SNAPSHOTS || $LACT || $SUNSHINE || [[ -n $LAN ]]; }; then die "Use --apps-only without system settings."; fi
-if $NO_DEV && $EXPLICIT_DEV; then die "Remove conflicting --no-dev."; fi
-if $NO_GAMING && $EXPLICIT_GAMES; then die "Remove conflicting --no-gaming."; fi
-if $EXPLICIT_DEV || $EXPLICIT_GAMES || $BROWSERS || $ONLY_APPS || $ONLY_DRIVERS; then
+if $EXPLICIT_APP || $ONLY_APPS || $ONLY_DRIVERS; then
   PROFILE_NAME="${PROFILE_NAME:-minimal}"
 fi
 CHECK_FLAGS=()
 if [[ -n $PROFILE_NAME ]]; then CHECK_FLAGS+=(--profile "$PROFILE_NAME"); fi
 CHECK_FLAGS+=("$@")
 PROFILE_NAME="${PROFILE_NAME:-default}"
-DEV=false GAMING=false
 case $PROFILE_NAME in
-  default) DEV=true; GAMING=true; if ! $NO_DEV; then ROCM=true; fi ;;
-  minimal) ;;
-  developer) DEV=true ;;
-  gaming) GAMING=true ;;
-  workstation) DEV=true; GAMING=true ;;
+  default|minimal|developer|gaming|workstation) ;;
   *) die "Unknown profile. See --help." ;;
 esac
-if $NO_DEV; then DEV=false; fi
-if $NO_GAMING; then GAMING=false; fi
-if $DEV; then CORE=true PYTHON=true NODE=true RUST=true EDITORS=true AI_TOOLS=true CONTAINERS=true; fi
-if $GAMING; then STEAM=true HEROIC=true; fi
-if $ONLY_APPS && ! $EXPLICIT_DEV && ! $EXPLICIT_GAMES && ! $BROWSERS && ! $DEV && ! $GAMING; then
-  die "Choose apps for --apps-only."
+if [[ $PROFILE_NAME == default || $PROFILE_NAME == workstation || $PROFILE_NAME == developer ]]; then
+  for name in "${dev_names[@]}"; do defaults[$name]=true; done
 fi
+if [[ $PROFILE_NAME == default ]]; then defaults[rocm]=true; fi
+if [[ $PROFILE_NAME == default || $PROFILE_NAME == workstation || $PROFILE_NAME == gaming ]]; then
+  for name in "${game_names[@]}"; do defaults[$name]=true; done
+fi
+if $NO_DEV; then
+  for name in "${dev_names[@]}" rocm; do
+    if ${apps[$name]:-false}; then die "Remove conflicting --no-dev."; fi
+    apps[$name]=false
+  done
+fi
+if $NO_GAMING; then
+  for name in "${game_names[@]}"; do
+    if ${apps[$name]:-false}; then die "Remove conflicting --no-gaming."; fi
+    apps[$name]=false
+  done
+fi
+selected_apps=()
+for name in "${app_names[@]}"; do
+  apps[$name]=${apps[$name]:-${defaults[$name]:-false}}
+  if ${apps[$name]}; then selected_apps+=("$name"); fi
+done
+if $MENU; then selection_menu; exit; fi
+if $ONLY_APPS && (( ! ${#selected_apps[@]} )); then die "Choose apps for --apps-only."; fi
+CORE=${apps[dev-core]} PYTHON=${apps[python]} NODE=${apps[node]} RUST=${apps[rust]}
+CONTAINERS=${apps[containers]} ROCM=${apps[rocm]}
+STEAM=${apps[steam]} HEROIC=${apps[heroic]} GAMING=${apps[gaming-tools]}
 CODECS=false
 if ! $ONLY_APPS && [[ $PROFILE_NAME != minimal ]]; then CODECS=true; fi
 if ! $GAMING && $X3D; then
-  echo "--x3d requires gaming. Remove --no-gaming." >&2
+  echo "--x3d requires gaming tools. Select --gaming-tools or a gaming profile." >&2
   exit 1
 fi
 if [[ -n $LAN ]]; then
@@ -535,7 +603,7 @@ check_sunshine() {
 lan_ports() {
   LAN_PORTS=(5353/udp)
   LAN_PORTS+=(1714:1764/tcp 1714:1764/udp)
-  if $GAMING; then LAN_PORTS+=(27031:27036/udp 27036:27037/tcp 27040/tcp); fi
+  if $STEAM; then LAN_PORTS+=(27031:27036/udp 27036:27037/tcp 27040/tcp); fi
   if $SUNSHINE; then LAN_PORTS+=(47984/tcp 47989/tcp 48010/tcp 47998:48000/udp); fi
 }
 lan_rule() {
@@ -978,7 +1046,7 @@ report() {
         item "CUDA runtime" rpm -q xorg-x11-drv-nvidia-cuda
         item "Vulkan diagnostic tools" rpm -q vulkan-tools
         if $CODECS; then item "Video acceleration (VA-API)" rpm -q libva-nvidia-driver.x86_64; fi
-        if $HEROIC; then
+        if $HEROIC || $GAMING; then
           item "Flatpak GL runtime matches the driver" gl_flatpak GL
           item "Flatpak 32-bit GL runtime matches the driver" gl_flatpak GL32
         fi
@@ -1032,18 +1100,13 @@ report() {
   if $CONTAINERS; then
     item "Distrobox and Podman" rpm -q distrobox podman
   fi
-  if $EDITORS; then
-    item "VS Code" have code
-    item "Cursor" have cursor
-  fi
-  if $AI_TOOLS; then
-    item "Claude Code" have claude
-    item "OpenCode" have opencode
-    item "Codex CLI" have codex
-  fi
-  if $BROWSERS; then
-    item "Firefox and Chromium" rpm -q firefox chromium
-  fi
+  if ${apps[vscode]}; then item "VS Code" have code; fi
+  if ${apps[cursor]}; then item "Cursor" have cursor; fi
+  if ${apps[claude]}; then item "Claude Code" have claude; fi
+  if ${apps[opencode]}; then item "OpenCode" have opencode; fi
+  if ${apps[codex]}; then item "Codex CLI" have codex; fi
+  if ${apps[firefox]}; then item "Firefox" rpm -q firefox; fi
+  if ${apps[chromium]}; then item "Chromium" rpm -q chromium; fi
 
   if $STEAM; then
     item "Steam" rpm -q steam
@@ -1115,18 +1178,27 @@ write_guide() {
     printf 'FEDORA SETUP GUIDE\n'
     printf 'Written by fedora-setup.sh on %s\n' "$(date '+%Y-%m-%d %H:%M')"
     printf 'Refresh this file:  bash%s\n' "$REFRESH"
-    echo 'Use --diagnostics alone for a local archive with the default checks,'
+    echo "Setup $SETUP_VERSION, profile $PROFILE_NAME"
+    echo 'Use --diagnostics with your selections for a local archive of checks,'
     echo 'kernel graphics messages and hardware details. Review it before sharing.'
     echo 'Delete the diagnostics archive in this folder when finished.'
     cat <<'PROFILE_HELP'
 Profiles and maintenance
-  Use --menu for interactive selection or --help for the full list.
+  Use --version to identify the release. Keep VERSION.txt with setup.
+  In --menu, [x] marks included apps. Enter one or more numbers to toggle.
+  P previews, C checks, D collects diagnostics, S saves and B goes back.
   --profile minimal selects updates and drivers. Gaming adds codecs and
   gaming tools. Developer adds codecs and dev tools to minimal. Workstation
   combines both. Add --rocm for AMD compute with any of these profiles.
   Without a profile, individual selectors start from minimal. Choose
   --dev-core --python --node --rust --editors --ai-tools --containers
-  --steam --heroic or --browsers (Firefox and Chromium).
+  --steam --heroic --gaming-tools or --browsers (Firefox and Chromium).
+  Pick --vscode --cursor --claude --opencode --codex --firefox --chromium
+  separately. Use --no- before an individual name to skip it. Examples:
+    --preview --profile developer --no-cursor --no-claude
+    --preview --profile gaming --no-heroic --firefox
+  For individual apps the last choice wins. Excluding an app leaves any
+  installed copy in place. Package managers can still add dependencies.
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
   --check --apps-only --steam also verifies 32-bit graphics libraries.
@@ -1643,6 +1715,12 @@ diagnostics() (
   archive="$dir/fedora-diagnostics-$(date +%Y%m%d-%H%M%S)-$RANDOM.tar.gz"
   {
     date -Is
+    echo "Setup version: $SETUP_VERSION"
+    echo "Profile: $PROFILE_NAME"
+    if $ONLY_APPS; then echo 'Scope: apps only'
+    elif $ONLY_DRIVERS; then echo 'Scope: drivers only'
+    else echo 'Scope: setup'; fi
+    echo "Selected apps and groups: ${selected_apps[*]:-none}"
     uname -srmo
     echo "Graphics: $GPU_LABEL"
     if have lspci; then lspci -nnk | grep -Ei -A3 'VGA|3D controller|Display controller' || :; fi
@@ -1659,6 +1737,7 @@ diagnostics() (
   # GPU options can cause the entire kernel command line to match.
   for file in "$tmp"/*.txt; do
     LC_ALL=C sed -Ei '/command[ _-]*line|cmdline|boot_image=|(^|[[:space:]])cmd:|password=|token=/Id
+      s#([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}#[subnet]#g
       s/([[:alnum:]_-]*uuid=)[^[:space:]]+/\1[redacted]/Ig
       s#(/home/)[^/ ]+#\1[user]#g
       s/[[:alnum:]_.+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[email]/g' "$file"
@@ -1801,6 +1880,7 @@ if [[ $MODE == undo-x3d ]]; then
 fi
 
 if [[ $MODE == preview ]]; then
+  echo "PC setup $SETUP_VERSION"
   echo "Preview ($PROFILE_NAME). OK stays unchanged. MISSING needs installation or review."
   if $UPDATE; then echo "Will update system packages. Kernel or driver changes may need a reboot."
   else echo "No system upgrade. Driver changes may need a reboot."; fi
@@ -1831,7 +1911,7 @@ if [[ $MODE == guide ]]; then
   exit
 fi
 
-if [[ $GPU == nvidia && -n $NV_LEGACY ]] && { ! $ONLY_APPS || $STEAM || $HEROIC; }; then
+if [[ $GPU == nvidia && -n $NV_LEGACY ]] && { ! $ONLY_APPS || $STEAM || $HEROIC || $GAMING; }; then
   die "Legacy NVIDIA hardware or driver ($NV_LEGACY). Use the distro's legacy driver instructions before setup."
 fi
 
@@ -1979,7 +2059,8 @@ elif $ROCM && [[ $PROFILE_NAME != default ]]; then
   note "ROCm skipped. No primary AMD GPU detected."
   MANUAL=true
 fi
-if $BROWSERS; then need_pkgs firefox chromium; fi
+if ${apps[firefox]}; then need_pkgs firefox; fi
+if ${apps[chromium]}; then need_pkgs chromium; fi
 if $PYTHON; then need_pkgs python3 python3-pip python3-devel; fi
 if $NODE; then need_pkgs nodejs npm; fi
 if $CORE; then
@@ -2016,7 +2097,7 @@ if $RUST; then
     [[ "$RUST_HAVE" == *"$c"* ]] || rustup component add "$c"
   done
 fi
-if $EDITORS; then
+if ${apps[vscode]}; then
   # 6. VS Code (Microsoft repo) ---------------------------------------------
   step "Installing VS Code"
   if rpm -q code >/dev/null 2>&1; then
@@ -2038,7 +2119,8 @@ EOF
     fi
     sudo dnf install -y code
   fi
-
+fi
+if ${apps[cursor]}; then
   # 6b. Cursor (official repo, same file the Cursor RPM writes) ---------------
   step "Installing Cursor"
   if rpm -q cursor >/dev/null 2>&1; then
@@ -2060,8 +2142,8 @@ EOF
     sudo dnf install -y cursor || echo "NOTE: Cursor didn't install; get it from https://cursor.com instead."
   fi
 fi
-if $AI_TOOLS; then
-  need_pkgs curl unzip
+if ${apps[claude]} || ${apps[opencode]} || ${apps[codex]}; then need_pkgs curl unzip; fi
+if ${apps[claude]}; then
   # 7. Claude Code (native installer, auto-updates) --------------------------
   if have claude; then
     skip "Claude Code"
@@ -2070,8 +2152,8 @@ if $AI_TOOLS; then
     verified_installer https://claude.ai/install.sh \
       2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44 bash || MANUAL=true
   fi
-
-  # 8. OpenCode --------------------------------------------------------------
+fi
+if ${apps[opencode]}; then
   if have opencode; then
     skip "OpenCode"
   else
@@ -2079,8 +2161,8 @@ if $AI_TOOLS; then
     verified_installer https://opencode.ai/install \
       46db1938207f40fa82c49e5c3ea55e774e3fc684eda4f0567a3e8b4ee036397b bash || MANUAL=true
   fi
-
-  # 8b. Codex CLI (OpenAI, terminal) -----------------------------------------
+fi
+if ${apps[codex]}; then
   if have codex; then
     skip "Codex CLI"
   else
@@ -2107,20 +2189,21 @@ if $GAMING; then
     sudo dnf install -y --setopt=install_weak_deps=False lutris
   fi
 fi
-if $HEROIC; then
+if $HEROIC || $GAMING; then
   # Flathub apps. Protontricks is the Flatpak on purpose: the RPM drags in 2 GiB
   # of Wine + mingw. GPU Screen Recorder is Nobara's low-overhead recorder (NVENC
   # on NVIDIA, VA-API on AMD).
   need_pkgs flatpak
   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-  need_flatpaks com.heroicgameslauncher.hgl
+  if $HEROIC; then need_flatpaks com.heroicgameslauncher.hgl; fi
   if $GAMING; then
     need_flatpaks net.davidotek.pupgui2 \
       com.github.Matoking.protontricks \
       com.dec05eba.gpu_screen_recorder
   fi
   # Heroic's "Enable Mangohud" needs the layer built for Heroic's own runtime.
-  HUD_BRANCH="$(hud_layer)"
+  HUD_BRANCH=""
+  if $HEROIC; then HUD_BRANCH="$(hud_layer)"; fi
   if [[ -n "$HUD_BRANCH" ]] && ! flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$HUD_BRANCH" >/dev/null 2>&1; then
     flatpak install --user -y flathub "org.freedesktop.Platform.VulkanLayer.MangoHud//$HUD_BRANCH" \
       || echo "NOTE: MangoHud for Heroic isn't on Flathub for $HUD_BRANCH yet."

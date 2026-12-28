@@ -1,6 +1,6 @@
 # Builds the download archives and publishes a GitHub release for every
 # version tag. To release, either:
-#   git tag v1.7.3 && git push origin v1.7.3
+#   git tag v1.8.0 && git push origin v1.8.0
 # or, from any browser/the GitHub app: Actions > Release > Run workflow, enter
 # the version. That tags the latest commit on the chosen branch and releases it.
 name: Release
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, e.g. v1.7.3'
+        description: 'Version to release, e.g. v1.8.0'
         required: true
 
 permissions:
@@ -37,14 +37,16 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             v="$INPUT_VERSION"
-            if ! [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Version must look like v1.7.3 (got: $v)" >&2; exit 1
-            fi
+          else
+            v="$GITHUB_REF_NAME"
+          fi
+          if ! [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version must look like v1.8.0" >&2; exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$v" >/dev/null 2>&1; then
               echo "Tag $v already exists" >&2; exit 1
             fi
-          else
-            v="$GITHUB_REF_NAME"
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
 
@@ -59,12 +61,14 @@ jobs:
             # The tracked Fedora guide is a hardware-specific example.
             mkdir "dist/$os-setup-$v"
             cp "$os/$os-setup.sh" "$os/README.txt" "dist/$os-setup-$v/"
+            echo "$v" > "dist/$os-setup-$v/VERSION.txt"
             tar -C dist -czf "dist/$os-setup-$v.tar.gz" "$os-setup-$v"
           done
 
           # Windows: zip, the format Windows opens without extra tools.
           mkdir "dist/windows-setup-$v"
           cp windows/{README.txt,windows-setup.cmd,windows-setup.ps1,windows-diagnostics.ps1} "dist/windows-setup-$v/"
+          echo "$v" > "dist/windows-setup-$v/VERSION.txt"
           (cd dist && zip -qr "windows-setup-$v.zip" "windows-setup-$v")
 
           # Fail the release if the Windows files lost their CRLF line endings.
@@ -84,6 +88,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # --generate-notes lists the changes since the previous release.
-          # --target creates the tag on this commit if it doesn't exist yet (manual runs).
-          gh release create "$VERSION" dist/* --title "$VERSION" --target "$GITHUB_SHA" --generate-notes
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release.md"
+          awk -v tag="$VERSION" '/^## / { show = ($2 == tag); next } show { print }' CHANGELOG.md > "$notes"
+          if grep -q '[^[:space:]]' "$notes"; then
+            args=(--notes-file "$notes")
+          else
+            args=(--generate-notes)
+          fi
+          gh release create "$VERSION" dist/* --title "$VERSION" --target "$GITHUB_SHA" "${args[@]}"

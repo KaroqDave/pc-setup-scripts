@@ -1,13 +1,21 @@
 CACHYOS SETUP
 
 Profiles and maintenance
-  Use --menu for interactive selection or --help for the full list.
+  Use --version to identify the release. Keep VERSION.txt with setup.
+  In --menu, [x] marks included apps. Enter one or more numbers to toggle.
+  P previews, C checks, D collects diagnostics, S saves and B goes back.
   --profile minimal selects updates and drivers. Gaming adds codecs and
   gaming tools. Developer adds codecs and dev tools to minimal. Workstation
   combines both. Add --rocm for AMD compute with any of these profiles.
   Without a profile, individual selectors start from minimal. Choose
   --dev-core --python --node --rust --editors --ai-tools --containers
-  --steam --heroic or --browsers (Firefox and Chromium).
+  --steam --heroic --gaming-tools or --browsers (Firefox and Chromium).
+  Pick --vscode --cursor --claude --opencode --codex --firefox --chromium
+  separately. Use --no- before an individual name to skip it. Examples:
+    --preview --profile developer --no-cursor --no-claude
+    --preview --profile gaming --no-heroic --firefox
+  For individual apps the last choice wins. Excluding an app leaves any
+  installed copy in place. Package managers can still add dependencies.
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
   --check --apps-only --steam also verifies 32-bit graphics libraries.
@@ -68,7 +76,7 @@ Optional flags for regular setup
                  Install snap-pac for later pacman transactions.
                  Leaves the boot menu alone. See section 11 for undo.
   --no-tuning and --no-snapshots still work. Do not mix --no-tuning and --lan.
-  --x3d requires gaming. Check [custom] and [cpu] in ~/.config/gamemode.ini.
+  --x3d needs gaming tools. Check [custom] and [cpu] in ~/.config/gamemode.ini.
   Use sudo -l to check the passwordless commands separately.
 
 Easy Anti-Cheat Linux v2 for games such as Fortnite (separate commands)
@@ -118,10 +126,11 @@ and package manager activity. DNS problems trigger a warning. Allow more
 room for large updates and development tools. The final summary includes
 native packages added or changed, skipped steps and elapsed time.
 
-Run bash cachyos-setup.sh --diagnostics alone for a local archive with the
-default setup checks, hardware details, failed services and recent kernel
+Run bash cachyos-setup.sh --diagnostics to collect setup version, profile,
+selected checks, hardware details, failed services and recent kernel
 messages about graphics and hardware. No sudo or upload. Review the text
 for private details before sharing it. Delete the archive when finished.
+Add --profile or --config to check a particular setup plan.
 
 Only look, change nothing:   bash cachyos-setup.sh --check
 Skip parts:                  --no-update  --no-dev  --no-gaming

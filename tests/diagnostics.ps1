@@ -46,7 +46,8 @@ try {
         & $setup -diagnostics -gaming
         throw 'Mixed mode accepted'
     } catch { if ($_.Exception.Message -notlike '*diagnostics by itself*') { throw } }
-    & $setup -diagnostics
+    Set-Content -LiteralPath (Join-Path $root 'VERSION.txt') -Value 'v1.8.0' -Encoding ASCII
+    & $setup -diagnostics -profile developer
     $archives = @(Get-ChildItem -LiteralPath $root -Filter 'windows-diagnostics-*.zip')
     if ($archives.Count -ne 1 -or (Test-Path (Join-Path $root 'windows-setup.log'))) { throw 'Wrong output' }
     $zip = [IO.Compression.ZipFile]::OpenRead($archives[0].FullName)
@@ -57,7 +58,7 @@ try {
             try { $reader.ReadToEnd() } finally { $reader.Dispose() }
         }
         $text = $body -join ' '
-        foreach ($needle in 'NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
+        foreach ($needle in 'Setup version: v1.8.0','Profile: developer','Selected switches: -dev -nobase','NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
             'LiveKernelEvent 141 / 10','PCI Express') {
             if (-not $text.Contains($needle)) { throw "Missing $needle" }
         }

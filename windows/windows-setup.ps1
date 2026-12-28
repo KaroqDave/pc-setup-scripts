@@ -37,7 +37,8 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -noupdate   skip Windows Update and script-initiated restarts
   -norestart  disable script-initiated restarts, still resume at sign-in
   -cancelresume  remove this folder's pending task and progress, then exit
-  -diagnostics  write a local diagnostics ZIP only, run alone
+  -version      show the release version
+  -diagnostics  save a local ZIP, optionally with -profile or -config
   -appsonly   base apps or just the app flags you specify
   -driversonly  vendor drivers only, no Windows Update
   -nogpu      skip graphics installation, keep chipset and board drivers
@@ -64,7 +65,7 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
               Claude Code, OpenCode, Codex CLI
 #>
 param(
-  [switch]$help, [switch]$menu, [switch]$preview, [switch]$health,
+  [switch]$help, [switch]$version, [switch]$menu, [switch]$preview, [switch]$health,
   [switch]$undotweaks,
   [string]$profile, [string]$config, [string]$exportconfig,
   [switch]$nobase,
@@ -131,6 +132,12 @@ $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads 10
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $ConfigRoot = $PSScriptRoot
+$SetupVersion = 'development'
+$versionFile = Join-Path $PSScriptRoot 'VERSION.txt'
+if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+  $tag = Get-Content -LiteralPath $versionFile -TotalCount 1
+  if ($tag -match '^v[0-9]+\.[0-9]+\.[0-9]+$') { $SetupVersion = $tag }
+}
 # Normalize once, before UAC. Only these switches can reach a scheduled task.
 function Get-SetupSwitches {
   @(
@@ -257,6 +264,7 @@ function Export-SetupConfig($name, $options) {
 }
 
 function Show-SetupHelp {
+  Write-Host "PC setup $SetupVersion"
   $header = [IO.File]::ReadAllText($PSCommandPath).Split([string[]]@('#>'),2,[StringSplitOptions]::None)[0]
   Write-Host $header.Substring(2)
   Write-Host @'
@@ -313,7 +321,29 @@ function Resolve-SetupScope($options) {
   }
 }
 
+function Save-SetupDiagnostics($preset, $options) {
+  $ErrorActionPreference = 'Stop'
+  $null = Resolve-SetupScope $options
+  & (Join-Path $PSScriptRoot 'windows-diagnostics.ps1') -SetupVersion $SetupVersion -SetupProfile $preset -Selections $options
+}
+
 function Start-SetupMenu {
+  Write-Host "PC setup $SetupVersion"
+  # Each checkbox reflects the effective choice, including apps from a group.
+  $groups = @{
+    steam='base'; battlenet='base'; runtimes='base'; sevenzip='base'
+    epic='gaming'; ea='gaming'; ubisoft='gaming'; gog='gaming'
+    vscode='dev'; cursor='dev'; aitools='dev'; hwinfo='tuning'; obs='other'
+  }
+  function Test-InheritedApp($name) {
+    $group = $groups[$name]
+    if (-not $group) { return $false }
+    if ($group -eq 'base') { return -not $chosen.nobase }
+    return ($chosen[$group] -or $chosen.all)
+  }
+  function Test-MenuSelection($name) {
+    return ($chosen[$name] -or ((Test-InheritedApp $name) -and -not $chosen["no$name"]))
+  }
   foreach ($class in 'Win32_Processor','Win32_VideoController','Win32_BaseBoard','Win32_PhysicalMemory','Win32_DiskDrive') {
     foreach ($part in Get-CimInstance $class -ErrorAction SilentlyContinue) {
       Write-Host "$($part.Name) $($part.Product) $($part.Model) $(if ($part.Capacity) { "$($part.Capacity / 1GB) GB" })"
@@ -337,7 +367,7 @@ function Start-SetupMenu {
         if ($driverTask -notin 'driversonly','gpuonly','chipsetonly','boardonly','bluetoothonly') { return }
         $chosen = @{}; $chosen[$driverTask] = $true
       }
-      '5' { $chosen = @{appsonly=$true} }
+      '5' { $chosen = @{appsonly=$true; nobase=$true} }
       '6' { & $PSCommandPath -check; return }
       '7' { & $PSCommandPath -diagnostics; return }
       '8' { & $PSCommandPath -guide; return }
@@ -357,36 +387,78 @@ function Start-SetupMenu {
       default { return }
     }
     # Show the resolved choices so a user can uncheck a single launcher.
+    $menuProfile = if ($chosen.profile) { $chosen.profile } else { 'custom' }
     if ($chosen.profile) {
-      $resolved = Resolve-SetupOptions $chosen.profile '' @()
+      try { $resolved = Resolve-SetupOptions $chosen.profile '' @() }
+      catch { Write-Host $_.Exception.Message; $chosen = @{}; continue }
       Write-Host "Loaded $($chosen.profile)"
       $chosen = @{}
       foreach ($flag in ($resolved -split ' ')) {
         if ($flag) { $chosen[$flag.Substring(1)] = $true }
       }
     }
-    $list = @(Get-SetupSwitches | Where-Object { $_ -notmatch 'only$' })
-    if ($action -eq '4') { $list = @('nogpu','nochipset','noboard','noapps') }
-    if ($action -eq '5') { $list = @($list | Where-Object { $_ -notmatch '^no|^utc$|tweaks' }) }
+    $list = @(Get-SetupSwitches | Where-Object {
+      $_ -notmatch 'only$' -and $_ -ne 'notweaks' -and
+        -not ($_.StartsWith('no') -and $groups.ContainsKey($_.Substring(2)))
+    })
+    if ($chosen.driversonly -or $chosen.gpuonly -or $chosen.chipsetonly -or $chosen.boardonly -or $chosen.bluetoothonly) {
+      $list = @('nogpu','nochipset','noboard','noapps')
+    }
+    if ($chosen.appsonly) {
+      # A saved apps-only plan may have implicit base apps. Make them explicit
+      # so toggling the last app off cannot silently restore the whole group.
+      if (-not $chosen.nobase) {
+        $scope = Resolve-SetupScope $resolved
+        if (-not $scope.SkipBase) {
+          foreach ($app in 'steam','battlenet','runtimes','sevenzip') {
+            if (-not $chosen["no$app"]) { $chosen[$app] = $true }
+          }
+        }
+        $chosen.nobase = $true
+      }
+      $list = @($list | Where-Object { $_ -notmatch '^no|^utc$|tweaks' })
+    }
     while ($true) {
-      Write-Host 'Toggle options by number. Group flags select the entire group.'
+      Write-Host 'Toggle apps by number, even when selected by a group.'
       Write-Host 'nobase skips automatic base apps. Individual selections still run.'
       for ($i=0; $i -lt $list.Count; $i++) {
-        $mark = if ($chosen[$list[$i]]) { 'x' } else { ' ' }
+        $mark = if (Test-MenuSelection $list[$i]) { 'x' } else { ' ' }
         Write-Host ('{0,2} [{1}] {2,-13}' -f ($i+1),$mark,$list[$i]) -NoNewline
         if (($i+1) % 3 -eq 0) { Write-Host }
       }
-      Write-Host "`nSelected: $($chosen.Keys -join ', ')"
-      $reply = Read-Host 'Numbers separated by spaces, P preview, S save, R run, B back, Q exit'
+      Write-Host "`nOptions: $(($chosen.Keys | Sort-Object) -join ', ')"
+      $reply = Read-Host 'Numbers, P preview, C check, D diagnostics, S save, R run, B back, Q exit'
       if ($reply -eq 'q' -or -not $reply) { return }
       if ($reply -eq 'b') { break }
+      if ($reply -in 'p','c','d','s','r') {
+        try {
+          $options = Resolve-SetupOptions '' '' @($chosen.Keys)
+          $null = Resolve-SetupScope $options
+        } catch { Write-Host $_.Exception.Message; continue }
+      }
       if ($reply -eq 'p') { & $PSCommandPath -preview @chosen; continue }
-      if ($reply -eq 's') { & $PSCommandPath -exportconfig (Read-Host 'New filename e.g. my-pc.json') @chosen; continue }
+      if ($reply -eq 'c') { & $PSCommandPath -check @chosen; continue }
+      if ($reply -eq 'd') {
+        try { Save-SetupDiagnostics $menuProfile $options }
+        catch { Write-Host $_.Exception.Message }
+        continue
+      }
+      if ($reply -eq 's') {
+        try { Export-SetupConfig (Read-Host 'New filename e.g. my-pc.json') $options }
+        catch { Write-Host $_.Exception.Message }
+        continue
+      }
       if ($reply -eq 'r') { & $PSCommandPath @chosen; return }
       foreach ($number in ($reply -split ' +')) {
         if ($number -match '^[1-9]\d?$' -and [int]$number -le $list.Count) {
           $key = $list[[int]$number - 1]
-          if ($chosen[$key]) { $chosen.Remove($key) } else { $chosen[$key] = $true }
+          if (Test-MenuSelection $key) {
+            $chosen.Remove($key)
+            if (Test-InheritedApp $key) { $chosen["no$key"] = $true }
+          } else {
+            if ($groups.ContainsKey($key)) { $chosen.Remove("no$key") }
+            if (-not (Test-InheritedApp $key)) { $chosen[$key] = $true }
+          }
         }
       }
     }
@@ -397,6 +469,7 @@ function Start-SetupMenu {
 # Simple binding permits -ea (EA app), reserved by advanced functions.
 # Reject unbound input before any action, including elevation.
 if ($args.Count) { throw 'Unknown arguments. See -help.' }
+if ($version) { Write-Host $SetupVersion; exit 0 }
 if ($help) { Show-SetupHelp; exit 0 }
 if ($menu) {
   if ($PSBoundParameters.Count -ne 1) { throw 'Use -menu alone.' }
@@ -406,7 +479,10 @@ if ($menu) {
 foreach ($key in 'profile','config','exportconfig') {
   if ($PSBoundParameters.ContainsKey($key) -and -not $PSBoundParameters[$key]) { throw "Missing value for -$key" }
 }
-$single = @('undotweaks','resetgraphics','diagnostics','cancelresume','health' | Where-Object { $PSBoundParameters[$_] })
+if ($diagnostics -and @($PSBoundParameters.Keys | Where-Object { $_ -notin 'diagnostics','profile','config' }).Count) {
+  throw 'Run -diagnostics by itself or with -profile or -config.'
+}
+$single = @('undotweaks','resetgraphics','cancelresume','health' | Where-Object { $PSBoundParameters[$_] })
 if ($single.Count -and @($PSBoundParameters.Keys | Where-Object { $_ -ne 'elevated' }).Count -ne 1) {
   throw "Run -$($single[0]) by itself."
 }
@@ -428,7 +504,8 @@ $DoTweaks = [bool]($tweaks -and -not $notweaks)
 if ($diagnostics) {
   try {
     $ErrorActionPreference = 'Stop'
-    & (Join-Path $PSScriptRoot 'windows-diagnostics.ps1')
+    $preset = if ($profile) { $profile } elseif ($config) { 'custom' } else { 'default' }
+    Save-SetupDiagnostics $preset $SetupOptions
   } catch { Write-Error $_; exit 1 }
   exit 0
 }
@@ -2084,6 +2161,8 @@ Profiles and maintenance
   -profile minimal installs updates and drivers. Gaming adds runtimes,
   7-Zip, Steam, Battle.net, Epic, EA, Ubisoft and GOG. Developer adds dev
   tools to minimal. Workstation includes both. Add -tweaks separately.
+  Use -version to check the release. In the menu, toggle an individual app
+  to override its group. P previews, C checks and D collects diagnostics.
   -preview prints a plan with no setup writes or elevation. Catalog and
   WinGet checks may use the network. A pending item can need manual review.
   -exportconfig my-pc.json saves options only. Use -config my-pc.json or
@@ -2122,8 +2201,9 @@ installers can still restart Windows. Sign back in with the same account.
 Use -nogpu to skip graphics setup and display offers in setup's update
 rounds. Windows can still update drivers independently.
 
-Run .\windows-setup.cmd -diagnostics alone to save a local ZIP of hardware,
-drivers and recent events. Keep windows-diagnostics.ps1 beside setup. No
+Run .\windows-setup.cmd -diagnostics to save a local ZIP of hardware,
+setup version and selections. Add -profile or -config to describe a plan.
+It includes drivers and recent events. Keep windows-diagnostics.ps1 nearby. No
 admin rights are required. The ZIP contains text, including dump metadata.
 Review it for private details before sharing. Delete it when finished.
 
@@ -2443,6 +2523,7 @@ info = for your information, not counted
 
 # --- Modes without changes ------------------------------------------------------
 if ($preview) {
+  Write-Host "PC setup $SetupVersion"
   Write-Host "Preview of setup $SetupOptions"
   Write-Host 'PENDING items need installation or review. Catalog availability and hardware checks can change the plan.'
   if (-not $noupdate) { Write-Host 'Windows Update will run first. Several restarts may be needed.' }

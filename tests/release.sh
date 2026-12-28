@@ -23,6 +23,7 @@ for os in fedora cachyos; do
   cmp "$os/README.txt" "$tmp/$name/README.txt"
   [[ -x $script ]]
   bash -n "$script"
+  [[ $("$script" --version) == "$version" ]]
   "$script" --help > "$tmp/help"
   grep -q -- '--steam' "$tmp/help"
 done
@@ -32,6 +33,7 @@ unzip -q "$dist/$name.zip" -d "$tmp"
 for file in README.txt windows-setup.cmd windows-setup.ps1 windows-diagnostics.ps1; do
   cmp "windows/$file" "$tmp/$name/$file"
 done
+[[ $(pwsh -NoProfile -File "$tmp/$name/windows-setup.ps1" -version) == "$version" ]]
 pwsh -NoProfile -File "$tmp/$name/windows-setup.ps1" -help > "$tmp/help"
 grep -q -- '-profile' "$tmp/help"
 echo "Verified $version archives and checksums."

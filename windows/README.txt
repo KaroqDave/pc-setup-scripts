@@ -16,6 +16,8 @@ Profiles and maintenance
   -profile minimal installs updates and drivers. Gaming adds runtimes,
   7-Zip, Steam, Battle.net, Epic, EA, Ubisoft and GOG. Developer adds dev
   tools to minimal. Workstation includes both. Add -tweaks separately.
+  Use -version to check the release. In the menu, toggle an individual app
+  to override its group. P previews, C checks and D collects diagnostics.
   -preview prints a plan with no setup writes or elevation. Catalog and
   WinGet checks may use the network. A pending item can need manual review.
   -exportconfig my-pc.json saves options only. Use -config my-pc.json or
@@ -156,8 +158,9 @@ installers can still restart Windows. Sign back in with the same account.
 Use -nogpu to skip graphics setup and display offers in setup's update
 rounds. Windows can still update drivers independently.
 
-Run .\windows-setup.cmd -diagnostics alone to save a local ZIP of hardware,
-drivers and recent events. Keep windows-diagnostics.ps1 beside setup. No
+Run .\windows-setup.cmd -diagnostics to save a local ZIP of hardware,
+setup version and selections. Add -profile or -config to describe a plan.
+It includes drivers and recent events. Keep windows-diagnostics.ps1 nearby. No
 admin rights are required. The ZIP contains text, including dump metadata.
 Command lines are filtered. Review before sharing. Delete it when finished.
 

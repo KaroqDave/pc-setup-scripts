@@ -124,7 +124,11 @@ for os in fedora cachyos; do
     enabled=enabled
     check_sunshine
     (( ok == 1 && missing == 1 ))
-    export MODE=check LAN=192.168.10.0/24 GAMING=true SUNSHINE=true N_MISSING=0
+    export MODE=check LAN=192.168.10.0/24 GAMING=true STEAM=true SUNSHINE=true N_MISSING=0
+    STEAM=false
+    lan_ports
+    [[ " ${LAN_PORTS[*]} " != *27031* ]] || exit 1
+    STEAM=true
     firewall-cmd() {
       echo "$*" >> "$HOME/queries"
       [[ $* == *'source address=192.168.10.0/24 '* && $* != *'--permanent'* ]]
@@ -361,6 +365,49 @@ for os in fedora cachyos; do
   printf '3\n3\np\nq\n' | bash "$tmp/run.sh" --menu > "$tmp/menu"
   grep -q 'MISSING .*Node.js' "$tmp/menu"
   [[ ! -e $tmp/$os-setup-guide.txt && ! -e $HOME/unexpected-sudo && ! -e $tmp/$os-x3d-files.txt ]]
+  # Start from inherited apps, remove individual choices and save the exact plan.
+  echo v1.8.0 > "$tmp/VERSION.txt"
+  [[ $(bash "$tmp/run.sh" --version) == v1.8.0 ]]
+  printf '2\nworkstation\n6 7 12 13 15\np\ns\n%s-menu.json\nq\n' "$os" |
+    bash "$tmp/run.sh" --menu > "$tmp/menu"
+  grep -Fq '[x] cursor' "$tmp/menu"
+  grep -Fq '[ ] cursor' "$tmp/menu"
+  grep -Fq 'Preview (workstation)' "$tmp/menu"
+  plan --config "$os-menu.json"
+  for term in 'VS Code' OpenCode 'Codex CLI' 'ProtonUp-Qt' GameMode Firefox; do grep -q "$term" "$tmp/plan"; done
+  if grep -Eq 'Cursor|Claude Code|Chromium|Steam|Heroic' "$tmp/plan"; then exit 1; fi
+  cp "$tmp/plan" "$tmp/expected"
+  plan --profile workstation --no-cursor --no-claude --no-steam --no-heroic --firefox
+  cmp "$tmp/plan" "$tmp/expected"
+  cp "$tmp/$os-menu.json" "$tmp/my-pc.json"
+  printf '9\n6 12\ns\n%s-edited.json\nq\n' "$os" | bash "$tmp/run.sh" --menu > "$tmp/menu"
+  plan --config "$os-edited.json"
+  grep -q 'Cursor' "$tmp/plan"
+  grep -q 'Steam' "$tmp/plan"
+  if grep -Eq 'Claude Code|Heroic' "$tmp/plan"; then exit 1; fi
+  plan --config "$os-menu.json" --cursor --steam
+  grep -q 'Cursor' "$tmp/plan"
+  grep -q 'Steam' "$tmp/plan"
+  plan --apps-only --codex --chromium
+  grep -q 'Codex CLI' "$tmp/plan"
+  grep -q 'Chromium' "$tmp/plan"
+  if grep -Eq 'Firefox|Claude Code|OpenCode|Compiler|AMD graphics' "$tmp/plan"; then exit 1; fi
+  if plan --apps-only --steam --no-steam || plan --no-dev --codex; then exit 1; fi
+  plan --profile gaming --no-gaming-tools
+  grep -q 'Steam' "$tmp/plan"
+  if grep -q 'GameMode' "$tmp/plan"; then exit 1; fi
+  bash "$tmp/run.sh" --diagnostics --config "$os-menu.json" --lan=192.168.10.0/24
+  selected_archive=$(find "$tmp" -name "$os-diagnostics-*.tar.gz" -print -quit)
+  tar -xOzf "$selected_archive" system.txt > "$tmp/metadata"
+  grep -q 'Setup version: v1.8.0' "$tmp/metadata"
+  grep -q 'Profile: workstation' "$tmp/metadata"
+  if grep -Eq 'cursor|steam|heroic|menu.json' "$tmp/metadata"; then exit 1; fi
+  tar -xOzf "$selected_archive" setup-check.txt > "$tmp/check"
+  grep -q 'OpenCode' "$tmp/check"
+  grep -Fq 'Sharing with [subnet]' "$tmp/check"
+  if grep -Fq '192.168.10.0' "$tmp/check"; then exit 1; fi
+  if grep -Eq 'Cursor|Steam|Heroic' "$tmp/check"; then exit 1; fi
+  mv "$selected_archive" "$tmp/selected.tar.gz"
   for profile in gaming minimal developer workstation default; do
     choices=(--profile "$profile")
     if [[ $profile == gaming ]]; then choices+=(--x3d --python --no-update); fi
@@ -429,6 +476,9 @@ for os in fedora cachyos; do
   export READY=yes
   plan --profile gaming
   grep -q 'OK .*Steam' "$tmp/plan"
+  bash "$tmp/run.sh" --apps-only --browsers --no-chromium > "$tmp/report"
+  grep -q 'OK .*Firefox' "$tmp/report"
+  if grep -q Chromium "$tmp/report"; then exit 1; fi
   bash "$tmp/run.sh" --apps-only --node --steam --browsers > "$tmp/report"
   grep -q 'OK .*Node.js' "$tmp/report"
   grep -q 'OK .*Firefox' "$tmp/report"

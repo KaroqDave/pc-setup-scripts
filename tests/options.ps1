@@ -66,6 +66,18 @@ try {
     $menu = (& $testScript -menu 6>&1 | Out-String)
     Expect ($menu -match 'Preview of setup .*?-steam' -and -not $answers.Count) 'Menu did not preview gaming'
     Expect (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 1) 'Preview created files'
+    foreach ($answer in '2','developer','q') { $answers.Enqueue($answer) }
+    $menu = (& $testScript -menu 6>&1 | Out-String)
+    Expect ($menu -match '(\d+) \[x\] cursor\s') 'Menu missed inherited Cursor selection'
+    $cursorIndex = [regex]::Match($menu, '(\d+) \[x\] cursor\s').Groups[1].Value
+    foreach ($answer in '2','developer',$cursorIndex,'p','s','menu.json','q') { $answers.Enqueue($answer) }
+    $menu = (& $testScript -menu 6>&1 | Out-String)
+    Expect ($menu -match 'INSTALL +VS Code' -and $menu -notmatch 'INSTALL +Cursor') $menu
+    $menuSaved = (& $testScript -preview -config menu.json 6>&1 | Out-String)
+    Expect ($menuSaved -match '-nocursor' -and $menuSaved -notmatch 'INSTALL +Cursor') $menuSaved
+    foreach ($answer in '5','p','q') { $answers.Enqueue($answer) }
+    $empty = (& $testScript -menu 6>&1 | Out-String)
+    Expect ($empty -match 'Choose at least one app' -and $empty -notmatch 'INSTALL') $empty
     & $testScript -exportconfig my-pc.json -profile gaming -tweaks -armoury -firefox
     $first = (& $testScript -preview -profile custom 6>&1 | Out-String)
     $second = (& $testScript -preview -profile gaming -tweaks -armoury -firefox 6>&1 | Out-String)
