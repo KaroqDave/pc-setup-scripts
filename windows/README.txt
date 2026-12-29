@@ -161,7 +161,9 @@ Maintenance from PowerShell in this folder
   .\windows-setup.cmd -driversonly -nogpu
 Setup installs missing browsers. Firefox and Chrome handle their own updates.
 Use -appsonly alone for base apps. With app flags, only those selections
-run, including their prerequisites. Use -driversonly for vendor drivers.
+run, including their prerequisites. Removing the last saved app stops setup.
+Select a replacement or use the Apps menu to start over. Use -appsonly
+-nosteam for base apps without Steam. Use -driversonly for vendor drivers.
 Both modes skip Windows Update rounds, scripted restarts and tweaks. Vendor
 installers can still restart Windows. Sign back in with the same account.
 Use -nogpu to skip graphics setup and display offers in setup's update

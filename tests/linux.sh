@@ -357,6 +357,11 @@ for os in fedora cachyos; do
   cp "$tmp/plan" "$tmp/old-plan"
   plan --profile workstation --no-cursor --no-heroic --x3d --no-update
   cmp "$tmp/old-plan" "$tmp/plan"
+  # Run on an empty Apps menu must leave the selection open.
+  printf '5\nr\n3\np\nq\n' | bash "$tmp/run.sh" --menu > "$tmp/menu"
+  grep -q 'Choose at least one app' "$tmp/menu"
+  grep -q 'MISSING .*Node.js' "$tmp/menu"
+  [[ ! -e $HOME/unexpected-sudo ]]
   # Isolate the profile manager from all other test exports.
   mkdir "$HOME/profiles"
   cp "$tmp/run.sh" "$HOME/profiles/setup.sh"
@@ -464,6 +469,18 @@ for os in fedora cachyos; do
   if plan --check || plan --no-dev --python || plan --drivers-only --steam ||
      plan --no-gaming --heroic || plan --profile unknown || plan --apps-only ||
      plan --config ../outside.json || plan --export-config bad.json; then exit 1; fi
+  echo '{' > "$tmp/bad.json"
+  if plan --config bad.json 2>"$tmp/error"; then exit 1; fi
+  grep -q 'Invalid JSON at line' "$tmp/error"
+  if bash "$tmp/run.sh" --export-config bad.json 2>"$tmp/error"; then exit 1; fi
+  grep -q 'Profile already exists' "$tmp/error"
+  grep -qx '{' "$tmp/bad.json"
+  # Export must not create something larger than the reader accepts.
+  many=()
+  for ((i=0; i<1000; i++)); do many+=(--no-cursor); done
+  if bash "$tmp/run.sh" --export-config too-long.json "${many[@]}" 2>"$tmp/error"; then exit 1; fi
+  grep -q 'too large to reload' "$tmp/error"
+  [[ ! -e $tmp/too-long.json ]]
   for bad in '{"profile":"gaming","options":["--x3d;echo bad"]}' \
       '{' '{}' '{"profile":"gaming","options":["--undo-eac"]}' \
       '{"profile":"gaming","options":["--check"]}' '{"profile":"minimal","options":["--unknown"]}' \
@@ -513,6 +530,53 @@ for os in fedora cachyos; do
   bash "$tmp/run.sh" --guide --profile developer
   if grep -Eq 'Run rocminfo after reboot|Open Steam once to finish' "$tmp/$os-setup-guide.txt"; then exit 1; fi
   export READY=yes
+  # The rustup executable alone does not mean a compiler is ready.
+  (
+    export RUSTUP_HOME="$HOME/rust-test" RUSTUP_TOOLCHAIN=project-override
+    mkdir -p "$HOME/.cargo/bin" "$RUSTUP_HOME"
+    cat > "$HOME/.cargo/bin/rustup" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  default)
+    if [[ -e $RUSTUP_HOME/broken ]]; then echo 'settings unreadable' >&2; exit 1; fi
+    if [[ ! -s $RUSTUP_HOME/settings.toml ]]; then echo 'error: no default toolchain is configured' >&2; exit 1; fi
+    echo "$(<"$RUSTUP_HOME/settings.toml") (default)" ;;
+  'default stable')
+    echo stable > "$RUSTUP_HOME/settings.toml"
+    echo "$*" >> "$RUSTUP_HOME/changes" ;;
+  "component list --toolchain $(cat "$RUSTUP_HOME/settings.toml") --installed")
+    [[ $RUSTUP_AUTO_INSTALL == 0 ]]
+    printf '%s\n' rustc-x86_64-unknown-linux-gnu cargo-x86_64-unknown-linux-gnu clippy-x86_64 rust-analyzer-x86_64
+    if [[ -e $RUSTUP_HOME/fmt ]]; then echo rustfmt-x86_64; fi ;;
+  "component add --toolchain $(cat "$RUSTUP_HOME/settings.toml") rustfmt")
+    touch "$RUSTUP_HOME/fmt"
+    echo "$*" >> "$RUSTUP_HOME/changes" ;;
+  *) exit 2 ;;
+esac
+STUB
+    chmod +x "$HOME/.cargo/bin/rustup"
+    if bash "$tmp/run.sh" --check --apps-only --rust > "$tmp/report"; then exit 1; fi
+    grep -q 'MISSING .*Rust (rustup)' "$tmp/report"
+    [[ ! -e $RUSTUP_HOME/settings.toml && ! -e $RUSTUP_HOME/changes ]]
+    touch "$RUSTUP_HOME/settings.toml"
+    plan --apps-only --rust
+    grep -q 'MISSING .*Rust (rustup)' "$tmp/plan"
+    [[ ! -e $RUSTUP_HOME/changes ]]
+    bash "$tmp/run.sh" --apps-only --rust > "$tmp/report"
+    grep -q 'OK .*Rust (rustup)' "$tmp/report"
+    grep -qx 'default stable' "$RUSTUP_HOME/changes"
+    echo nightly > "$RUSTUP_HOME/settings.toml"
+    mv "$RUSTUP_HOME/fmt" "$RUSTUP_HOME/previous-fmt"
+    if bash "$tmp/run.sh" --check --apps-only --rust > "$tmp/report"; then exit 1; fi
+    bash "$tmp/run.sh" --apps-only --rust > "$tmp/report"
+    grep -qx 'component add --toolchain nightly rustfmt' "$RUSTUP_HOME/changes"
+    bash "$tmp/run.sh" --apps-only --rust > "$tmp/report"
+    grep -q 'already done: Rust components for nightly' "$tmp/report"
+    touch "$RUSTUP_HOME/broken"
+    if bash "$tmp/run.sh" --apps-only --rust > "$tmp/report" 2>&1; then exit 1; fi
+    [[ $(wc -l < "$RUSTUP_HOME/changes") == 3 ]]
+  )
   plan --profile gaming
   grep -q 'OK .*Steam' "$tmp/plan"
   bash "$tmp/run.sh" --apps-only --browsers --no-chromium > "$tmp/report"

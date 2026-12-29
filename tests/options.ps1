@@ -116,6 +116,29 @@ try {
     Expect ([IO.File]::ReadAllText((Join-Path $root 'unrelated.json')) -eq '{}') 'Unrelated file changed'
     Expect (Test-Path (Join-Path $root 'windows-setup-resume.json')) 'Resume file changed'
     $answers.Clear()
+    # Removing a saved selection must never turn on unrelated base apps.
+    foreach ($key in 'codex','steam') {
+        $params = @{appsonly=$true; exportconfig="$key.json"}
+        $params[$key] = $true
+        & $testScript @params
+        $override = @{preview=$true; config="$key.json"}
+        $override["no$key"] = $true
+        Reject { & $testScript @override }
+        $override.firefox = $true
+        $replaced = (& $testScript @override 6>&1 | Out-String)
+        Expect ($replaced -match 'INSTALL +Mozilla Firefox' -and $replaced -notmatch 'INSTALL +(Steam|Battle.net|Codex CLI)') $replaced
+    }
+    Reject { & $testScript -preview -appsonly -nopython }
+    $baseOnly = (& $testScript -preview -appsonly -nosteam 6>&1 | Out-String)
+    Expect ($baseOnly -match 'INSTALL +Battle.net' -and $baseOnly -notmatch 'INSTALL +Steam') $baseOnly
+    $legacy = Join-Path $root 'my-pc.json'
+    [IO.File]::WriteAllText($legacy,'{"profile":"minimal","options":["notweaks"]}')
+    $screen = MenuRun @('2','custom','q')
+    $enabled = MenuRun @('2','custom',(MenuChoice $screen 'tweaks'),'p','q')
+    Expect ($enabled -match 'CHANGE +Mouse' -and $enabled -match 'Settings: gaming') $enabled
+    $enabled = (& $testScript -preview -profile custom -tweaks 6>&1 | Out-String)
+    Expect ($enabled -match 'CHANGE +Mouse') $enabled
+    [IO.File]::Delete($legacy)
     # Allow guide writes only in the isolated test folder.
     $guideScript = $text.Replace("function Write-GuideFile { throw 'Unexpected write' }", '')
     [IO.File]::WriteAllText($testScript, $guideScript)

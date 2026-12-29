@@ -50,6 +50,7 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -version      show the release version
   -diagnostics  save a local ZIP, optionally with -profile or -config
   -appsonly   base apps or just the app flags you specify
+              excluding the last saved app stops setup
   -driversonly  vendor drivers only, no Windows Update
   -nogpu      skip graphics installation, keep chipset and board drivers
   -nodrivers  skip the GPU, chipset and mainboard drivers
@@ -289,10 +290,17 @@ function Resolve-SetupOptions($preset, $file, $explicitFlags) {
   if ('nobase' -in $explicitFlags -or ('nobase' -in $data.flags -and $preset -ne 'default')) {
     $keys = @($keys | Where-Object { $_ -notin 'runtimes','sevenzip','steam','battlenet' })
   }
-  $keys = @(($keys + $data.flags) | Where-Object { $_ -notin $data.omit })
+  $keys += $data.flags
+  # Remember an explicit app selection before exclusions remove its last member.
+  # Otherwise app-only mode would silently fall back to the full base set.
+  $parents = Get-AppParents
+  $appKeys = @($parents.Keys) + @(Get-SingleApps) + @('gaming','tuning','dev','other','riot','all')
+  $hadSelection = @($keys | Where-Object { $_ -in $appKeys }).Count -gt 0
+  $keys = @($keys | Where-Object { $_ -notin $data.omit })
+  if ('tweaks' -in $explicitFlags) { $keys = @($keys | Where-Object { $_ -ne 'notweaks' }) }
   # A group can select an app without its individual flag. Preserve exclusions
   # as ordinary switches so export, elevation and sign-in use the same selection.
-  foreach ($app in (Get-AppParents).Keys) {
+  foreach ($app in $parents.Keys) {
     $exclude = "no$app"
     if ($app -in $explicitFlags) {
       if ($exclude -in $explicitFlags) { throw "Choose either -$app or -$exclude." }
@@ -303,6 +311,9 @@ function Resolve-SetupOptions($preset, $file, $explicitFlags) {
     }
   }
   $keys += @($explicitFlags)
+  if ('appsonly' -in $keys -and $hadSelection -and -not @($keys | Where-Object { $_ -in $appKeys }).Count) {
+    throw 'Choose at least one app.'
+  }
   $allowed = Get-SetupSwitches
   foreach ($key in $keys) {
     if ($key -notin $allowed) { throw 'Unknown setup selection.' }
@@ -364,7 +375,9 @@ function Resolve-SetupScope($options) {
   $leaves = @($parents.Keys | Where-Object { $_ -ne 'aitools' }) + @(Get-SingleApps)
   $selected = @($leaves + @('gaming','tuning','dev','other','riot','all','aitools') |
       Where-Object { $chosen[$_] }).Count -gt 0
-  $skipBase = ($apps -and $selected) -or $chosen.nobase
+  # Only base exclusions (such as -nosteam) make sense with implicit base apps.
+  $otherExclusions = @($parents.Keys | Where-Object { $parents[$_] -ne 'base' -and $chosen["no$_"] })
+  $skipBase = ($apps -and ($selected -or $otherExclusions.Count)) -or $chosen.nobase
   $on = Get-AppSelection $chosen $skipBase
   $picks = @($leaves | Where-Object { $on[$_] -and -not $drivers } | Sort-Object)
   if (($apps -and ($drivers -or '-noapps' -in $flags)) -or
@@ -513,6 +526,11 @@ function Start-SetupMenu {
       foreach ($flag in ($resolved -split ' ')) {
         if ($flag) { $chosen[$flag.Substring(1)] = $true }
       }
+    }
+    # Older profiles may carry the hidden -notweaks switch. Off is the default.
+    if ($chosen.notweaks) {
+      $chosen.Remove('tweaks')
+      $chosen.Remove('notweaks')
     }
     $list = @(Get-SetupSwitches | Where-Object {
       $_ -notmatch 'only$' -and $_ -ne 'notweaks' -and
@@ -2380,7 +2398,9 @@ Setup waits up to five minutes for networking and installers on resume.
 Restart before installing drivers if Windows requests it. Adrenalin setup
 stops if it cannot rule out replacing a newer application.
 Use -appsonly alone for base apps. With app flags, only those selections
-run, including their prerequisites. Use -driversonly for vendor drivers.
+run, including their prerequisites. Removing the last saved app stops setup.
+Select a replacement or use the Apps menu to start over.
+Use -driversonly for vendor drivers.
 Both modes skip Windows Update rounds, scripted restarts and tweaks. Vendor
 installers can still restart Windows. Sign back in with the same account.
 Use -nogpu to skip graphics setup and display offers in setup's update

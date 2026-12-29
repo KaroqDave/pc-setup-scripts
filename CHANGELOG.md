@@ -1,5 +1,31 @@
 # PC setup scripts
 
+## v1.9.1
+
+### Windows
+
+- Removing the last app from a saved apps-only plan now stops setup.
+  Previously this could select Steam, Battle.net, 7-Zip and the runtimes.
+  You can still use `-appsonly` alone for the base apps.
+- Enabling gaming tweaks in the menu or with `-tweaks` now overrides an
+  older profile's disabled setting. Tweaks remain off by default.
+
+### Fedora and CachyOS
+
+- Rust checks now verify the default toolchain and its components.
+  Setup adds missing components to that toolchain and selects stable
+  if no default is configured. Project overrides stay independent.
+- The Apps menu stays open when you try to run an empty selection.
+  Malformed JSON and duplicate filenames now produce short messages.
+  Exports that exceed the profile size limit stop before writing a file.
+
+### Upgrading
+
+- Extract the new download into a separate folder. Copy your saved
+  profiles for the same platform and preview them before running.
+  Finish pending Windows installs in their original folder and keep
+  rollback records with the scripts that created them.
+
 ## v1.9.0
 
 ### Manage saved profiles

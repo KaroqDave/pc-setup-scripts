@@ -46,6 +46,7 @@
 #   --drivers-only  essential driver stack without system upgrade or apps
 #   --apps-only     apps and dependencies only, including Steam graphics libs
 #   --dev-core --python --node --rust --editors --ai-tools --containers
+#   Rust checks the default rustup toolchain and its installed components.
 #   --rocm          AMD compute runtime (separate from new profiles)
 #   --steam --heroic --browsers  individual launchers or Firefox + Chromium
 #   --undo-x3d      remove only recorded, unchanged X3D files
@@ -112,11 +113,16 @@ def unique(pairs):
     if len(dict(pairs)) != len(pairs):
         sys.exit("Duplicate JSON key.")
     return dict(pairs)
-with open(sys.argv[1], encoding="utf-8-sig") as f:
-    data = f.read(16385)
-if len(data) > 16384:
-    sys.exit("Configuration too large.")
-obj = json.loads(data, object_pairs_hook=unique)
+try:
+    with open(sys.argv[1], encoding="utf-8-sig") as f:
+        data = f.read(16385)
+    if len(data) > 16384:
+        sys.exit("Configuration too large.")
+    obj = json.loads(data, object_pairs_hook=unique)
+except json.JSONDecodeError as error:
+    sys.exit(f"Invalid JSON at line {error.lineno}, column {error.colno}.")
+except (OSError, ValueError, RecursionError):
+    sys.exit("Cannot read this profile. Choose a readable UTF-8 JSON file.")
 if type(obj) != dict or set(obj) != {"profile", "options"} or type(obj["options"]) != list:
     sys.exit("Expected profile and options array.")
 if obj["profile"] not in ("default","minimal","developer","gaming","workstation"):
@@ -197,7 +203,7 @@ fi
 # Render the same resolved selections used by preview and installation.
 # Save only differences from the profile, including explicit opt-outs.
 selection_menu() {
-  local name mark choice token index file
+  local name mark choice token index file included
   local -a picks=("${app_names[@]}") args numbers
   if $ONLY_DRIVERS; then
     picks=()
@@ -208,6 +214,7 @@ selection_menu() {
     apps[sunshine]=$SUNSHINE apps[lact]=$LACT apps[snapshots]=$SNAPSHOTS apps[x3d]=$X3D
   fi
   while true; do
+    included=false
     args=(--profile "$PROFILE_NAME")
     printf '\nProfile %s   [x] included   [ ] skipped\n' "$PROFILE_NAME"
     if $ONLY_DRIVERS; then args+=(--drivers-only); echo 'Driver maintenance only.'
@@ -219,7 +226,7 @@ selection_menu() {
     for index in "${!picks[@]}"; do
       name=${picks[index]}
       mark=' '
-      if ${apps[$name]}; then mark=x; fi
+      if ${apps[$name]}; then mark=x; included=true; fi
       printf '%2d [%s] %-16s' "$((index+1))" "$mark" "$name"
       if (( (index+1)%3 == 0 )); then echo; fi
       if [[ ${apps[$name]} != "${defaults[$name]:-false}" ]]; then
@@ -229,6 +236,10 @@ selection_menu() {
     echo
     echo 'P Preview   C Check   D Diagnostics   S Save   R Run   B Back   Q Exit'
     read -r -p 'Action or numbers to toggle (e.g. 2 3): ' choice || exit 0
+    if $ONLY_APPS && ! $included && [[ $choice == [pPcCdDsSrR] ]]; then
+      echo 'Choose at least one app.'
+      continue
+    fi
     case $choice in
       p|P) bash "$SCRIPT_PATH" --preview "${args[@]}" || echo "Check the selections." ;;
       c|C) bash "$SCRIPT_PATH" --check "${args[@]}" || echo "Review missing or unverified items." ;;
@@ -407,8 +418,16 @@ export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
 if [[ $MODE == export ]]; then
   python3 -I - "$EXPORT_FILE" "$PROFILE_NAME" "$@" <<'PYSAVE'
 import json, sys
-with open(sys.argv[1], "x", encoding="utf-8") as f:
-    json.dump(dict(profile=sys.argv[2], options=sys.argv[3:]), f, indent=2)
+data = json.dumps(dict(profile=sys.argv[2], options=sys.argv[3:]), indent=2)
+if len(data) > 16384:
+    sys.exit("Configuration too large to reload. Remove repeated options.")
+try:
+    with open(sys.argv[1], "x", encoding="utf-8") as f:
+        f.write(data)
+except FileExistsError:
+    sys.exit("Profile already exists. Choose a new filename.")
+except OSError:
+    sys.exit("Cannot save the profile. Check free space and folder permissions.")
 PYSAVE
   echo "Saved $EXPORT_FILE"
   exit
@@ -795,7 +814,7 @@ item() {
     pass "$label"
   elif [[ $MODE == preview ]]; then
     case "$1" in
-      rpm|pkg_ok|flatpak|app_ok|have|distrobox_ok|gl_flatpak) INSTALL_COUNT=$((INSTALL_COUNT + 1)); absent "$label (install or repair)" ;;
+      rpm|pkg_ok|flatpak|app_ok|have|distrobox_ok|gl_flatpak|rust_components) INSTALL_COUNT=$((INSTALL_COUNT + 1)); absent "$label (install or repair)" ;;
       *) absent "$label (check or configure)" ;;
     esac
   else
@@ -1070,6 +1089,34 @@ extra() {
   if "$@" >/dev/null 2>&1; then row OK "$label"; else row off "$label ($hint)"; fi
 }
 
+# Use the account default, even when setup is launched inside a Rust project.
+rust_components() {
+  local mode="$1" toolchain installed c
+  local -a missing=()
+  have rustup || return 1
+  if [[ $mode == check && ! -f ${RUSTUP_HOME:-$HOME/.rustup}/settings.toml ]]; then return 1; fi
+  if ! toolchain=$(rustup default 2>&1); then
+    if [[ $mode != install || $toolchain != *'no default toolchain'* ]]; then
+      echo "$toolchain" >&2
+      return 1
+    fi
+    rustup default stable || return 1
+    toolchain=$(rustup default) || return 1
+  fi
+  toolchain=${toolchain% (default)}
+  [[ -n $toolchain && $toolchain != -* && $toolchain != *$'\n'* ]] || return 1
+  installed=$(RUSTUP_AUTO_INSTALL=0 rustup component list --toolchain "$toolchain" --installed) || return 1
+  for c in rustc cargo rust-analyzer clippy rustfmt; do
+    if ! grep -Eq "^$c(-|$)" <<< "$installed"; then missing+=("$c"); fi
+  done
+  if (( ${#missing[@]} )); then
+    [[ $mode == install ]] || return 1
+    rustup component add --toolchain "$toolchain" "${missing[@]}"
+  elif [[ $mode == install ]]; then
+    skip "Rust components for $toolchain"
+  fi
+}
+
 needs_flatpak_gl() {
   [[ $GPU == nvidia ]] && { $HEROIC || $GAMING; }
 }
@@ -1151,7 +1198,7 @@ report() {
     item "Node.js and npm" rpm -q nodejs npm
   fi
   if $RUST; then
-    item "Rust (rustup)" have rustup
+    item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
   fi
   if $CONTAINERS; then
     item "Distrobox and Podman" rpm -q distrobox podman
@@ -1234,6 +1281,9 @@ report() {
     printf '  %s\n' "${NEXT_STEPS[@]}"
     if (( N_REBOOT )); then echo 'Resolve outstanding driver issues before rebooting, then check again.'; fi
     if (( N_MISSING )); then echo 'Review failed checks, resolve manual steps and rerun the same selection.'; fi
+    if [[ ${NEXT_STEPS[*]} == *'Rust (rustup)'* ]]; then
+      echo 'Check rustup default and rerun --apps-only --rust for missing components.'
+    fi
     if [[ ${NEXT_STEPS[*]} == *'Flatpak'* ]]; then echo 'Update Flatpak runtimes and retry after Flathub publishes matching drivers.'; fi
     if [[ ${NEXT_STEPS[*]} == *'X3D driver'* ]]; then echo 'Check BIOS CPPC Dynamic Preferred Cores is set to Driver.'; fi
   fi
@@ -1263,7 +1313,8 @@ Profiles and maintenance
   In --menu, [x] marks included apps. Enter one or more numbers to toggle.
   P previews, C checks, D collects diagnostics, S saves and B goes back.
   Choose M at the main menu to edit, rename or delete local JSON profiles.
-  Save edits under a new name. Recheck outstanding items after reboot.
+  Save edits under a new name. Choose at least one app in the Apps menu.
+  Recheck outstanding items after reboot.
   --profile minimal selects updates and drivers. Gaming adds codecs and
   gaming tools. Developer adds codecs and dev tools to minimal. Workstation
   combines both. Add --rocm for AMD compute with any of these profiles.
@@ -1279,6 +1330,8 @@ Profiles and maintenance
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
   --check --apps-only --steam also verifies 32-bit graphics libraries.
+  --rust checks the default rustup toolchain, including Cargo, Clippy,
+  rustfmt and rust-analyzer. Setup selects stable if no default is set.
   --preview prints a plan without sudo or installation. --health displays
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
@@ -2207,10 +2260,7 @@ if $RUST; then
   fi
   # shellcheck disable=SC1091
   if [[ -f $HOME/.cargo/env ]]; then source "$HOME/.cargo/env"; fi
-  RUST_HAVE="$(rustup component list --installed)"
-  for c in rust-analyzer clippy rustfmt; do
-    [[ "$RUST_HAVE" == *"$c"* ]] || rustup component add "$c"
-  done
+  rust_components install
 fi
 if ${apps[vscode]}; then
   # 6. VS Code (Microsoft repo) ---------------------------------------------

@@ -26,6 +26,9 @@ Profiles and maintenance
   --drivers-only skips upgrades and apps. Use --apps-only with app flags
   for just those apps and dependencies. Keep package databases current.
   --check --apps-only --steam also verifies 32-bit graphics libraries.
+  --rust checks the default rustup toolchain, Cargo, rust-analyzer,
+  Clippy and rustfmt. Setup selects stable when no default is set.
+  Project overrides do not change which toolchain setup checks.
   --preview prints a plan without sudo or installation. --health displays
   local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
