@@ -30,7 +30,8 @@
 #   --lact          also install LACT (GPU fan curves, power limit, clocks)
 #   --help          show flags, defaults and recovery
 #   --version       show the release version
-#   --menu          edit profile selections, preview, check, save or run
+#   --menu          edit selections or manage saved profiles with M
+#   Preview estimates space. Check lists next steps for outstanding items.
 #   --vscode --cursor --claude --opencode --codex --firefox --chromium
 #   --gaming-tools  gaming utilities independently of Steam and Heroic
 #   Omit individual apps or groups with these switches:
@@ -97,6 +98,75 @@ overview() {
   lsblk -d -o NAME,MODEL,SIZE,REV 2>/dev/null || echo 'Storage unverified'
 }
 
+config_path() {
+  local leaf="${1#./}"
+  [[ $leaf =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.json$ && ! -L $SETUP_DIR/$leaf ]] ||
+    die "Use a regular JSON filename in the setup folder."
+  printf '%s/%s' "$SETUP_DIR" "$leaf"
+}
+
+read_config() {
+  python3 -I - "$1" <<'PYCFG'
+import json, re, sys
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        sys.exit("Duplicate JSON key.")
+    return dict(pairs)
+with open(sys.argv[1], encoding="utf-8-sig") as f:
+    data = f.read(16385)
+if len(data) > 16384:
+    sys.exit("Configuration too large.")
+obj = json.loads(data, object_pairs_hook=unique)
+if type(obj) != dict or set(obj) != {"profile", "options"} or type(obj["options"]) != list:
+    sys.exit("Expected profile and options array.")
+if obj["profile"] not in ("default","minimal","developer","gaming","workstation"):
+    sys.exit("Unknown profile.")
+print(obj["profile"])
+for opt in obj["options"]:
+    if type(opt) != str or not re.fullmatch(r"--[a-z][a-z0-9-]*|--lan=[0-9./]+", opt):
+        sys.exit("Invalid option.")
+    print(opt)
+PYCFG
+}
+
+manage_profiles() {
+  local path leaf action target reply index
+  local -a files
+  while true; do
+    files=()
+    echo 'Saved profiles'
+    for path in "$SETUP_DIR"/*.json; do
+      [[ -f $path && ! -L $path ]] || continue
+      leaf=${path##*/}
+      (config_path "$leaf") >/dev/null 2>&1 || continue
+      read_config "$path" >/dev/null 2>&1 || continue
+      files+=("$leaf")
+      printf '%2d %s\n' "${#files[@]}" "$leaf"
+    done
+    if (( ! ${#files[@]} )); then echo 'No profiles. Use S in the selection menu to save one.'; return 1; fi
+    read -r -p 'Profile number or B back: ' index || exit 0
+    [[ $index != [bB] ]] || return 1
+    [[ $index =~ ^[1-9][0-9]{0,5}$ ]] && (( index <= ${#files[@]} )) || continue
+    leaf=${files[index-1]}
+    path=$(config_path "$leaf") || continue
+    # Revalidate the entire plan, including flag conflicts, before file operations.
+    bash "$SCRIPT_PATH" --preview --config "$leaf" >/dev/null || continue
+    read -r -p 'E load and edit, R rename, D delete, B back: ' action || exit 0
+    case $action in
+      e|E) PROFILE_FILE=$leaf; return 0 ;;
+      r|R)
+        read -r -p 'New JSON filename: ' reply || exit 0
+        target=$(config_path "$reply") || continue
+        if [[ -e $target || -L $target ]] || ! mv -nT -- "$path" "$target" || [[ -e $path ]]; then
+          echo 'Could not rename. Choose an unused filename.'
+        fi ;;
+      d|D)
+        read -r -p "Type $leaf to delete this profile: " reply || exit 0
+        if [[ $reply == "$leaf" ]]; then rm -- "$path" || echo 'Could not delete profile.'; fi ;;
+    esac
+  done
+}
+
 MENU=false
 if [[ ${1:-} == --menu ]]; then
   MENU=true
@@ -104,7 +174,7 @@ if [[ ${1:-} == --menu ]]; then
   echo "PC setup $SETUP_VERSION"
   overview
   echo '1 Recommended gaming  2 Profile  3 Customize  4 Drivers  5 Apps'
-  echo '6 Check  7 Diagnostics  8 Guide  9 Resume saved setup  H Health  Q Exit'
+  echo '6 Check  7 Diagnostics  8 Guide  9 Resume saved setup  M Saved profiles  H Health  Q Exit'
   read -r -p 'Choose: ' choice || exit 0
   case $choice in
     1) set -- --profile gaming ;;
@@ -117,6 +187,8 @@ if [[ ${1:-} == --menu ]]; then
     7) exec bash "$SCRIPT_PATH" --diagnostics ;;
     8) exec bash "$SCRIPT_PATH" --guide ;;
     9) set -- --profile custom ;;
+    m|M) manage_profiles || exec bash "$SCRIPT_PATH" --menu
+          set -- --config "$PROFILE_FILE" ;;
     h|H) exec bash "$SCRIPT_PATH" --health ;;
     *) exit 0 ;;
   esac
@@ -183,13 +255,6 @@ selection_menu() {
 }
 
 # Read data only. The same allowlist and conflicts apply to files and CLI.
-config_path() {
-  local leaf="${1#./}"
-  [[ $leaf =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.json$ && ! -L $SETUP_DIR/$leaf ]] ||
-    die "Use a regular JSON filename in the setup folder."
-  printf '%s/%s' "$SETUP_DIR" "$leaf"
-}
-
 PROFILE_NAME="" CONFIG="" EXPORT_FILE="" MODE=apply
 CLI=()
 set_mode() {
@@ -221,27 +286,7 @@ fi
 SAVED=()
 if [[ -n $CONFIG ]]; then
   [[ -f $CONFIG ]] || die "Missing configuration."
-  raw="$(python3 -I - "$CONFIG" <<'PYCFG'
-import json, re, sys
-def unique(pairs):
-    if len(dict(pairs)) != len(pairs):
-        sys.exit("Duplicate JSON key.")
-    return dict(pairs)
-with open(sys.argv[1], encoding="utf-8-sig") as f:
-    data = f.read(16385)
-if len(data) > 16384:
-    sys.exit("Configuration too large.")
-obj = json.loads(data, object_pairs_hook=unique)
-if type(obj) != dict or set(obj) != {"profile", "options"} or type(obj["options"]) != list:
-    sys.exit("Expected profile and options array.")
-if obj["profile"] not in ("default","minimal","developer","gaming","workstation"):
-    sys.exit("Unknown profile.")
-print(obj["profile"])
-for opt in obj["options"]:
-    if type(opt) != str or not re.fullmatch(r"--[a-z][a-z0-9-]*|--lan=[0-9./]+", opt):
-        sys.exit("Invalid option.")
-    print(opt)
-PYCFG
+  raw="$(read_config "$CONFIG"
 )"
   mapfile -t lines <<< "$raw"
   PROFILE_NAME="${PROFILE_NAME:-${lines[0]}}"
@@ -662,8 +707,14 @@ fw_open() {
 }
 
 # Status report -----------------------------------------------------------
+NEXT_STEPS=()
 N_OK=0 N_MISSING=0 N_REBOOT=0
-row()    { printf '  %-8s %s\n' "$1" "$2"; }
+row() {
+  printf '  %-8s %s\n' "$1" "$2"
+  case $1 in
+    MISSING|UNVERIFIED|REBOOT) NEXT_STEPS+=("$1  $2") ;;
+  esac
+}
 group()  { printf '\n %s\n' "$1"; }
 pass()   { row OK "$1"; N_OK=$((N_OK + 1)); }
 absent() { row MISSING "$1"; N_MISSING=$((N_MISSING + 1)); }
@@ -744,7 +795,7 @@ item() {
     pass "$label"
   elif [[ $MODE == preview ]]; then
     case "$1" in
-      rpm|pkg_ok|flatpak|app_ok|have|distrobox_ok) absent "$label (install or repair)" ;;
+      rpm|pkg_ok|flatpak|app_ok|have|distrobox_ok|gl_flatpak) INSTALL_COUNT=$((INSTALL_COUNT + 1)); absent "$label (install or repair)" ;;
       *) absent "$label (check or configure)" ;;
     esac
   else
@@ -1019,7 +1070,12 @@ extra() {
   if "$@" >/dev/null 2>&1; then row OK "$label"; else row off "$label ($hint)"; fi
 }
 
+needs_flatpak_gl() {
+  [[ $GPU == nvidia ]] && { $HEROIC || $GAMING; }
+}
+
 report() {
+  INSTALL_COUNT=0 NEXT_STEPS=()
   N_OK=0 N_MISSING=0 N_REBOOT=0
   printf ' %s, kernel %s\n' "$(cat /etc/fedora-release)" "$(uname -r)"
   printf ' CPU: %s, graphics set up for: %s\n' "$(cpu_name)" "$GPU_LABEL"
@@ -1046,10 +1102,6 @@ report() {
         item "CUDA runtime" rpm -q xorg-x11-drv-nvidia-cuda
         item "Vulkan diagnostic tools" rpm -q vulkan-tools
         if $CODECS; then item "Video acceleration (VA-API)" rpm -q libva-nvidia-driver.x86_64; fi
-        if $HEROIC || $GAMING; then
-          item "Flatpak GL runtime matches the driver" gl_flatpak GL
-          item "Flatpak 32-bit GL runtime matches the driver" gl_flatpak GL32
-        fi
         ;;
       amd)
         group "AMD graphics (Mesa $(mesa_version))"
@@ -1069,6 +1121,10 @@ report() {
         row INFO "No NVIDIA or AMD card found: Fedora's Mesa driver is used as it is"
         ;;
     esac
+  fi
+  if needs_flatpak_gl; then
+    item "Flatpak GL runtime matches the driver" gl_flatpak GL
+    item "Flatpak 32-bit GL runtime matches the driver" gl_flatpak GL32
   fi
   if $ROCM && [[ $GPU != amd && $PROFILE_NAME != default ]]; then
     unverified "ROCm requires a primary AMD GPU"
@@ -1169,7 +1225,18 @@ report() {
     extra "LACT GPU control" "add with --lact" rpm -q lact
   fi
 
-  printf '\n Summary: %d OK, %d missing, %d waiting for a reboot\n' "$N_OK" "$N_MISSING" "$N_REBOOT"
+  printf '\n Summary: %d OK, %d missing or unverified, %d waiting for a reboot\n' "$N_OK" "$N_MISSING" "$N_REBOOT"
+  if [[ $MODE == preview ]]; then
+    printf 'Plan: %d install or repair, %d other checks to resolve, %d unchanged.\n' \
+      "$INSTALL_COUNT" "$((N_MISSING - INSTALL_COUNT))" "$N_OK"
+  elif (( ${#NEXT_STEPS[@]} )); then
+    echo 'Next steps'
+    printf '  %s\n' "${NEXT_STEPS[@]}"
+    if (( N_REBOOT )); then echo 'Resolve outstanding driver issues before rebooting, then check again.'; fi
+    if (( N_MISSING )); then echo 'Review failed checks, resolve manual steps and rerun the same selection.'; fi
+    if [[ ${NEXT_STEPS[*]} == *'Flatpak'* ]]; then echo 'Update Flatpak runtimes and retry after Flathub publishes matching drivers.'; fi
+    if [[ ${NEXT_STEPS[*]} == *'X3D driver'* ]]; then echo 'Check BIOS CPPC Dynamic Preferred Cores is set to Driver.'; fi
+  fi
 }
 
 # Instructions file --------------------------------------------------------
@@ -1179,6 +1246,14 @@ write_guide() {
     printf 'Written by fedora-setup.sh on %s\n' "$(date '+%Y-%m-%d %H:%M')"
     printf 'Refresh this file:  bash%s\n' "$REFRESH"
     echo "Setup $SETUP_VERSION, profile $PROFILE_NAME"
+    show_plan | fold -s -w 80
+    echo "Graphics: $GPU_LABEL"
+    if $STEAM; then echo 'Open Steam once to finish its runtime setup.'; fi
+    if $HEROIC; then echo 'Check the game runner and MangoHud settings in Heroic.'; fi
+    if $ROCM && [[ $GPU == amd ]]; then echo 'Run rocminfo after reboot to check local GPU compute access.'; fi
+    if $CONTAINERS; then echo 'Run podman info to check your rootless container setup.'; fi
+    if $X3D && x3d_cpu; then echo 'Verify GameMode hooks with gamemoded -t.'; fi
+    echo 'The reference sections below also cover optional components.'
     echo 'Use --diagnostics with your selections for a local archive of checks,'
     echo 'kernel graphics messages and hardware details. Review it before sharing.'
     echo 'Delete the diagnostics archive in this folder when finished.'
@@ -1187,6 +1262,8 @@ Profiles and maintenance
   Use --version to identify the release. Keep VERSION.txt with setup.
   In --menu, [x] marks included apps. Enter one or more numbers to toggle.
   P previews, C checks, D collects diagnostics, S saves and B goes back.
+  Choose M at the main menu to edit, rename or delete local JSON profiles.
+  Save edits under a new name. Recheck outstanding items after reboot.
   --profile minimal selects updates and drivers. Gaming adds codecs and
   gaming tools. Developer adds codecs and dev tools to minimal. Workstation
   combines both. Add --rocm for AMD compute with any of these profiles.
@@ -1556,7 +1633,7 @@ The full-codec video driver (mesa-va-drivers-freeworld) comes from RPM Fusion
 and must match the Mesa version exactly. After a Mesa update RPM Fusion can be a
 day or two behind. If the versions conflict, retry after the next repo sync.
 Check Vulkan devices with vulkaninfo --summary and video codecs with vainfo.
-ROCm comes with the dev tools. Run rocminfo to check GPU access for local AI.
+Use --rocm to add AMD compute support to a named profile.
 EOF
     ;;
     *) cat <<'EOF'
@@ -1717,10 +1794,7 @@ diagnostics() (
     date -Is
     echo "Setup version: $SETUP_VERSION"
     echo "Profile: $PROFILE_NAME"
-    if $ONLY_APPS; then echo 'Scope: apps only'
-    elif $ONLY_DRIVERS; then echo 'Scope: drivers only'
-    else echo 'Scope: setup'; fi
-    echo "Selected apps and groups: ${selected_apps[*]:-none}"
+    show_plan
     uname -srmo
     echo "Graphics: $GPU_LABEL"
     if have lspci; then lspci -nnk | grep -Ei -A3 'VGA|3D controller|Display controller' || :; fi
@@ -1736,8 +1810,11 @@ diagnostics() (
   fi
   # GPU options can cause the entire kernel command line to match.
   for file in "$tmp"/*.txt; do
-    LC_ALL=C sed -Ei '/command[ _-]*line|cmdline|boot_image=|(^|[[:space:]])cmd:|password=|token=/Id
+    LC_ALL=C sed -Ei '/command[ _-]*line|cmdline|boot_image=|(^|[[:space:]])cmd:|password|api[_-]?key|token|secret[=:]|authorization[=:]/Id
+      s#https?://[^[:space:]]+#[url]#Ig
+      s/([[:xdigit:]]{2}[:-]){5}[[:xdigit:]]{2}/[address]/g
       s#([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}#[subnet]#g
+      s/\b(10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]{1,3}\.[0-9]{1,3}\b/[address]/g
       s/([[:alnum:]_-]*uuid=)[^[:space:]]+/\1[redacted]/Ig
       s#(/home/)[^/ ]+#\1[user]#g
       s/[[:alnum:]_.+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[email]/g' "$file"
@@ -1748,6 +1825,41 @@ diagnostics() (
   echo "Created $archive"
   echo "Review the text for private details before sharing it."
 )
+
+# Planning allowances, not download sizes. A rerun may already have the packages.
+space_plan() {
+  local system=1 home=1 root_info home_info
+  if $ROCM && [[ $GPU == amd ]]; then system=$((system + 12)); fi
+  if $GAMING; then system=$((system + 4)); home=$((home + 2)); fi
+  if $STEAM; then system=$((system + 1)); home=$((home + 2)); fi
+  if $HEROIC; then home=$((home + 2)); fi
+  if $CORE; then system=$((system + 2)); fi
+  if $RUST; then home=$((home + 2)); fi
+  echo "Estimated free space for a fresh setup: $system GiB system + $home GiB home."
+  if [[ $MODE == apply ]]; then
+    root_info=$(df -Pk / | awk 'END {print $1, $4}')
+    home_info=$(df -Pk "$HOME" | awk 'END {print $1, $4}')
+    if [[ ${root_info% *} == "${home_info% *}" ]]; then system=$((system + home)); fi
+    if (( ${root_info##* } < system * 1048576 || ${home_info##* } < home * 1048576 )); then
+      note "Below the fresh setup estimate. Check df -h before installing missing packages."
+    fi
+  fi
+}
+
+show_plan() {
+  local drivers=true sharing=disabled
+  if $ONLY_APPS; then echo 'Scope: apps only'; drivers=false
+  elif $ONLY_DRIVERS; then echo 'Scope: drivers only'
+  else echo 'Scope: setup'; fi
+  if [[ -n $LAN ]]; then sharing=enabled; fi
+  echo "Selected apps and groups: ${selected_apps[*]:-none}"
+  echo "System upgrade: $UPDATE   Drivers: $drivers   Codecs: $CODECS"
+  echo "Snapshots: $SNAPSHOTS   X3D: $X3D   Sunshine: $SUNSHINE   LACT: $LACT"
+  echo "LAN sharing: $sharing"
+  if [[ $MODE == preview ]]; then
+    echo "Skipped app choices: $((${#app_names[@]} - ${#selected_apps[@]}))"
+  fi
+}
 
 preflight() {
   local path free
@@ -1762,6 +1874,7 @@ preflight() {
       return 1
     fi
   done
+  space_plan
   # Local mirrors can work without public DNS.
   if ! timeout 8 getent ahosts mirrors.fedoraproject.org >/dev/null 2>&1; then
     note "Could not resolve mirrors.fedoraproject.org. Check your connection or local mirror."
@@ -1882,6 +1995,8 @@ fi
 if [[ $MODE == preview ]]; then
   echo "PC setup $SETUP_VERSION"
   echo "Preview ($PROFILE_NAME). OK stays unchanged. MISSING needs installation or review."
+  show_plan
+  space_plan
   if $UPDATE; then echo "Will update system packages. Kernel or driver changes may need a reboot."
   else echo "No system upgrade. Driver changes may need a reboot."; fi
   if $ONLY_APPS; then echo "Skipping driver setup. Apps can add dependencies."; fi
@@ -2211,7 +2326,7 @@ if $HEROIC || $GAMING; then
   # Flatpak games need a GL runtime that matches the NVIDIA driver exactly (Bazzite
   # runs a service for this). Flathub can lag a new driver by a few days. Mesa
   # (AMD, Intel) comes inside the Flatpak runtime, so it needs nothing here.
-  if [[ $GPU == nvidia ]]; then
+  if needs_flatpak_gl; then
     if NV_VERSION="$(driver_rpm)" && [[ $NV_VERSION =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
       NV_DASHED="${NV_VERSION//./-}"
       for gl in GL GL32; do

@@ -187,7 +187,7 @@ for os in fedora cachyos; do
       gl_flatpak() { return 1; }
       flatpak() { echo "$*" >> "$HOME/gl"; }
       # shellcheck disable=SC1090 # Simulate the first gaming Flatpak.
-      source <(sed -n '/^# 8\. Gaming/,/^# 10\. Optional/p' "$file")
+      source <(sed -n '/^needs_flatpak_gl() {/,/^}/p; /^# 8\. Gaming/,/^# 10\. Optional/p' "$file")
       grep -q 'GL.nvidia-600-1//1.4' "$HOME/gl"
       grep -q 'GL32.nvidia-600-1//1.4' "$HOME/gl"
     fi
@@ -214,6 +214,8 @@ done
 # Simulate a fully provisioned system only for the apply tests.
 cat > "$tmp/bin/package" <<'STUB'
 #!/usr/bin/env bash
+if [[ $* == 'list --app --columns=application' ]]; then echo com.heroicgameslauncher.hgl; exit; fi
+if [[ ${NO_GL:-} == yes && ( $* == *Platform.GL*.nvidia* || $* == *heroic-games-launcher* ) ]]; then exit 1; fi
 if [[ -n ${NV_FIXTURE:-} ]]; then
   case "$*" in
     '-q --qf %{VERSION} xorg-x11-drv-nvidia') echo "$NV_FIXTURE"; exit ;;
@@ -257,7 +259,7 @@ STUB
 chmod +x "$tmp/bin/sudo"
 cat > "$tmp/bin/journalctl" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' 'amdgpu timeout /home/sample/private' 'unrelated-secret' 'Kernel command line: root=UUID=private-key amdgpu.dc=1' 'drm UUID=private-key'
+printf '%s\n' 'amdgpu timeout /home/sample/private' 'amdgpu api_key=hide-this' 'drm 192.168.9.33 https://example.invalid/path' 'unrelated-secret' 'Kernel command line: root=UUID=private-key amdgpu.dc=1' 'drm UUID=private-key'
 STUB
 cat > "$tmp/bin/df" <<'STUB'
 #!/usr/bin/env bash
@@ -320,6 +322,14 @@ for os in fedora cachyos; do
   export NV_FIXTURE=610.20 NV_CARD_NAME='GB202 [GeForce RTX 5090]'
   if [[ $os == fedora ]]; then check_steam xorg-x11-drv-nvidia-libs.i686
   else check_steam lib32-nvidia-utils; fi
+  if READY=yes NO_GL=yes bash "$tmp/run.sh" --check --apps-only --heroic > "$tmp/report"; then exit 1; fi
+  grep -q 'MISSING .*Flatpak GL runtime' "$tmp/report"
+  grep -q 'MISSING .*Flatpak 32-bit GL runtime' "$tmp/report"
+  grep -q 'Update Flatpak runtimes' "$tmp/report"
+  READY=yes NO_GL=yes plan --apps-only --gaming-tools
+  grep -q 'MISSING .*Flatpak GL runtime' "$tmp/plan"
+  READY=yes NO_GL=yes bash "$tmp/run.sh" --check --apps-only --firefox > "$tmp/report"
+  READY=yes bash "$tmp/run.sh" --check --apps-only --heroic > "$tmp/report"
   bash "$tmp/run.sh" --health > "$tmp/report"
   grep -q 'OK .*bound to nvidia' "$tmp/report"
   grep -q 'OK .*RTX 5090, 610.20, 32607 MiB, 41 C' "$tmp/report"
@@ -342,7 +352,31 @@ for os in fedora cachyos; do
   grep -q 'Navi 48 bound to amdgpu' "$tmp/plan"
   echo 0x040300 > "$nv/class"
   unset NV_FIXTURE NV_CARD_NAME
+  cp tests/fixtures/linux-v1.8.0.json "$tmp/upgrade.json"
+  plan --config upgrade.json
+  cp "$tmp/plan" "$tmp/old-plan"
+  plan --profile workstation --no-cursor --no-heroic --x3d --no-update
+  cmp "$tmp/old-plan" "$tmp/plan"
+  # Isolate the profile manager from all other test exports.
+  mkdir "$HOME/profiles"
+  cp "$tmp/run.sh" "$HOME/profiles/setup.sh"
+  menu() { bash "$HOME/profiles/setup.sh" --menu > "$tmp/menu"; }
+  echo '{"profile":"developer","options":["--no-cursor","--firefox"]}' > "$HOME/profiles/old.json"
+  echo '{}' > "$HOME/profiles/unrelated.json"
+  ln -s old.json "$HOME/profiles/link.json"
+  printf 'm\n1\nr\nunrelated.json\n1\nr\nsaved.json\n1\ne\n6\ns\nedited.json\nq\n' | menu
+  [[ ! -e $HOME/profiles/old.json && -f $HOME/profiles/saved.json ]]
+  if grep -Eq 'link.json|unrelated.json' "$tmp/menu"; then exit 1; fi
+  grep -q -- '--firefox' "$HOME/profiles/edited.json"
+  if grep -q -- '--no-cursor' "$HOME/profiles/edited.json"; then exit 1; fi
+  printf 'm\n1\nd\nwrong\n1\nd\nedited.json\nb\nq\n' | menu
+  [[ ! -e $HOME/profiles/edited.json && -f $HOME/profiles/saved.json ]]
+  grep -qx '{}' "$HOME/profiles/unrelated.json"
+  plan --profile minimal --rocm
+  grep -q '13 GiB system' "$tmp/plan"
   plan --profile minimal
+  grep -q '1 GiB system' "$tmp/plan"
+  grep -q 'Plan: .*install or repair' "$tmp/plan"
   if grep -Eq 'Steam|ROCm|GameMode|ffmpeg|Compiler|RPM Fusion' "$tmp/plan"; then exit 1; fi
   plan --profile gaming
   grep -q 'MISSING .*Steam' "$tmp/plan"
@@ -356,7 +390,7 @@ for os in fedora cachyos; do
   if grep -Eq 'Steam|Compiler|ROCm' "$tmp/plan"; then exit 1; fi
   plan --apps-only --node --python --browsers
   for term in Node.js 'Python + pip' Firefox; do grep -q "$term" "$tmp/plan"; done
-  if grep -Eq 'Steam|Compiler|ROCm|AMD graphics|Codecs' "$tmp/plan"; then exit 1; fi
+  if grep -Eq 'Steam|Compiler|ROCm|AMD graphics|Codecs: true|Codecs$' "$tmp/plan"; then exit 1; fi
   plan --heroic
   grep -q Heroic "$tmp/plan"
   if grep -Eq 'Steam|Compiler|ROCm' "$tmp/plan"; then exit 1; fi
@@ -400,6 +434,8 @@ for os in fedora cachyos; do
   selected_archive=$(find "$tmp" -name "$os-diagnostics-*.tar.gz" -print -quit)
   tar -xOzf "$selected_archive" system.txt > "$tmp/metadata"
   grep -q 'Setup version: v1.8.0' "$tmp/metadata"
+  grep -q 'LAN sharing: enabled' "$tmp/metadata"
+  grep -q 'System upgrade: true' "$tmp/metadata"
   grep -q 'Profile: workstation' "$tmp/metadata"
   if grep -Eq 'cursor|steam|heroic|menu.json' "$tmp/metadata"; then exit 1; fi
   tar -xOzf "$selected_archive" setup-check.txt > "$tmp/check"
@@ -455,7 +491,7 @@ for os in fedora cachyos; do
   [[ $(stat -c '%a' "$archive") == 600 ]]
   tar -xOzf "$archive" kernel.txt > "$tmp/kernel-log"
   grep -q 'amdgpu timeout' "$tmp/kernel-log"
-  if grep -Eq 'unrelated-secret|sample|private-key|command line' "$tmp/kernel-log"; then exit 1; fi
+  if grep -Eq 'unrelated-secret|hide-this|192.168.9.33|example.invalid|sample|private-key|command line' "$tmp/kernel-log"; then exit 1; fi
   if compgen -G "$tmp/.diagnostics-*" >/dev/null; then exit 1; fi
   if FREE_SPACE=42 bash "$tmp/run.sh" --no-dev > "$tmp/report" 2>&1; then exit 1; fi
   grep -q 'at least 1 GiB' "$tmp/report"
@@ -467,12 +503,15 @@ for os in fedora cachyos; do
     [[ $(package_summary) == 'Native packages added 1, versions changed 1' ]]
   )
   bash "$tmp/run.sh" --guide --lan=192.168.10.0/24
+  grep -q 'Run rocminfo after reboot' "$tmp/$os-setup-guide.txt"
   grep -q 'DRI_PRIME=pci-0000_03_00_0!' "$tmp/$os-setup-guide.txt"
   if bash "$tmp/run.sh" --guide --lan=0.0.0.0/0; then exit 1; fi
   if bash "$tmp/run.sh" --check --eac --no-gaming; then exit 1; fi
   if bash "$tmp/run.sh" --lan=192.168.10.0/24 --no-tuning; then exit 1; fi
   grep -q 'easy.ac/support/articles#linux-setup' "$tmp/$os-setup-guide.txt"
   [[ ! -e $HOME/unexpected-sudo ]]
+  bash "$tmp/run.sh" --guide --profile developer
+  if grep -Eq 'Run rocminfo after reboot|Open Steam once to finish' "$tmp/$os-setup-guide.txt"; then exit 1; fi
   export READY=yes
   plan --profile gaming
   grep -q 'OK .*Steam' "$tmp/plan"

@@ -1,5 +1,36 @@
 # PC setup scripts
 
+## v1.9.0
+
+### Manage saved profiles
+
+- Press **M** on the main menu to choose a saved profile by number.
+  Use **E** to edit, **R** to rename or **D** to delete. Save edits under
+  a new name with **S**. Deleting a profile requires its filename.
+- Windows now shows the groups included by **all** and lets you uncheck
+  them. Apps-only setup rejects groups with every app excluded.
+- Choose 22 additional Windows tools and games individually. Try
+  `-preview -appsonly -python -git -nodejs -codex` or
+  `-preview -profile developer -nobuildtools -noclaude`.
+
+### Preview and verify
+
+- Preview shows the planned work and estimated space for a fresh install.
+  The guide includes tips for selected apps and hardware. Outstanding
+  checks, reboot reminders and suggested fixes appear under **Next steps**.
+- Fedora and CachyOS now check both NVIDIA graphics runtimes for
+  selected Flatpak games in apps-only mode.
+- Diagnostics include effective choices and filter more private details.
+  Review the archive before sharing it.
+
+### Upgrading
+
+- Extract the new download into its own folder. Copy your saved v1.8.0
+  profiles for the same platform and preview them before running.
+  Finish pending Windows installs in their original folder. Keep rollback
+  records with the scripts that created them.
+- Release checks now validate the changelog and exact version metadata.
+
 ## v1.8.0
 
 ### Customize a profile

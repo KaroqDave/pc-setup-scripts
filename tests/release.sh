@@ -15,10 +15,12 @@ archives=("cachyos-setup-$version.tar.gz" "fedora-setup-$version.tar.gz" "window
           <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
   sha256sum "${archives[@]}" | cmp - SHA256SUMS.txt
 )
+printf '%s\n' "$version" > "$tmp/version"
 for os in fedora cachyos; do
   name="$os-setup-$version"
   tar -xzf "$dist/$name.tar.gz" -C "$tmp"
   script="$tmp/$name/$os-setup.sh"
+  cmp "$tmp/version" "$tmp/$name/VERSION.txt"
   cmp "$os/$os-setup.sh" "$script"
   cmp "$os/README.txt" "$tmp/$name/README.txt"
   [[ -x $script ]]
@@ -30,6 +32,7 @@ done
 
 name="windows-setup-$version"
 unzip -q "$dist/$name.zip" -d "$tmp"
+cmp "$tmp/version" "$tmp/$name/VERSION.txt"
 for file in README.txt windows-setup.cmd windows-setup.ps1 windows-diagnostics.ps1; do
   cmp "windows/$file" "$tmp/$name/$file"
 done

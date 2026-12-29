@@ -12,6 +12,15 @@ Before installing Windows on a Ryzen X3D / ASUS X870 desktop
     Leave voltages on Auto. Setup never changes BIOS settings.
 
 Profiles and maintenance
+  Choose M on the main menu to manage saved profiles. Pick a number,
+  then E to edit, R to rename or D to delete. Confirm deletion by typing
+  the filename. Save edits under a new name with S.
+  Preview shows the plan and estimates free space for a fresh install.
+  Check the guide for selected apps and review Next steps after setup.
+  Use -appsonly -git -python -nodejs -codex to select four tools.
+  Use -dev -noclaude -nocursor to exclude apps from the developer group.
+  Select -buildtools for MSVC and the Windows SDK when needed for Rust.
+  With -all, you can uncheck inherited groups and individual tools.
   Double-click windows-setup.cmd for the menu. Use -help for all options.
   -profile minimal installs updates and drivers. Gaming adds runtimes,
   7-Zip, Steam, Battle.net, Epic, EA, Ubisoft and GOG. Developer adds dev

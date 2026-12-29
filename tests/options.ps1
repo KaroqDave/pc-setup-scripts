@@ -62,10 +62,68 @@ try {
     $status = (& $testScript -health 6>&1 | Out-String)
     Expect ($status -match 'Display recovery events in 7 days: 1' -and $status -match 'history unverified') $status
     $answers = [Collections.Queue]::new()
+    function MenuChoice($screen,$key) {
+        $m = [regex]::Match($screen, "(\d+) \[[ x]\] $key\s")
+        Expect $m.Success "Missing menu entry $key"
+        $m.Groups[1].Value
+    }
+    function MenuRun($entries) {
+        foreach ($answer in $entries) { $answers.Enqueue($answer) }
+        & $testScript -menu 6>&1 | Out-String
+    }
+    $start = MenuRun @('5','q')
+    $allIndex = MenuChoice $start 'all'
+    $allMenu = MenuRun @('5',$allIndex,'p','q')
+    foreach ($key in 'dev','gaming','riot','other','tuning','buildtools','codex','nodejs') {
+        Expect ($allMenu -match "\[x\] $key\s") "Inherited choice missing for $key"
+    }
+    $drop = @('dev','riot','afterburner' | ForEach-Object { MenuChoice $start $_ }) -join ' '
+    $subset = MenuRun @('5',$allIndex,$drop,'p','q')
+    Expect ($subset -notmatch 'INSTALL +(Git|C\+\+|Valorant|MSI Afterburner)' -and $subset -match 'INSTALL +CPU-Z') $subset
+    $emptyGroup = @('gaming','epic','ea','ubisoft','gog' | ForEach-Object { MenuChoice $start $_ }) -join ' '
+    $empty = MenuRun @('5',$emptyGroup,'p','q')
+    Expect ($empty -match 'Choose at least one app') $empty
+    Reject { & $testScript -preview -appsonly -gaming -noea -noepic -noubisoft -nogog }
+    Reject { & $testScript -preview -appsonly -aitools -noclaude -noopencode -nocodex }
+    Reject { & $testScript -preview -python -nopython }
+    $single = (& $testScript -preview -appsonly -git -nodejs -python -codex -rust -gpuz 6>&1 | Out-String)
+    foreach ($name in 'Git','Python','Node.js','Codex CLI','Rust','GPU-Z') {
+        Expect ($single -match "INSTALL +$name") $single
+    }
+    Expect ($single -match 'Plan: INSTALL 6' -and $single -notmatch 'GitHub CLI|Afterburner|Claude Code|C\+\+') $single
+    $build = (& $testScript -preview -appsonly -buildtools 6>&1 | Out-String)
+    Expect ($build -match '7 GiB' -and $build -match 'INSTALL +C\+\+') $build
+    $check = (& $testScript -check -appsonly -git 6>&1 | Out-String)
+    Expect ($LASTEXITCODE -eq 1 -and $check -match 'Next steps' -and $check -match 'Rerun the same selection') $check
+
     foreach ($answer in '1','p','q') { $answers.Enqueue($answer) }
     $menu = (& $testScript -menu 6>&1 | Out-String)
     Expect ($menu -match 'Preview of setup .*?-steam' -and -not $answers.Count) 'Menu did not preview gaming'
     Expect (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 1) 'Preview created files'
+    # Load a real 1.8 export, preserve its exclusions and override one child.
+    Copy-Item (Join-Path $PSScriptRoot 'fixtures/windows-v1.8.0.json') (Join-Path $root 'old.json')
+    $old = (& $testScript -preview -config old.json 6>&1 | Out-String)
+    Expect ($old -match 'INSTALL +Python' -and $old -notmatch 'INSTALL +(Cursor|Claude Code|Codex CLI)') $old
+    [IO.File]::WriteAllText((Join-Path $root 'unrelated.json'),'{}')
+    [IO.File]::WriteAllText((Join-Path $root 'windows-setup-resume.json'),'{"profile":"gaming"}')
+    $edit = MenuRun @('m','1','r','unrelated.json','1','r','saved.json','1','e',(MenuChoice $start 'codex'),'p','s','edited.json','q')
+    Expect ($edit -match 'INSTALL +Codex CLI' -and $edit -notmatch 'INSTALL +Claude Code|windows-setup-resume.json') $edit
+    $again = (& $testScript -preview -config edited.json 6>&1 | Out-String)
+    Expect ($again -match 'INSTALL +Codex CLI' -and $again -notmatch 'INSTALL +(Cursor|Claude Code)') $again
+    $null = MenuRun @('m','1','d','wrong','1','d','edited.json','b','q')
+    Expect (-not (Test-Path (Join-Path $root 'edited.json'))) 'Profile was not deleted'
+    Expect (Test-Path (Join-Path $root 'saved.json')) 'Renamed profile was lost'
+    Expect ([IO.File]::ReadAllText((Join-Path $root 'unrelated.json')) -eq '{}') 'Unrelated file changed'
+    Expect (Test-Path (Join-Path $root 'windows-setup-resume.json')) 'Resume file changed'
+    $answers.Clear()
+    # Allow guide writes only in the isolated test folder.
+    $guideScript = $text.Replace("function Write-GuideFile { throw 'Unexpected write' }", '')
+    [IO.File]::WriteAllText($testScript, $guideScript)
+    $null = & $testScript -guide -appsonly -python 6>&1
+    $guide = [IO.File]::ReadAllText((Join-Path $root 'windows-setup-guide.txt'))
+    Expect ($guide -match 'Selected apps: python' -and $guide -match 'run python --version' -and
+        $guide -notmatch 'Launch Steam once' -and $guide -match 'Next steps') 'Guide did not reflect the plan'
+    [IO.File]::WriteAllText($testScript, $text)
     foreach ($answer in '2','developer','q') { $answers.Enqueue($answer) }
     $menu = (& $testScript -menu 6>&1 | Out-String)
     Expect ($menu -match '(\d+) \[x\] cursor\s') 'Menu missed inherited Cursor selection'

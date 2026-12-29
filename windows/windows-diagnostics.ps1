@@ -8,7 +8,8 @@ param(
     [ValidateRange(1,30)][int]$Days = 7,
     [ValidatePattern('^(development|v[0-9]+\.[0-9]+\.[0-9]+)$')][string]$SetupVersion = 'development',
     [ValidateSet('default','minimal','gaming','developer','workstation','custom')][string]$SetupProfile = 'default',
-    [ValidatePattern('^(-[a-z]+( -[a-z]+)*)?$')][string]$Selections = ''
+    [ValidatePattern('^(-[a-z]+( -[a-z]+)*)?$')][string]$Selections = '',
+    [ValidatePattern('^[a-zA-Z0-9 ,:-]+$')][string[]]$Plan = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,8 @@ function Clean([string]$text) {
     $text = $text -replace '(?i)\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b','[email]'
     $text = $text -replace '(?i)https?://[^\s"''<>]+','[url]'
     $text = $text -replace '(?i)\[computer\]\\[^\\\s"''<>]+','[computer]\[user]'
+    $text = $text -replace '(?i)\b(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}\b','[address]'
+    $text = $text -replace '\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b','[address]'
     if ($env:USERNAME) { $text = $text -replace ('(?i)\b'+[regex]::Escape($env:USERNAME)+'\b'),'[user]' }
     $text = $text -replace '(?im)^.*(?:command[\s_-]*line|befehlszeile|\bcmd(?:\.exe|line)?\s*[:=]|\b(?:cmd|powershell|pwsh)\.exe\s|password|api[_-]?key|(?:access[_-]?)?token|(?:auth|secret)\s*[:=]).*$', '[sensitive line omitted]'
     $text = $text -replace '(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b','[guid]'
@@ -49,6 +52,7 @@ Section 'Setup' {
     "Setup version: $SetupVersion"
     "Profile: $SetupProfile"
     "Selected switches: $Selections"
+    $Plan
 }
 Section 'System' {
     "Collected locally at $((Get-Date).ToString('o'))"

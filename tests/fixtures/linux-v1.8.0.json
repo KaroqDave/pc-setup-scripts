@@ -1,0 +1,9 @@
+{
+  "profile": "workstation",
+  "options": [
+    "--no-cursor",
+    "--no-heroic",
+    "--x3d",
+    "--no-update"
+  ]
+}

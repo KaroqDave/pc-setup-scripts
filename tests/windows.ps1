@@ -6,7 +6,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
 $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish-InstallRecord',
-    'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Get-LocalConfigPath','Read-SetupConfig','Get-SetupSwitches','Resolve-SetupOptions','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
+    'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Get-LocalConfigPath','Read-SetupConfig','Get-AppParents','Get-SingleApps','Get-AppSelection','Get-SetupSwitches','Resolve-SetupOptions','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
     'Read-NvidiaSmi','Get-ReBarState','Get-NvidiaCard','Get-NvidiaInstalled','Get-GeForceModel','Get-NvidiaLatest','Install-NvidiaDriver',
     'Install-NvidiaApp','Get-NvidiaAppDownload','Get-NvidiaAppVersion',
     'Get-WingetResult','Request-WingetRestart','Test-ExcludedDriver','Test-RadeonInstall',
@@ -368,7 +368,7 @@ Install-App $app
 if ($failure -notlike '*exit 5*') { throw 'Unexpected WinGet errors must stop installation' }
 
 # Use the actual app list and switches, with no downloads or installer processes.
-function Get-OptionalInstalls([switch]$nvidiaapp,[switch]$appsonly,[switch]$hwinfo, [switch]$magician, [switch]$tuning,
+function Get-OptionalInstalls([switch]$nvidiaapp,[switch]$appsonly,[switch]$nodejs,[switch]$python,[switch]$codex,[switch]$noafterburner,[switch]$nocodex,[switch]$hwinfo, [switch]$magician, [switch]$tuning,
                               [switch]$firefox, [switch]$chrome, [switch]$armoury,
                               [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
     $flags = ($PSBoundParameters.Keys | ForEach-Object { "-$_" }) -join ' '
@@ -387,6 +387,12 @@ function Get-OptionalInstalls([switch]$nvidiaapp,[switch]$appsonly,[switch]$hwin
     function Install-CorsairAura { 'CorsairAura' }
     Install-SelectedApps
 }
+Assert-Equal ((Get-OptionalInstalls -appsonly -python -nodejs -codex) -join ',') 'Python.Python.3.14,OpenJS.NodeJS.LTS,OpenAI.Codex'
+$filtered = @(Get-OptionalInstalls -appsonly -all -noafterburner -nocodex)
+Assert-Equal ($filtered -contains 'OpenAI.Codex') $false
+Assert-Equal ($filtered -contains 'Guru3D.Afterburner') $false
+Assert-Equal ($filtered -contains 'CPUID.CPU-Z') $true
+Assert-Equal ($filtered -contains 'Anomaly.OpenCode') $true
 Assert-Equal ((Get-OptionalInstalls -appsonly -nvidiaapp) -join ',') 'NVIDIA.App'
 Assert-Equal ((Get-OptionalInstalls -nvidiaapp -noapps) -join ',') ''
 Assert-Equal ((Get-OptionalInstalls -appsonly -firefox) -join ',') 'Mozilla.Firefox'
@@ -623,6 +629,10 @@ function Test-Maintenance {
     $nodrivers=$false
     $nogpu=$false
     $noupdate=$false
+    $scope = Resolve-SetupScope '-appsonly -buildtools'
+    Assert-Throws { Test-StorageBudget 6GB 6GB $true } '*Low disk*'
+    $scope = Resolve-SetupScope '-appsonly -dev -nobuildtools'
+    Test-StorageBudget 6GB 6GB $true
     Test-StorageBudget 7GB 7GB $true
     Assert-Throws { Test-StorageBudget 4GB 4GB $true } '*Low disk*'
     Assert-Throws { Test-StorageBudget 10GB 1GB $false } '*Low disk*'

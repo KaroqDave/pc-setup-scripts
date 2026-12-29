@@ -1,6 +1,13 @@
 FEDORA SETUP
 
 Profiles and maintenance
+  Choose M on the main menu to manage saved profiles. Pick a number,
+  then E to edit, R to rename or D to delete. Confirm deletion by typing
+  the filename. Save edits under a new name with S.
+  Preview shows the plan and estimates free space for a fresh install.
+  Check the guide for selected apps and review Next steps after setup.
+  Add system and home estimates if both directories share a drive.
+  Apps-only checks verify GL and GL32 for selected NVIDIA Flatpak games.
   Use --version to identify the release. Keep VERSION.txt with setup.
   In --menu, [x] marks included apps. Enter one or more numbers to toggle.
   P previews, C checks, D collects diagnostics, S saves and B goes back.

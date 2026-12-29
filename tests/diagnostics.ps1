@@ -16,7 +16,7 @@ function Get-WinEvent($FilterHashtable) {
     $login = $FilterHashtable.LogName -like '*Session*'
     $ev = [pscustomobject]@{
         TimeCreated=$eventTime.AddSeconds(-10); ProviderName='Display'; Level=2; Id=4101
-        RecordId=1; Message='amdwddmg C:\Users\SampleUser\trace S-1-5-21-1-1-1-2 test@example.invalid'
+        RecordId=1; Message='amdwddmg C:\Users\SampleUser\trace S-1-5-21-1-1-1-2 test@example.invalid 192.168.9.33 AA:BB:CC:DD:EE:FF'
     }
     if ($login) { $ev.Id=21; $ev.Message='PRIVATE_LOGIN_NAME' }
     $ev | Add-Member ScriptMethod ToXml { '<Event><Computer>PRIVATE_NAME</Computer><Data>PCI Express</Data></Event>' }
@@ -58,11 +58,11 @@ try {
             try { $reader.ReadToEnd() } finally { $reader.Dispose() }
         }
         $text = $body -join ' '
-        foreach ($needle in 'Setup version: v1.8.0','Profile: developer','Selected switches: -dev -nobase','NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
+        foreach ($needle in 'Selected apps:', 'buildtools', 'Windows Update: True', 'Settings: none', 'Setup version: v1.8.0','Profile: developer','Selected switches: -dev -nobase','NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
             'LiveKernelEvent 141 / 10','PCI Express') {
             if (-not $text.Contains($needle)) { throw "Missing $needle" }
         }
-        if ($text -match 'PRIVATE_ARGUMENT|VisibleName|SECRET_CONTENT|PRIVATE_LOGIN_NAME|PRIVATE_NAME|SampleUser|test@example|S-1-5-21-') {
+        if ($text -match '192.168.9.33|AA:BB:CC|PRIVATE_ARGUMENT|VisibleName|SECRET_CONTENT|PRIVATE_LOGIN_NAME|PRIVATE_NAME|SampleUser|test@example|S-1-5-21-') {
             throw 'Unexpected private content in the archive'
         }
     } finally { $zip.Dispose() }

@@ -5,9 +5,9 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA with kernel build and GPU checks or AMD Mesa (ROCm with dev tools), codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Editable app selections, Steam dependency checks, optional X3D switching, preview, X3D rollback, native package totals and diagnostics |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA runtime and per-kernel module checks or AMD firmware and RADV, ROCm with dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Editable app selections, Steam dependency checks, optional X3D switching, preview, X3D rollback, native package totals and diagnostics |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Interactive app exclusions, preview, selective drivers, gaming settings backup, restart recovery and diagnostics |
+| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA with kernel build and GPU checks or AMD Mesa with optional ROCm, codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Saved profiles, app dependency checks, disk estimates, X3D rollback, verification and diagnostics |
+| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA runtime and per-kernel module checks or AMD firmware and RADV, optional ROCm, dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Saved profiles, app dependency checks, disk estimates, X3D rollback, verification and diagnostics |
+| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Saved profiles, individual developer and monitoring tools, disk estimates, selective drivers, gaming settings backup, restart recovery and diagnostics |
 
 ## Download
 
@@ -22,9 +22,9 @@ Download the archive for your system and `SHA256SUMS.txt` from the
 - `SHA256SUMS.txt`: checksums of all archives
 
 Before extracting, compare the archive's SHA-256 with its entry in
-`SHA256SUMS.txt`. For example, for v1.8.0 use
-`sha256sum fedora-setup-v1.8.0.tar.gz` on Linux or
-`Get-FileHash .\windows-setup-v1.8.0.zip -Algorithm SHA256` in PowerShell.
+`SHA256SUMS.txt`. For example, for v1.9.0 use
+`sha256sum fedora-setup-v1.9.0.tar.gz` on Linux or
+`Get-FileHash .\windows-setup-v1.9.0.zip -Algorithm SHA256` in PowerShell.
 Use the actual filename you downloaded.
 
 To publish a release, select **Actions > Release > Run workflow**, choose
@@ -55,6 +55,11 @@ A checkmark (`[x]`) shows what the profile includes. Enter space-separated
 numbers to change several choices. Press **P** to preview, **C** to check
 the PC against your choices, **D** to collect diagnostics, **S** to save
 a new JSON file or **R** to run setup. **B** goes back and **Q** exits.
+Use **M** on the main menu for saved profiles. Choose a file by number,
+then **E** to edit it, **R** to rename it or **D** to delete it. Confirm
+deletion by typing the filename. Save edits under a new name. Setup keeps
+the original until you delete it. Keep separate folders for each platform.
+
 On Linux, choose **9** to edit `my-pc.json`. On Windows, choose **2** then
 `custom`. Windows **9** resumes an interrupted setup.
 
@@ -70,6 +75,11 @@ On Linux, choosing an individual app starts from minimal when no profile
 is given. An exclusion on its own modifies the default setup. Use
 `--apps-only` for app maintenance without a system upgrade.
 On Windows use `-appsonly` for just the selected apps and prerequisites.
+The Apps menu starts empty. Selecting `all` includes the dev, gaming,
+tuning, other and Riot groups. Turn off groups or individual items before
+running. For example, `-appsonly -python -git -nodejs -codex` selects four
+tools. Use `-dev -noclaude -nocodex` to keep OpenCode. Rust projects using
+MSVC also need `-buildtools` unless you already have the compiler and SDK.
 
 ```powershell
 .\windows-setup.cmd -preview -profile gaming -tweaks -armoury -lghub -hwinfo -magician -firefox
@@ -84,6 +94,12 @@ bash fedora-setup.sh --preview --profile custom
 bash cachyos-setup.sh --export-config my-pc.json --profile developer --rocm
 bash cachyos-setup.sh --config my-pc.json
 ```
+
+Preview shows the selection, planned actions, skipped work and estimated
+disk space. Estimates are planning allowances for fresh installs and exclude
+game libraries. Linux shows system and home space separately. Add them on a
+shared drive. Windows reserves installer workspace separately. Setup warns
+below the estimate and stops below its minimum working space.
 
 Preview queries inventory and may query catalogs. It does not install, write
 setup files, elevate or reboot. Availability, final download sizes and reboot
@@ -118,6 +134,12 @@ pending run. Keep the setup folder until the last sign-in. On Linux rerun the
 same command to continue. Use `-help` or `--help` for conflicts and recovery.
 
 ## Checking the result
+
+The generated guide starts with your selections and relevant follow-up
+steps. Reference sections cover optional features. Review **Next steps**
+after a check or setup. On NVIDIA systems using Heroic or gaming Flatpaks,
+apps-only checks include the matching GL and GL32 runtimes. If Flathub
+lags a driver update, update Flatpak runtimes and check again later.
 
 After reboot, use the verification command printed at the end of setup or
 saved in the guide. It includes your selection flags. On Linux, NVIDIA
@@ -230,10 +252,10 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | Flag | What it does |
 |---|---|
 | `--version` | Print the release version without running setup |
-| `--help`, `--menu`, `--health` | Show usage, choose interactively or check hardware including the NVIDIA driver |
+| `--help`, `--menu`, `--health` | Show usage, edit and manage profiles or check NVIDIA hardware |
 | `--preview`, `--profile NAME` | Plan without sudo or select a profile |
 | `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
-| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps without a full upgrade. Steam checks include 32-bit graphics libraries |
+| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps without a full upgrade. Includes Steam dependencies and relevant NVIDIA Flatpak runtime checks |
 | `--dev-core`, `--python`, `--node`, `--rust`, `--editors`, `--ai-tools`, `--containers` | Choose development groups individually |
 | `--rocm`, `--steam`, `--heroic`, `--browsers` | AMD compute, Steam, Heroic or Firefox and Chromium |
 | `--vscode`, `--cursor`, `--claude`, `--opencode`, `--codex` | Select individual editors and AI tools |
@@ -279,10 +301,10 @@ bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | Flag | What it does |
 |---|---|
 | `--version` | Print the release version without running setup |
-| `--help`, `--menu`, `--health` | Show usage, choose interactively or check hardware including the NVIDIA driver |
+| `--help`, `--menu`, `--health` | Show usage, edit and manage profiles or check NVIDIA hardware |
 | `--preview`, `--profile NAME` | Plan without sudo or select a profile |
 | `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
-| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps without a full upgrade. Steam checks include 32-bit graphics libraries |
+| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps without a full upgrade. Includes Steam dependencies and relevant NVIDIA Flatpak runtime checks |
 | `--dev-core`, `--python`, `--node`, `--rust`, `--editors`, `--ai-tools`, `--containers` | Choose development groups individually |
 | `--rocm`, `--steam`, `--heroic`, `--browsers` | AMD compute, Steam, Heroic or Firefox and Chromium |
 | `--vscode`, `--cursor`, `--claude`, `--opencode`, `--codex` | Select individual editors and AI tools |
@@ -395,6 +417,16 @@ windows-setup.cmd -tweaks -armoury    :: gaming settings and Armoury Crate
 | `-nochipset`, `-noboard` | Omit that vendor step. Both also skip Windows Update driver offers because chipset and board categories overlap |
 | `-nosteam`, `-nobattlenet`, `-noruntimes`, `-nosevenzip` | Skip individual base apps |
 | `-noepic`, `-noea`, `-noubisoft`, `-nogog` | Skip individual launchers |
+| `-afterburner`, `-rtss`, `-cpuz`, `-gpuz` | Select monitoring tools individually |
+| `-noafterburner`, `-nortss`, `-nocpuz`, `-nogpuz` | Exclude monitoring tools individually |
+| `-git`, `-githubcli`, `-pwsh`, `-python`, `-nodejs` | Select developer tools individually |
+| `-nogit`, `-nogithubcli`, `-nopwsh`, `-nopython`, `-nonodejs` | Exclude developer tools individually |
+| `-buildtools`, `-rust`, `-cmake`, `-ninja`, `-ripgrep`, `-fd`, `-jq` | Select build and command-line tools individually |
+| `-nobuildtools`, `-norust`, `-nocmake`, `-noninja`, `-noripgrep`, `-nofd`, `-nojq` | Exclude build and command-line tools individually |
+| `-claude`, `-opencode`, `-codex` | Select coding CLIs individually |
+| `-noclaude`, `-noopencode`, `-nocodex` | Exclude coding CLIs individually |
+| `-valorant`, `-league`, `-ddu` | Select Valorant (EU), League of Legends (EUW) and Display Driver Uninstaller individually |
+| `-novalorant`, `-noleague`, `-noddu` | Exclude Valorant (EU), League of Legends (EUW) and Display Driver Uninstaller individually |
 | `-noobs`, `-nohwinfo`, `-novscode`, `-nocursor`, `-noaitools` | Exclude apps from tool groups |
 | `-nobase`, `-noaura` | Omit automatic base apps or skip the Corsair memory plugin |
 | `-steam`, `-battlenet`, `-epic`, `-ea`, `-ubisoft`, `-gog` | Choose launchers individually |
@@ -547,9 +579,11 @@ script links to the board's support page instead.
 Every download includes `VERSION.txt`. Keep it next to setup so help,
 previews and diagnostic reports can show the release. Source checkouts
 without this file display `development`. Diagnostics describe the requested
-plan. They omit the config filename. Linux also masks subnet addresses.
+plan and effective app and system settings. They omit the config filename
+and filter private IPv4 and MAC addresses. Check the contents before sharing.
 
-All three can export a local JSON file of selections. Windows preserves
+All three can export local JSON files of selections. **M** manages these
+files in the setup folder. Windows keeps resume data separate. Windows preserves
 app exclusions across exports and restarts. On Linux, a saved
 `--x3d` selection still requires gaming tools. Preview it with
 `--preview --config my-pc.json` before applying it. Keep the Windows
@@ -591,7 +625,9 @@ of the Windows script in Windows PowerShell 5.1 (the version it runs in), and
 the line endings each system needs (LF for the
 `.sh` files, CRLF for the Windows files). Before publishing, the release workflow verifies the checksums,
 extracts the downloads, compares the files with the tested checkout and
-runs the help command from each archive.
+checks the exact VERSION.txt contents and runs the help and version commands
+from each archive. Publishing requires a single matching changelog section
+with completed release notes. Tests load saved v1.8.0 selections.
 
 The **Vendor checks** workflow runs every Monday at 06:17 UTC or manually
 from Actions. It checks pinned downloads, fallback executable signatures
