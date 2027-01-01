@@ -28,7 +28,7 @@ Setup scripts for a fresh PC install, one folder for Linux and one for Windows:
 
 | Folder | Systems | Script |
 |---|---|---|
-| `linux/` | Fedora KDE, CachyOS KDE, Ubuntu/Kubuntu (24.04 LTS+) | `linux-setup.sh` (bash, modular `lib/` + `distros/`) |
+| `linux/` | Fedora KDE, Bazzite, CachyOS KDE, Ubuntu/Kubuntu (24.04 LTS+) | `linux-setup.sh` (bash, modular `lib/` + `distros/`) |
 | `windows/` | Windows 10/11 | `windows-setup.ps1`, started by `windows-setup.cmd` |
 
 `README.md` gives an overview of both; each folder has its own `README.txt`.
@@ -61,9 +61,10 @@ Both platforms follow the same design. Keep it that way when you change one.
   `linux/lib/common.sh` and distro-specific backends in `linux/distros/*.sh`.
 - **Windows script** must run in Windows PowerShell 5.1 (no PowerShell 7-only
   syntax such as `??`, `?:` or `&&`). It restarts itself as admin.
-- **Consistent flags:** Linux uses `--check --guide --no-update --no-dev
-  --no-gaming --no-tuning --no-snapshots --flatpak --sunshine --lact`; Windows
-  uses lowercase single-dash flags (`-check -guide -noupdate -dev -all ...`).
+- **Consistent flags:** Linux uses `--menu --check --guide --no-update --gaming
+  --no-gaming --dev --no-dev --flatpak --rocm`; Windows uses lowercase
+  single-dash flags (`-menu -check -guide -noupdate -gaming -nogaming -dev
+  -nodev -all ...`). Running either script with no arguments opens the menu.
 
 ## When you change a script, also update
 

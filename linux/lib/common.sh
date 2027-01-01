@@ -49,7 +49,7 @@ if obj["profile"] not in ("default","minimal","developer","gaming","workstation"
     sys.exit("Unknown profile.")
 print(obj["profile"])
 for opt in obj["options"]:
-    if type(opt) != str or not re.fullmatch(r"--[a-z][a-z0-9-]*|--lan=[0-9./]+", opt):
+    if type(opt) != str or not re.fullmatch(r"--[a-z][a-z0-9-]*", opt):
         sys.exit("Invalid option.")
     print(opt)
 PYCFG
@@ -93,43 +93,90 @@ manage_profiles() {
   done
 }
 
-# Render the same resolved selections used by preview and installation.
+group_all_on() {
+  local member
+  for member in "$@"; do
+    ${apps[$member]:-false} || return 1
+  done
+}
+
+# Render categorized selections shared across preview, check and installation.
 # Save only differences from the profile, including explicit opt-outs.
 selection_menu() {
-  local name mark choice token index file included
-  local -a picks=("${app_names[@]}") args numbers
+  local name mark choice token index file included col section items_str item
+  local -a picks=() args numbers section_names section_items
   if $ONLY_DRIVERS; then
-    picks=()
-  elif ! $ONLY_APPS; then
-    picks+=(no-update sunshine lact snapshots x3d flatpak)
+    section_names=()
+    section_items=()
+  elif $ONLY_APPS; then
+    section_names=("Options" "Gaming" "Browsers & Apps" "Development")
+    section_items=(
+      "flatpak"
+      "gaming steam lutris protonplus"
+      "firefox chromium discord obs vlc"
+      "dev dev-core python node rust vscode cursor claude opencode codex"
+    )
+    apps[flatpak]=$FLATPAK
+  else
+    section_names=("System & Extras" "Gaming" "Browsers & Apps" "Development")
+    section_items=(
+      "no-update flatpak rocm"
+      "gaming steam lutris protonplus"
+      "firefox chromium discord obs vlc"
+      "dev dev-core python node rust vscode cursor claude opencode codex"
+    )
     apps[no-update]=false
     if ! $UPDATE; then apps[no-update]=true; fi
-    apps[sunshine]=$SUNSHINE apps[lact]=$LACT apps[snapshots]=$SNAPSHOTS
-    apps[x3d]=$X3D apps[flatpak]=$FLATPAK
+    apps[flatpak]=$FLATPAK
   fi
+  for items_str in "${section_items[@]}"; do
+    for item in $items_str; do
+      picks+=("$item")
+    done
+  done
+
   while true; do
     included=false
     args=(--profile "$PROFILE_NAME")
-    printf '\nProfile %s   [x] included   [ ] skipped\n' "$PROFILE_NAME"
+    printf '\nProfile: %s   [x] included   [ ] skipped\n' "$PROFILE_NAME"
     if $ONLY_DRIVERS; then args+=(--drivers-only); echo 'Driver maintenance only.'
     elif $ONLY_APPS; then
       args+=(--apps-only)
-      if $FLATPAK; then args+=(--flatpak); fi
       echo 'Apps and dependencies only.'
-    else
-      if ! $ALLOW_LAN; then args+=(--no-tuning); fi
-      if [[ -n $LAN ]]; then args+=("--lan=$LAN"); echo "LAN sharing $LAN"; fi
     fi
-    for index in "${!picks[@]}"; do
-      name=${picks[index]}
-      mark=' '
-      if ${apps[$name]}; then mark=x; included=true; fi
-      printf '%2d [%s] %-16s' "$((index+1))" "$mark" "$name"
-      if (( (index+1)%3 == 0 )); then echo; fi
-      if [[ ${apps[$name]} != "${defaults[$name]:-false}" ]]; then
+
+    index=0
+    for section in "${!section_names[@]}"; do
+      printf '\n %s\n' "${section_names[section]}"
+      col=0
+      for name in ${section_items[section]}; do
+        index=$((index + 1))
+        mark=' '
+        if [[ $name == gaming ]]; then
+          if group_all_on "${game_names[@]}"; then mark=x; fi
+        elif [[ $name == dev ]]; then
+          if group_all_on "${dev_names[@]}"; then mark=x; fi
+        elif ${apps[$name]:-false}; then
+          mark=x
+        fi
+        printf ' %2d [%s] %-15s' "$index" "$mark" "$name"
+        col=$((col + 1))
+        if (( col % 3 == 0 )); then echo; fi
+      done
+      if (( col % 3 != 0 )); then echo; fi
+    done
+
+    for name in "${app_names[@]}"; do
+      if ${apps[$name]:-false}; then included=true; fi
+      if [[ ${apps[$name]:-false} != "${defaults[$name]:-false}" ]]; then
         if ${apps[$name]}; then args+=("--$name"); else args+=("--no-$name"); fi
       fi
     done
+    if ! $ONLY_DRIVERS; then
+      if ! $ONLY_APPS && ${apps[no-update]:-false}; then args+=(--no-update); fi
+      if ${apps[flatpak]:-false}; then args+=(--flatpak); fi
+    fi
+
     echo
     echo 'P Preview   C Check   D Diagnostics   S Save   R Run   B Back   Q Exit'
     read -r -p 'Action or numbers to toggle (e.g. 2 3): ' choice || exit 0
@@ -154,9 +201,23 @@ selection_menu() {
             continue
           fi
           name=${picks[token-1]}
-          if ${apps[$name]}; then apps[$name]=false; else apps[$name]=true; fi
-          if [[ $name == x3d ]] && ${apps[x3d]}; then apps[gaming-tools]=true; fi
-          if [[ $name == gaming-tools ]] && ! ${apps[gaming-tools]}; then apps[x3d]=false; fi
+          if [[ $name == gaming ]]; then
+            if group_all_on "${game_names[@]}"; then
+              for item in "${game_names[@]}"; do apps[$item]=false; done
+            else
+              for item in "${game_names[@]}"; do apps[$item]=true; done
+            fi
+          elif [[ $name == dev ]]; then
+            if group_all_on "${dev_names[@]}"; then
+              for item in "${dev_names[@]}"; do apps[$item]=false; done
+            else
+              for item in "${dev_names[@]}"; do apps[$item]=true; done
+            fi
+          elif ${apps[$name]:-false}; then
+            apps[$name]=false
+          else
+            apps[$name]=true
+          fi
         done ;;
     esac
   done
@@ -207,8 +268,10 @@ flatpak_has_flathub() {
 }
 
 flathub_ready() {
-  need_pkgs flatpak
-  flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  if ! have flatpak; then need_pkgs flatpak; fi
+  if ! flatpak_has_flathub; then
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  fi
   if $FLATPAK; then distro_flatpak_desktop_integration; fi
 }
 
@@ -233,22 +296,6 @@ gl_flatpak() {
   local v
   v="$(nv_installed_version)" && [[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]] || return 1
   flatpak info "org.freedesktop.Platform.$1.nvidia-${v//./-}" 1.4
-}
-
-hud_layer() {
-  local rt
-  rt="$(flatpak info --show-runtime com.heroicgameslauncher.hgl 2>/dev/null)" || return 0
-  printf '%s' "${rt##*/}"
-}
-
-install_heroic_mangohud_layer() {
-  local branch
-  branch="$(hud_layer)"
-  if [[ -n $branch ]] && ! flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$branch" >/dev/null 2>&1; then
-    flathub_ready
-    flatpak install --user -y flathub "org.freedesktop.Platform.VulkanLayer.MangoHud//$branch" \
-      || echo "NOTE: MangoHud for Heroic isn't on Flathub for $branch yet."
-  fi
 }
 
 install_flatpak_nvidia_gl() {
@@ -315,165 +362,12 @@ detect_gpu() {
   else GPU=other; fi
 }
 
-# Only the two-CCD X3D chips (7900X3D, 7950X3D, 9900X3D, 9950X3D) have the V-Cache
-# driver that x3d-mode switches. One-CCD X3D chips need nothing extra.
-x3d_cpu()      { [[ "$(grep -m1 '^model name' /proc/cpuinfo)" =~ [79]9[05]0X3D([^0-9A-Z]|$) ]]; }
-cpu_name()     { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
-x3d_active()   { compgen -G '/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode'; }
-amd_cpu()      { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
-x3d_gaming()   { $GAMING && $X3D && x3d_cpu; }
-root_btrfs()   { [[ "$(findmnt -no FSTYPE /)" == btrfs ]]; }
-subid_ok()     { grep -q "^$USER:" /etc/subuid 2>/dev/null && grep -q "^$USER:" /etc/subgid 2>/dev/null; }
-distrobox_ok() { have distrobox && have podman && subid_ok; }
+cpu_name() { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
+amd_cpu()  { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
 
 efi_secure_boot_on() {
   local f=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-e98c0e7ce1d0
   [[ -r $f ]] && [[ "$(od -An -tu1 -j4 -N1 "$f" | tr -d ' ')" == 1 ]]
-}
-
-# Require the expected keys in the section GameMode actually reads.
-x3d_section() {
-  awk -v section="[$1]" -v first="$2" -v a="$3" -v second="$4" -v b="$5" '
-    { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
-    /^[#;]/ { next }
-    /^\[/ { current=$0; next }
-    current == section && /=/ {
-      key=$0; sub(/[[:space:]]*=.*/, "", key)
-      sub(/^[^=]*=[[:space:]]*/, "")
-      if (key == first)  { n++; if ($0 != a) bad=1 }
-      if (key == second) { m++; if ($0 != b) bad=1 }
-    }
-    END { exit (bad || n != 1 || m != 1) }
-  ' "$HOME/.config/gamemode.ini"
-}
-x3d_hooks() {
-  x3d_section custom start '/usr/local/bin/x3d-mode game' end '/usr/local/bin/x3d-mode dev'
-}
-x3d_no_pinning() { x3d_section cpu pin_cores no park_cores no; }
-x3d_helper() {
-  [[ -f $1 && ! -L $1 && -x $1 && $(stat -c '%u:%g:%a' "$1") == 0:0:755 ]]
-}
-
-# Sunshine and LAN firewall helpers (firewalld + ufw) ----------------------
-ufw_status() {
-  if [[ ${MODE:-check} == apply ]]; then sudo env LC_ALL=C ufw status
-  else LC_ALL=C ufw status; fi
-}
-ufw_on() {
-  have ufw && ufw_status | grep '^Status: active' >/dev/null
-}
-firewall_up()  { [[ "$(firewall-cmd --state 2>/dev/null)" == running ]]; }
-firewalld_on() { firewall_up; }
-
-sunshine_unit() {
-  local unit
-  for unit in app-dev.lizardbyte.app.Sunshine.service sunshine.service; do
-    if systemctl --user list-unit-files --no-legend "$unit" 2>/dev/null |
-       awk -v unit="$unit" '$1 == unit { found=1 } END { exit !found }'; then
-      echo "$unit"
-      return 0
-    fi
-  done
-  return 1
-}
-enable_sunshine() {
-  local unit
-  if unit="$(sunshine_unit)"; then
-    systemctl --user enable "$unit"
-  else
-    note "Sunshine user service not found. Check the package instructions."
-    MANUAL=true
-  fi
-}
-check_sunshine() {
-  local unit
-  if ! unit="$(sunshine_unit)"; then
-    absent "Sunshine user service"
-  elif [[ $(systemctl --user is-enabled "$unit" 2>/dev/null) != enabled ]]; then
-    absent "Sunshine user service disabled or unavailable ($unit)"
-  elif systemctl --user -q is-failed "$unit"; then
-    absent "Sunshine failed. Check systemctl --user status $unit"
-  elif systemctl --user -q is-active "$unit"; then
-    pass "Sunshine enabled and running"
-  else
-    pass "Sunshine enabled for next sign-in"
-  fi
-}
-lan_ports() {
-  LAN_PORTS=(5353/udp)
-  if [[ ${OS_ID:-} == fedora ]] || have kdeconnectd || pkg_ok kdeconnect; then
-    LAN_PORTS+=(1714:1764/tcp 1714:1764/udp)
-  fi
-  if $STEAM; then LAN_PORTS+=(27031:27036/udp 27036:27037/tcp 27040/tcp); fi
-  if $SUNSHINE; then LAN_PORTS+=(47984/tcp 47989/tcp 48010/tcp 47998:48000/udp); fi
-}
-lan_rule() {
-  local port="${1%/*}"
-  echo "rule family=ipv4 source address=$LAN port port=${port/:/-} protocol=${1#*/} accept"
-}
-check_lan() {
-  local p scope rule status
-  local -a query_flags
-  lan_ports
-  group "Sharing with $LAN"
-  if firewalld_on; then
-    for p in "${LAN_PORTS[@]}"; do
-      rule="$(lan_rule "$p")"
-      for scope in runtime permanent; do
-        query_flags=()
-        if [[ $scope == permanent ]]; then query_flags+=(--permanent); fi
-        if firewall-cmd -q "${query_flags[@]}" --query-rich-rule="$rule" >/dev/null 2>&1; then
-          pass "$scope $p from $LAN"
-        elif (( $? == 1 )); then
-          absent "$scope $p from $LAN"
-        else
-          unverified "Cannot query $scope firewalld rules. Check firewall-cmd as administrator."
-          return
-        fi
-      done
-    done
-  elif have ufw; then
-    if ! status="$(ufw_status 2>/dev/null)"; then
-      unverified "Check sudo ufw status for $LAN (${LAN_PORTS[*]})"
-    elif [[ $status != 'Status: active'* ]]; then
-      absent "UFW inactive"
-    else
-      for p in "${LAN_PORTS[@]}"; do
-        item "UFW $p from $LAN" awk -v p="$p" -v src="$LAN" \
-          '$1 == p && $2 == "ALLOW" && $3 == src { ok=1 } END { exit !ok }' <<< "$status"
-      done
-    fi
-  else
-    absent "Active firewall for $LAN"
-  fi
-}
-
-# Source-bound exceptions only. --lan has already validated the network.
-fw_open() {
-  local p rule changed=false
-  [[ -n $LAN ]] || return 0
-  if firewalld_on; then
-    for p in "$@"; do
-      rule="$(lan_rule "$p")"
-      if ! sudo firewall-cmd -q --permanent --query-rich-rule="$rule"; then
-        sudo firewall-cmd -q --permanent --add-rich-rule="$rule"
-        changed=true
-      fi
-      # Reloading firewalld would discard unrelated runtime-only rules.
-      if ! sudo firewall-cmd -q --query-rich-rule="$rule"; then
-        sudo firewall-cmd -q --add-rich-rule="$rule"
-        changed=true
-      fi
-    done
-    if ! $changed; then skip "sharing with $LAN ($*)"; fi
-  elif ufw_on; then
-    for p in "$@"; do
-      sudo ufw allow from "$LAN" to any port "${p%/*}" proto "${p#*/}" comment "PC setup LAN"
-    done
-  else
-    echo "Cannot allow sharing with $LAN without an active firewall." >&2
-    exit 1
-  fi
 }
 
 # Status report helpers ----------------------------------------------------
@@ -502,7 +396,7 @@ item() {
     pass "$label"
   elif [[ $MODE == preview ]]; then
     case "$1" in
-      rpm|pkg_ok|flatpak|app_ok|browser_ok|steam_ok|have|distrobox_ok|gl_flatpak|rust_components|flatpak_has_flathub)
+      rpm|pkg_ok|flatpak|app_ok|browser_ok|steam_ok|lutris_ok|protonplus_ok|have|gl_flatpak|rust_components|flatpak_has_flathub)
         INSTALL_COUNT=$((INSTALL_COUNT + 1))
         absent "$label (install or repair)" ;;
       *) absent "$label (check or configure)" ;;
@@ -636,7 +530,9 @@ install_rustup_verified() {
 }
 
 install_ai_tools() {
-  if ${apps[claude]} || ${apps[opencode]} || ${apps[codex]}; then need_pkgs curl unzip; fi
+  if ${apps[claude]} || ${apps[opencode]} || ${apps[codex]}; then
+    if ! have curl || ! have unzip; then need_pkgs curl unzip; fi
+  fi
   if ${apps[claude]}; then
     if have claude; then
       skip "Claude Code"
@@ -670,35 +566,6 @@ install_ai_tools() {
   fi
 }
 
-install_gamemode_group_and_dlss() {
-  if getent group gamemode >/dev/null; then
-    if id -nG "$USER" | grep -qw gamemode; then
-      skip "gamemode group"
-    else
-      sudo usermod -aG gamemode "$USER"
-    fi
-  fi
-  if [[ $GPU == nvidia ]]; then
-    if have dlss-swapper; then
-      skip "dlss-swapper"
-    else
-      put_file /usr/local/bin/dlss-swapper 0755 <<'EOF' || true
-#!/usr/bin/bash
-# Newest DLSS for one game. Steam launch option: dlss-swapper %command%
-# GE-Proton and Proton-CachyOS: download newer DLSS DLLs.
-export PROTON_DLSS_UPGRADE=1
-# Any Proton: use the latest presets (overrides from CachyOS's dlss-swapper, GPLv3).
-export DXVK_NVAPI_DRS_NGX_DLSS_RR_OVERRIDE=on
-export DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=on
-export DXVK_NVAPI_DRS_NGX_DLSS_FG_OVERRIDE=on
-export DXVK_NVAPI_DRS_NGX_DLSS_RR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest
-export DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest
-exec "$@"
-EOF
-    fi
-  fi
-}
-
 # Report and guide ---------------------------------------------------------
 report() {
   INSTALL_COUNT=0 NEXT_STEPS=()
@@ -712,7 +579,7 @@ report() {
     item "Flatpak GL runtime matches the driver" gl_flatpak GL
     item "Flatpak 32-bit GL runtime matches the driver" gl_flatpak GL32
   fi
-  if $ROCM && [[ $GPU != amd && $PROFILE_NAME != default ]]; then
+  if $ROCM && [[ $GPU != amd ]]; then
     unverified "ROCm requires a primary AMD GPU"
   fi
   if $ROCM && [[ $GPU == amd ]]; then
@@ -726,25 +593,8 @@ report() {
     group "Codecs"
     distro_report_codecs
   fi
-  distro_report_dev_and_browsers
   distro_report_gaming
-
-  if x3d_gaming; then
-    group "Ryzen X3D"
-    item "x3d-mode helper" x3d_helper /usr/local/bin/x3d-mode
-    item "x3d-mode setter" x3d_helper /usr/local/libexec/x3d-mode-set
-    row INFO "Check the two passwordless X3D commands separately with sudo -l."
-    item "X3D driver active (BIOS CPPC = Driver)" x3d_active
-  fi
-
-  group "Storage"
-  if systemctl -q is-active fstrim.timer 2>/dev/null; then row INFO "Periodic SSD TRIM active"
-  else row INFO "Check discard mount options or fstrim.timer for SSD TRIM"; fi
-  distro_report_storage_extra
-
-  if $SNAPSHOTS; then
-    distro_report_snapshots
-  fi
+  distro_report_apps_and_dev
 
   group "Optional"
   if $FLATPAK; then
@@ -754,7 +604,6 @@ report() {
   else
     extra "Flatpak and Flathub" "add with --flatpak" flatpak_has_flathub
   fi
-  distro_report_optional_apps
 
   printf '\n Summary: %d OK, %d missing or unverified, %d waiting for a reboot\n' "$N_OK" "$N_MISSING" "$N_REBOOT"
   if [[ $MODE == preview ]]; then
@@ -769,13 +618,10 @@ report() {
       echo 'Check rustup default and rerun --apps-only --rust for missing components.'
     fi
     if [[ ${NEXT_STEPS[*]} == *'Flatpak'* ]]; then echo 'Update Flatpak runtimes and retry after Flathub publishes matching drivers.'; fi
-    if [[ ${NEXT_STEPS[*]} == *'X3D driver'* ]]; then echo 'Check BIOS CPPC Dynamic Preferred Cores is set to Driver.'; fi
   fi
 }
 
 write_guide() {
-  local protontricks
-  protontricks="$(distro_protontricks_cmd)"
   {
     printf '%s SETUP GUIDE\n' "$(distro_title)"
     printf 'Written by linux-setup.sh (%s) on %s\n' "$OS_ID" "$(date '+%Y-%m-%d %H:%M')"
@@ -784,54 +630,42 @@ write_guide() {
     show_plan | fold -s -w 80
     echo "Graphics: $GPU_LABEL"
     if $STEAM; then echo 'Open Steam once to finish its runtime setup.'; fi
-    if $HEROIC; then echo 'Check the game runner and MangoHud settings in Heroic.'; fi
+    if $PROTONPLUS; then echo 'Use ProtonPlus to install GE-Proton or other compatibility tools.'; fi
     if $FLATPAK; then echo 'Sign out and back in if new Flatpak apps do not appear in the menu yet.'; fi
     if $ROCM && [[ $GPU == amd ]]; then echo 'Run rocminfo after reboot to check local GPU compute access.'; fi
-    if $CONTAINERS; then echo 'Run podman info to check your rootless container setup.'; fi
-    if $X3D && x3d_cpu; then echo 'Verify GameMode hooks with gamemoded -t.'; fi
-    echo 'The reference sections below also cover optional components.'
     echo 'Use --diagnostics with your selections for a local archive of checks,'
     echo 'kernel graphics messages and hardware details. Review it before sharing.'
     echo 'Delete the diagnostics archive in this folder when finished.'
     cat <<'PROFILE_HELP'
+
 Profiles and maintenance
-  Use --version to identify the release. Keep VERSION.txt with setup.
-  In --menu, [x] marks included apps. Enter one or more numbers to toggle.
-  P previews, C checks, D collects diagnostics, S saves and B goes back.
-  Choose M at the main menu to edit, rename or delete local JSON profiles.
-  Save edits under a new name. Choose at least one app in the Apps menu.
-  Recheck outstanding items after reboot.
-  --profile minimal selects updates and drivers. Gaming adds codecs and
-  gaming tools. Developer adds codecs and dev tools to minimal. Workstation
-  combines both. Add --rocm for AMD compute with any of these profiles.
-  Add --flatpak to set up Flatpak + Flathub (and avoid Snap browsers on
-  Ubuntu/Kubuntu).
-  Without a profile, individual selectors start from minimal. Choose
-  --dev-core --python --node --rust --editors --ai-tools --containers
-  --steam --heroic --gaming-tools or --browsers (Firefox and Chromium).
-  Pick --vscode --cursor --claude --opencode --codex --firefox --chromium
-  separately. Use --no- before an individual name to skip it. Examples:
-    --preview --profile developer --no-cursor --no-claude
-    --preview --profile gaming --no-heroic --firefox --flatpak
-  For individual apps the last choice wins. Excluding an app leaves any
-  installed copy in place. Package managers can still add dependencies.
-  --drivers-only skips upgrades and apps. Use --apps-only with app flags
-  for just those apps and dependencies. Keep package databases current.
-  --check --apps-only --steam also verifies 32-bit graphics libraries.
+  Run bash linux-setup.sh with no arguments to open the interactive menu.
+  In the menu, [x] marks included items. Enter space-separated numbers to
+  toggle items or groups. P previews, C checks, D collects diagnostics,
+  S saves a profile, R runs setup and B goes back.
+  Choose M on the main menu to edit, rename or delete saved JSON profiles.
+  --profile minimal selects updates and drivers.
+  --profile gaming adds codecs, GPU gaming dependencies, Steam, Lutris and
+  ProtonPlus (skipping what the distribution already pre-installs).
+  --profile developer adds codecs and development tools.
+  --profile workstation combines gaming and developer.
+  Add --flatpak to configure Flatpak + Flathub (and avoid Ubuntu Snaps).
+  Add --rocm on AMD GPUs for local ROCm compute packages.
+  Without a profile, individual flags start from minimal:
+    --gaming --steam --lutris --protonplus
+    --browsers --firefox --chromium --discord --obs --vlc
+    --dev --dev-core --python --node --rust --editors --ai-tools
+    --vscode --cursor --claude --opencode --codex
+  Use --no- before a name to exclude it from a profile or group. Examples:
+    bash linux-setup.sh --preview --profile developer --no-cursor
+    bash linux-setup.sh --preview --profile gaming --firefox --flatpak
+  --drivers-only skips upgrades and apps. --apps-only installs only selected
+  apps and their dependencies (including 32-bit gaming libs when needed).
   --rust checks the default rustup toolchain, including Cargo, Clippy,
   rustfmt and rust-analyzer. Setup selects stable if no default is set.
-  --preview prints a plan without sudo or installation. --health displays
-  local hardware details. Rerun the same command after an interruption.
   --export-config my-pc.json saves options only. Load with --profile custom
-  or --config my-pc.json. Use Python 3 and a new filename in this folder.
-  To save X3D switching, add --profile gaming --x3d when exporting.
-  Review the saved choices with --preview --profile custom.
+  or --config my-pc.json.
 PROFILE_HELP
-    printf '  --undo-x3d checks %s-x3d-files.txt and removes unchanged files\n' "$OS_ID"
-    echo '  created by --x3d. Keep the record. Review edited files manually.'
-    echo '  Reboot after undo. Other settings, apps, drivers and updates stay in place.'
-    echo 'Setup checks free space, DNS and package tools before installing.'
-    echo 'The final package counts include dependencies and system upgrades.'
     printf 'Check the system:   bash%s\n' "$VERIFY"
     echo 'NVIDIA module versions must match the installed driver before reboot.'
     if [[ $OS_ID == fedora ]]; then
@@ -839,308 +673,41 @@ PROFILE_HELP
     fi
     echo 'Diagnostics omit boot command lines. Review the archive before sharing.'
     printf 'Written for: %s, graphics: %s\n' "$(cpu_name)" "$GPU_LABEL"
-    local s2="GameMode" s5="Upscaling" s12="Updates and graphics drivers"
-    if x3d_gaming; then s2="GameMode and X3D"; fi
-    case $GPU in
-      nvidia) s5="DLSS and Smooth Motion" ;;
-      amd)    s5="FSR upscaling" ;;
-    esac
     printf '\nCONTENTS\n'
-    printf '  %-29s%3s %s\n' \
-      "1. Steam launch options" 8. "GPU Screen Recorder" \
-      "2. $s2"                  9. "LACT (optional)" \
-      "3. MangoHud"             10. "Sunshine (optional)" \
-      "4. GOverlay"             11. "Snapshots and disk checks" \
-      "5. $s5"                  12. "$s12" \
-      "6. Proton, ntsync and HDR" 13. "Anti-cheat" \
-      "7. Other game tools"     14. "System settings and how to undo them" \
-      ""                        15. "Dev tools, Flatpak and Distrobox" \
-      ""                        16. "Controllers" \
-      ""                        17. "Current system state"
+    printf '  1. Gaming (Steam, Lutris, ProtonPlus)\n'
+    printf '  2. Updates and graphics drivers\n'
+    printf '  3. Anti-cheat (EAC v2)\n'
+    printf '  4. Dev tools and Flatpak\n'
+    printf '  5. Repositories and how to undo them\n'
+    printf '  6. Current system state\n'
     cat <<'EOF'
 
 
-1. STEAM LAUNCH OPTIONS
------------------------
-Where: right-click a game > Properties > General > Launch Options.
-First time only: Steam > Settings > Compatibility > enable Steam Play for all
+1. GAMING (STEAM, LUTRIS, PROTONPLUS)
+-------------------------------------
+Steam: open Steam > Settings > Compatibility and enable Steam Play for all
 titles.
+ProtonPlus: open ProtonPlus to install GE-Proton or other Proton builds for
+Steam and Lutris, then restart Steam.
+Lutris: manages non-Steam games and Wine/Proton runners.
 EOF
-    if [[ $OS_ID == cachyos ]]; then
-      echo 'On CachyOS you can pick proton-cachyos as the default compatibility tool.'
-    fi
-    cat <<'EOF'
-
-Order matters: VARIABLES first, then tools, then %command% last.
-
-  Everyday:
-    gamemoderun mangohud %command%
-
-EOF
-    case $GPU in
-      nvidia) cat <<'EOF'
-  Games with DLSS:
-    gamemoderun mangohud dlss-swapper %command%
-
-  Confirm which DLSS is running (GE-Proton or Proton-CachyOS):
-    PROTON_DLSS_INDICATOR=1 gamemoderun mangohud dlss-swapper %command%
-
-EOF
-      ;;
-      amd)
-        if [[ -n $RADEON_PCI ]]; then
-          printf '  If a Vulkan game uses the Ryzen iGPU, select the Radeon for that game:\n'
-          printf '    DRI_PRIME=pci-%s! gamemoderun mangohud %%command%%\n\n' "${RADEON_PCI//[:.]/_}"
-        fi
-        cat <<'EOF'
-  Games with FSR 3.1, upgraded to FSR 4 (GE-Proton or Proton-CachyOS):
-    PROTON_FSR4_UPGRADE=1 gamemoderun mangohud %command%
-
-EOF
-      ;;
-    esac
-    cat <<'EOF'
-  Native Wayland window (GE-Proton or Proton-CachyOS):
-    PROTON_ENABLE_WAYLAND=1 gamemoderun mangohud %command%
-
-  Through gamescope at your monitor's native mode:
-    gamemoderun gamescope -W 3840 -H 2160 -r 240 -f --adaptive-sync --mangoapp -- %command%
-
-  Render at 1440p and upscale with gamescope:
-    gamemoderun gamescope -W 3840 -H 2160 -w 2560 -h 1440 -r 240 -f -F fsr --mangoapp -- %command%
-
-
-EOF
-    if x3d_gaming; then cat <<'EOF'
-2. GAMEMODE AND X3D
--------------------
-"gamemoderun" does the following while a game runs, then undoes it on exit:
-  - switches the X3D CPU to cache mode (x3d-mode game)
-  - sets the CPU governor to performance
-
-Set CPPC Dynamic Preferred Cores to Driver in the BIOS. While a game runs:
-  gamemoded -s      should say "gamemode is active"
-  x3d-mode          should say "x3d-mode: cache"
-
-Manual control:
-  x3d-mode          show the current mode
-  x3d-mode game     cache mode, best for most games
-  x3d-mode dev      frequency mode, best for compiling and general work
-
-Cache mode is a preference. The CPU favours the V-Cache cores, but a busy game
-can still use the others. Core pinning is off, so games get every thread.
-
-Settings file: ~/.config/gamemode.ini
-To try pinning, change the line to the V-Cache threads and compare: 16 cores
-(7950X3D, 9950X3D) pin_cores=0-7,16-23, 12 cores (7900X3D, 9900X3D)
-pin_cores=0-5,12-17. To turn it off again, set pin_cores=no. Don't just delete
-the line: GameMode pins by default, so it would fall back to guessing the cores.
-EOF
-    else cat <<'EOF'
-2. GAMEMODE
------------
-"gamemoderun" sets the CPU governor to performance while a game runs, then
-undoes it on exit.
-
-Check that it works, while a game is running:
-  gamemoded -s      should say "gamemode is active"
-
-Settings file: ~/.config/gamemode.ini (not written by the script; the example
-with every option is /usr/share/gamemode/gamemode.ini).
-EOF
-    fi
-    if [[ $OS_ID == cachyos ]]; then
-      echo
-      echo 'CachyOS also ships "game-performance". Use gamemoderun or game-performance,'
-      echo 'not both together.'
+    if [[ $GPU == amd && -n $RADEON_PCI ]]; then
+      printf '\nIf a Vulkan game uses an integrated GPU instead of the Radeon, add to launch options:\n'
+      printf '  DRI_PRIME=pci-%s! %%command%%\n' "${RADEON_PCI//[:.]/_}"
     fi
     cat <<'EOF'
 
 
-3. MANGOHUD
------------
-The in-game overlay for FPS, frametimes, temperatures and usage.
-
-Default keys:
-  Right Shift + F12    show/hide the overlay
-  Right Shift + F10    next preset
-  Left Shift + F1      cycle the FPS limit
-  Left Shift + F2      start/stop logging performance to a file
-  Left Shift + F4      reload the config
-
-Config, highest priority first:
-  ~/.config/MangoHud/<application_name>.conf     one game only
-  ~/.config/MangoHud/MangoHud.conf               all games
-GOverlay (next section) edits all of this with a GUI.
-
-Setup leaves your MangoHud layout alone. Use GOverlay to change it.
-
-
-4. GOVERLAY
------------
-A GUI for MangoHud, vkBasalt (sharpening and other effects) and OptiScaler
-(upscaler and frame generation swapping). Start it from the application menu.
-
-  - For one game: select the game. It gets its own config folder, and GOverlay
-    shows a launch command ending in %command%.
-  - Paste that into Steam's Launch Options, with gamemoderun in front:
-      gamemoderun <the command GOverlay shows>
-  - OptiScaler copies files into the game folder, so avoid it in online games
-    with anti-cheat.
-
-
-EOF
-    case $GPU in
-    nvidia) cat <<'EOF'
-5. DLSS AND SMOOTH MOTION
--------------------------
-"dlss-swapper" is a small wrapper you add per game. It selects the latest DLSS
-Super Resolution and Ray Reconstruction presets and turns on the frame
-generation override. With PROTON_DLSS_UPGRADE=1, GE-Proton and Proton-CachyOS
-also download newer DLSS files. Other Proton builds ignore that variable.
-
-How to use it:
-  1. Pick GE-Proton or Proton-CachyOS:
-     Properties > Compatibility > Force a specific tool.
-  2. Launch options:  gamemoderun mangohud dlss-swapper %command%
-  3. To confirm, add PROTON_DLSS_INDICATOR=1 in front. A small DLSS text overlay
-     shows in-game. Remove the variable afterwards.
-
-Try it on single-player games first. It changes DLSS files, and how anti-cheat
-reacts to that varies by game.
-
-NVIDIA Smooth Motion is frame generation built into the driver, for games
-without DLSS Frame Generation. It adds one generated frame between each pair of
-rendered frames. It works with Vulkan, covering most Proton games.
-
-Launch options, per game:
-  NVPRESENT_ENABLE_SMOOTH_MOTION=1 gamemoderun mangohud %command%
-
-Overlays can clash with it. If MangoHud misbehaves, add NVPRESENT_QUEUE_FAMILY=1
-in front as well, which costs some performance.
-EOF
-    ;;
-    amd) cat <<'EOF'
-5. FSR UPSCALING
-----------------
-AMD's upscaler is FSR. On Linux there is no driver panel that forces it, so it
-is set per game in Steam's launch options:
-
-  - Games with FSR 3.1: GE-Proton and Proton-CachyOS can swap it for FSR 4,
-    which looks clearly better. FSR 4 needs a Radeon RX 9000 card (RDNA 4).
-      PROTON_FSR4_UPGRADE=1 gamemoderun mangohud %command%
-    RX 7000 cards (RDNA 3) can try PROTON_FSR4_RDNA3_UPGRADE=1 instead. That
-    runs FSR 4 in a slower fallback mode, so compare it with the game's own FSR.
-    Proton Experimental ignores both.
-  - Games without FSR: let gamescope upscale with FSR 1 (the last example in
-    section 1). It works with every game, but looks softer than FSR 3 or 4.
-
-Pick the Proton build under Properties > Compatibility > Force a specific tool.
-Try the upgrade on single-player games first. It changes FSR files, and how
-anti-cheat reacts to that varies by game.
-EOF
-    ;;
-    *) cat <<'EOF'
-5. UPSCALING
-------------
-Games without their own upscaler can use gamescope's FSR 1 upscaling, see the
-last example in section 1.
-EOF
-    ;;
-    esac
-    cat <<'EOF'
-
-
-6. PROTON, NTSYNC AND HDR
--------------------------
-Install new Proton builds: open ProtonUp-Qt, press "Add version", pick
-GE-Proton, then restart Steam. Choose it under Properties > Compatibility.
-
-ntsync availability depends on the kernel and Proton version. Setup leaves
-module loading to the distribution. Check while a game runs with
-  lsof /dev/ntsync      should list the game's processes
-To turn it off for one game: PROTON_NO_NTSYNC=1 %command%
-
-HDR: turn it on in your desktop display settings, then in the game. GE-Proton
-and Proton-CachyOS detect HDR for DX11/DX12 automatically. If a game does not
-offer it, try PROTON_ENABLE_WAYLAND=1. Through gamescope, add --hdr-enabled.
-
-
-7. OTHER GAME TOOLS
--------------------
-Protontricks installs Windows components into one game's Proton prefix:
-EOF
-    printf '  %s\n' "$protontricks"
-    cat <<'EOF'
-
-Lutris: to add GameMode and MangoHud, put "gamemoderun mangohud" in a game's
-Command prefix setting (Configure > System options).
-
-Heroic (Epic, GOG, Amazon): open a game's settings and turn on the GameMode and
-Mangohud options. Confirm GameMode with the checks in section 2.
-
-
-8. GPU SCREEN RECORDER
-----------------------
-Records and clips gameplay through the graphics card's video encoder with very
-low overhead, similar to ShadowPlay. Start it from the application menu, then
-pick the capture target, codec, and hotkeys in the app. Its Replay mode keeps
-the last few minutes so you can save a clip after something happens.
-EOF
-    distro_guide_recorder_note
-    cat <<'EOF'
-
-
-9. LACT (optional, install with --lact)
----------------------------------------
-GPU control panel: fan curves, power limit and clocks. Start it from the
-application menu. Lowering the power limit is the simplest way to cut heat and
-noise. Changes need the background service:
-  systemctl status lactd
-EOF
-    if [[ $GPU == amd ]]; then cat <<'EOF'
-On AMD, fan curves and the power limit work right away. Changing clocks and
-voltages also needs overclocking unlocked in the kernel driver. LACT can do
-that for you ("Enable AMD Overclocking" in its menu); reboot afterwards.
-EOF
-    fi
-    cat <<'EOF'
-
-
-10. SUNSHINE (optional, install with --sunshine)
-------------------------------------------------
-Streams your desktop and games to Moonlight on another device.
-  1. Open https://localhost:47990 straight away and create the admin login.
-  2. In Moonlight, add this PC and enter the PIN into the web page.
-Use --lan with your trusted subnet for streaming ports. Keep the admin page
-local. Setup leaves Linux capabilities unchanged. Follow Sunshine's guide
-for KMS capture if needed.
-
-
-11. SNAPSHOTS AND DISK CHECKS
------------------------------
-EOF
-    distro_guide_snapshots
-    cat <<'EOF'
-Snapshot setup keeps existing root configs and leaves the boot menu alone.
-Use Btrfs Assistant or sudo snapper -c root list to review snapshots.
-Keep backups of your data and any separate /home or /boot filesystems.
-Only disable snapper-cleanup.timer if no other config uses it.
-Setup does not schedule disk checks. To check a Btrfs root manually, run
-  sudo btrfs scrub start /
-  sudo btrfs scrub status /
-
-
-12. UPDATES AND GRAPHICS DRIVERS
---------------------------------
+2. UPDATES AND GRAPHICS DRIVERS
+-------------------------------
 EOF
     distro_guide_drivers
     cat <<'EOF'
 
 
-13. ANTI-CHEAT
---------------
-For games such as Fortnite, check Epic's current Linux v2 instructions.
+3. ANTI-CHEAT (EAC v2)
+----------------------
+For games such as Fortnite, check Epic's current Linux v2 instructions:
 https://www.easy.ac/support/articles#linux-setup
 The Steam Proton runtime alone cannot satisfy these boot requirements.
 Back up BitLocker and TPM-bound disk recovery keys before boot changes.
@@ -1153,94 +720,31 @@ EOF
     cat <<'EOF'
 
 
-14. SYSTEM SETTINGS AND HOW TO UNDO THEM
------------------------------------------
-With --x3d, check [custom] and [cpu] in ~/.config/gamemode.ini. Use
-sudo -l to verify the two passwordless commands separately.
-Repeat --lan and --sunshine with --check to verify rules and the user
-service. UNVERIFIED counts as incomplete. Check protected rules as admin.
-Only use --lan with a trusted private subnet and an active firewall. To undo
-a firewalld exception, copy the exact rule for your subnet from
-  sudo firewall-cmd --list-rich-rules
-  sudo firewall-cmd --permanent --list-rich-rules
-Remove it in both places with
-  sudo firewall-cmd --remove-rich-rule='<exact rule>'
-  sudo firewall-cmd --permanent --remove-rich-rule='<exact rule>'
-For ufw, check sudo ufw status numbered and use sudo ufw delete NUMBER.
-Check the numbers again before deleting another rule.
-
---x3d is optional on supported two-CCD chips. It grants passwordless sudo
-for two mode changes. Use --undo-x3d to remove unchanged recorded files, or
-remove /etc/sudoers.d/x3d-mode first, then /usr/local/libexec/x3d-mode-set,
-/usr/local/bin/x3d-mode and the hooks in ~/.config/gamemode.ini.
-To undo a new GameMode group membership, run sudo gpasswd -d "$USER" gamemode
-and sign out. Remove /usr/local/bin/dlss-swapper only if setup installed it.
-EOF
-    distro_guide_undo
-    cat <<'EOF'
+4. DEV TOOLS AND FLATPAK
+------------------------
+Vendor installer scripts (Rustup, Claude Code, OpenCode, Codex CLI) are
+checked against pinned SHA-256 hashes. If one changes, use an updated setup
+release or install that tool independently.
 If dev commands are missing in a new terminal, check that ~/.local/bin,
 ~/.opencode/bin and ~/.cargo/bin are on PATH.
-
-Upgrading leaves existing settings alone. Review your previous guide before
-removing older overrides. Check /etc/sysctl.d/*-gaming-dev.conf, audio
-drop-ins for WirePlumber and PipeWire, controller rules, and shader cache
-files in ~/.config/environment.d/. Keep any settings you still need.
-
-
-15. DEV TOOLS, FLATPAK AND DISTROBOX
-------------------------------------
-Vendor installer scripts are checked against pinned SHA-256 hashes. If one
-changes, use an updated setup release or install that tool independently.
-Skip dev setup with --no-dev. It covers compilers, Python, Node.js, Rust,
-VS Code, Cursor, Claude Code, OpenCode, Codex CLI and Distrobox.
 Add --flatpak to configure Flatpak and the user Flathub remote.
 
 EOF
     distro_guide_dev
     cat <<'EOF'
-Distrobox runs another Linux distro in a container that feels like part of your
-desktop. It shares your home folder, GUI, audio and USB devices, so it is
-useful when a tool needs libraries from another distribution.
 
-EOF
-    if [[ $GPU == nvidia ]]; then
-      echo "  distrobox create --nvidia --image ubuntu:24.04 --name ubuntu"
-    else
-      echo "  distrobox create --image ubuntu:24.04 --name ubuntu"
-    fi
-    cat <<'EOF'
-  distrobox enter ubuntu       work inside it, with apt and your own files
-  distrobox list               show your boxes
-  distrobox rm ubuntu          delete the box (your home folder files stay)
 
+5. REPOSITORIES AND HOW TO UNDO THEM
+------------------------------------
+Setup leaves the distribution's network, firewall, memory, audio, snapshot,
+controller and kernel tuning defaults alone.
 EOF
-    case $GPU in
-      nvidia) echo "--nvidia passes your GPU through, including CUDA, for local AI tools." ;;
-      amd)    echo "The box shares /dev with your desktop, so the GPU works inside it. For ROCm"
-              echo "(local AI tools), install AMD's ROCm packages inside the box as well." ;;
-    esac
+    distro_guide_undo
     cat <<'EOF'
 
 
-16. CONTROLLERS
----------------
-Xbox Series X and PS5 DualSense both work over USB with drivers already in the
-kernel. The DualSense also works over Bluetooth the same way.
-
-If Bluetooth is blocked in software, unblock it first:
-  rfkill unblock bluetooth
-Pair in your desktop Bluetooth settings:
-  DualSense: hold Create + PS until the light bar flashes.
-  Xbox: hold the small pair button on top until the Xbox logo flashes fast.
-
-Steam: check Settings > Controller. It shows connected controllers and has a
-test screen. Adaptive triggers and haptics depend on the game.
-
-Setup leaves Bluetooth and desktop touchpad behavior unchanged.
-
-
-17. CURRENT SYSTEM STATE
-------------------------
+6. CURRENT SYSTEM STATE
+-----------------------
 Setup and check return nonzero for missing or failed steps. Reboot alone
 does not count as a failure. Guide mode only reports file creation.
 OK = working   MISSING = not set up   REBOOT = takes effect after a reboot
@@ -1251,7 +755,7 @@ EOF
   } > "$GUIDE_FILE"
 }
 
-# Collect a local archive with the default checks. No privilege elevation.
+# Collect a local archive with the current checks. No privilege elevation.
 diagnostics() (
   umask 077
   local dir tmp archive file
@@ -1300,9 +804,9 @@ diagnostics() (
 space_plan() {
   local system=1 home=1 root_info home_info
   if $ROCM && [[ $GPU == amd ]]; then system=$((system + 12)); fi
-  if $GAMING; then system=$((system + 4)); home=$((home + 2)); fi
   if $STEAM; then system=$((system + 1)); home=$((home + 2)); fi
-  if $HEROIC; then home=$((home + 2)); fi
+  if $LUTRIS; then system=$((system + 1)); fi
+  if $PROTONPLUS; then home=$((home + 1)); fi
   if $FLATPAK; then home=$((home + 1)); fi
   if $CORE; then system=$((system + 2)); fi
   if $RUST; then home=$((home + 2)); fi
@@ -1318,15 +822,12 @@ space_plan() {
 }
 
 show_plan() {
-  local drivers=true sharing=disabled
+  local drivers=true
   if $ONLY_APPS; then echo 'Scope: apps only'; drivers=false
   elif $ONLY_DRIVERS; then echo 'Scope: drivers only'
   else echo 'Scope: setup'; fi
-  if [[ -n $LAN ]]; then sharing=enabled; fi
   echo "Selected apps and groups: ${selected_apps[*]:-none}"
-  echo "System upgrade: $UPDATE   Drivers: $drivers   Codecs: $CODECS"
-  echo "Snapshots: $SNAPSHOTS   X3D: $X3D   Flatpak: $FLATPAK   Sunshine: $SUNSHINE   LACT: $LACT"
-  echo "LAN sharing: $sharing"
+  echo "System upgrade: $UPDATE   Drivers: $drivers   Codecs: $CODECS   Flatpak: $FLATPAK"
   if [[ $MODE == preview ]]; then
     echo "Skipped app choices: $((${#app_names[@]} - ${#selected_apps[@]}))"
   fi
@@ -1362,142 +863,6 @@ package_summary() {
     <(printf '%s\n' "$PKG_BEFORE") <(printf '%s\n' "$after")
 }
 
-# X3D helper and rollback --------------------------------------------------
-# Track only files this run actually created. Never read deletion paths
-# from state. Validate every recorded file before removing any of them.
-x3d_rule() {
-  printf '%s ALL=(root) NOPASSWD: /usr/local/libexec/x3d-mode-set cache, /usr/local/libexec/x3d-mode-set frequency\n' "$(id -un)"
-}
-x3d_setter() {
-  cat <<'EOF'
-#!/usr/bin/bash
-set -euo pipefail
-mode="${1:-}"
-case "$mode" in
-  cache|frequency) ;;
-  *) echo "usage: x3d-mode-set cache|frequency" >&2; exit 2 ;;
-esac
-shopt -s nullglob
-files=(/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode)
-if (( ${#files[@]} == 0 )); then
-  echo "amd_x3d_vcache driver not active (BIOS CPPC must be 'Driver')." >&2
-  exit 1
-fi
-for f in "${files[@]}"; do echo "$mode" > "$f"; done
-EOF
-}
-x3d_wrapper() {
-  cat <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-shopt -s nullglob
-files=(/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode)
-case "${1:-status}" in
-  game|cache)    sudo -n /usr/local/libexec/x3d-mode-set cache 2>/dev/null \
-                   || sudo /usr/local/libexec/x3d-mode-set cache ;;
-  dev|frequency) sudo -n /usr/local/libexec/x3d-mode-set frequency 2>/dev/null \
-                   || sudo /usr/local/libexec/x3d-mode-set frequency ;;
-  status) ;;
-  *) echo "usage: x3d-mode [game|dev|status]" >&2; exit 2 ;;
-esac
-if (( ${#files[@]} == 0 )); then
-  echo "x3d-mode: driver not active (set BIOS CPPC Dynamic Preferred Cores = Driver)."
-  exit 1
-fi
-echo "x3d-mode: $(cat "${files[0]}")"
-EOF
-}
-x3d_hooks_file() {
-  cat <<'EOF'
-[custom]
-start=/usr/local/bin/x3d-mode game
-end=/usr/local/bin/x3d-mode dev
-script_timeout=10
-
-[cpu]
-park_cores=no
-pin_cores=no
-EOF
-}
-record_x3d() {
-  printf '%s\n' "$1" >> "$X3D_STATE"
-}
-undo_x3d() {
-  local key path generator phase
-  local -a prefix
-  [[ -f $X3D_STATE && ! -L $X3D_STATE ]] || die "No X3D rollback record in this folder."
-  if grep -Eq '^(setter|wrapper|rule)$' "$X3D_STATE"; then sudo -v; fi
-  for phase in verify remove; do
-    for key in hooks wrapper rule setter; do
-      grep -Fxq "$key" "$X3D_STATE" || continue
-      prefix=(sudo)
-      case $key in
-        hooks) prefix=(); path="$HOME/.config/gamemode.ini"; generator=x3d_hooks_file ;;
-        wrapper) path=/usr/local/bin/x3d-mode; generator=x3d_wrapper ;;
-        rule) path=/etc/sudoers.d/x3d-mode; generator=x3d_rule ;;
-        setter) path=/usr/local/libexec/x3d-mode-set; generator=x3d_setter ;;
-      esac
-      if "${prefix[@]}" test -L "$path"; then die "Review link at $path. Record kept."; fi
-      if ! "${prefix[@]}" test -e "$path"; then continue; fi
-      "${prefix[@]}" test -f "$path" && "$generator" | "${prefix[@]}" cmp -s - "$path" ||
-        die "Changed X3D file at $path. Review manually. Record kept."
-      if [[ $phase == remove ]]; then "${prefix[@]}" rm -- "$path"; fi
-    done
-  done
-  rm -- "$X3D_STATE"
-  echo "Removed recorded X3D files. Reboot to restore the firmware default."
-}
-
-install_x3d_helper() {
-  local sudoers_rule gm_ini
-  if x3d_gaming && ! x3d_active >/dev/null; then
-    note "X3D driver inactive. Set CPPC Dynamic Preferred Cores to Driver in the BIOS, reboot and rerun setup."
-    return 0
-  elif ! x3d_gaming; then
-    return 0
-  fi
-  step "Installing x3d-mode helper"
-  [[ ! -L $X3D_STATE && ( ! -e $X3D_STATE || -f $X3D_STATE ) ]] || die "Invalid X3D state file."
-  touch "$X3D_STATE"
-
-  if put_file /usr/local/libexec/x3d-mode-set 0755 < <(x3d_setter); then record_x3d setter; fi
-
-  sudoers_rule="$(x3d_rule)"
-  if printf '%s\n' "$sudoers_rule" | sudo cmp -s - /etc/sudoers.d/x3d-mode; then
-    skip "x3d-mode sudo rule"
-  elif sudo test -e /etc/sudoers.d/x3d-mode; then
-    echo "Existing X3D sudo rule differs. Review /etc/sudoers.d/x3d-mode." >&2
-    exit 1
-  else
-    if printf '%s\n' "$sudoers_rule" | sudo visudo -cf - >/dev/null; then
-      printf '%s\n' "$sudoers_rule" | sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/x3d-mode
-      record_x3d rule
-    else
-      echo "X3D sudo rule failed validation. GameMode hooks were not installed." >&2
-      exit 1
-    fi
-  fi
-
-  if put_file /usr/local/bin/x3d-mode 0755 < <(x3d_wrapper); then record_x3d wrapper; fi
-
-  gm_ini="$HOME/.config/gamemode.ini"
-  mkdir -p "$HOME/.config"
-  if [[ ! -e $gm_ini && ! -L $gm_ini ]]; then
-    (set -C; x3d_hooks_file > "$gm_ini")
-    record_x3d hooks
-  else
-    skip "existing $gm_ini"
-    if ! x3d_hooks; then
-      note "Check both lines under [custom] in $gm_ini."
-      echo "  start=/usr/local/bin/x3d-mode game"
-      echo "  end=/usr/local/bin/x3d-mode dev"
-    fi
-    if ! x3d_no_pinning; then
-      note "Check pin_cores=no and park_cores=no under [cpu] in $gm_ini."
-    fi
-  fi
-}
-
 # Argument parsing and main pipeline ---------------------------------------
 set_mode() {
   [[ $MODE == apply ]] || die "Choose one action."
@@ -1507,13 +872,27 @@ set_mode() {
 run_linux_setup() {
   local choice raw arg name
   MENU=false
-  if [[ ${1:-} == --menu ]]; then
+  if (( $# == 0 )) || [[ ${1:-} == --menu ]]; then
     MENU=true
-    (( $# == 1 )) || die "Use --menu alone."
+    (( $# <= 1 )) || die "Use --menu alone."
     echo "PC setup $SETUP_VERSION"
     overview
-    echo '1 Recommended gaming  2 Profile  3 Customize  4 Drivers  5 Apps'
-    echo '6 Check  7 Diagnostics  8 Guide  9 Resume saved setup  M Saved profiles  H Health  Q Exit'
+    cat <<'MAINMENU'
+
+Main Menu
+  1 Recommended gaming    Updates, drivers, gaming stack
+  2 Choose profile        minimal, gaming, developer, workstation, custom
+  3 Customize             Start from minimal and pick options
+  4 Drivers only          Graphics and system drivers
+  5 Apps only             Install or update selected apps
+  6 Check                 Inspect system without changes
+  7 Diagnostics           Collect local diagnostic archive
+  8 Guide                 Write setup guide
+  9 Resume                Resume saved profile (my-pc.json)
+  M Saved profiles        Edit, rename or delete saved JSON profiles
+  H Health                Hardware and GPU status check
+  Q Exit
+MAINMENU
     read -r -p 'Choose: ' choice || exit 0
     case $choice in
       1) set -- --profile gaming ;;
@@ -1546,12 +925,12 @@ run_linux_setup() {
           --export-config) set_mode export; EXPORT_FILE="$(config_path "$2")" ;;
         esac
         shift ;;
-      --check|--guide|--preview|--health|--diagnostics|--undo-x3d) set_mode "${1#--}" ;;
+      --check|--guide|--preview|--health|--diagnostics) set_mode "${1#--}" ;;
       *) CLI+=("$1") ;;
     esac
     shift
   done
-  if [[ $MODE == health || $MODE == undo-x3d ]]; then
+  if [[ $MODE == health ]]; then
     [[ -z $CONFIG$PROFILE_NAME && ${#CLI[@]} == 0 ]] || die "Run --$MODE by itself."
   fi
   if [[ $PROFILE_NAME == custom ]]; then
@@ -1561,51 +940,56 @@ run_linux_setup() {
   SAVED=()
   if [[ -n $CONFIG ]]; then
     [[ -f $CONFIG ]] || die "Missing configuration."
-    raw="$(read_config "$CONFIG"
-)"
+    raw="$(read_config "$CONFIG")"
     mapfile -t lines <<< "$raw"
     PROFILE_NAME="${PROFILE_NAME:-${lines[0]}}"
     SAVED=("${lines[@]:1}")
   fi
   set -- "${SAVED[@]}" "${CLI[@]}"
-  MANUAL=false UPDATE=true ALLOW_LAN=true EAC=off X3D=false SNAPSHOTS=false
-  FLATPAK=false LAN="" SUNSHINE=false LACT=false ONLY_APPS=false ONLY_DRIVERS=false
+  MANUAL=false UPDATE=true EAC=off FLATPAK=false
+  ONLY_APPS=false ONLY_DRIVERS=false
   NO_DEV=false NO_GAMING=false EXPLICIT_APP=false MOK_PENDING=false
-  dev_names=(dev-core python node rust vscode cursor claude opencode codex containers)
-  game_names=(steam heroic gaming-tools)
-  app_names=("${dev_names[@]}" rocm "${game_names[@]}" firefox chromium)
+  game_names=(steam lutris protonplus)
+  extra_app_names=(firefox chromium discord obs vlc)
+  dev_names=(dev-core python node rust vscode cursor claude opencode codex)
+  app_names=("${game_names[@]}" "${extra_app_names[@]}" "${dev_names[@]}" rocm)
   declare -gA apps=() defaults=()
   for arg in "$@"; do
     case "$arg" in
+      --gaming)
+        for name in "${game_names[@]}"; do apps[$name]=true; done
+        EXPLICIT_APP=true ;;
+      --dev)
+        for name in "${dev_names[@]}"; do apps[$name]=true; done
+        EXPLICIT_APP=true ;;
       --editors) apps[vscode]=true apps[cursor]=true; EXPLICIT_APP=true ;;
       --ai-tools) apps[claude]=true apps[opencode]=true apps[codex]=true; EXPLICIT_APP=true ;;
       --browsers) apps[firefox]=true apps[chromium]=true; EXPLICIT_APP=true ;;
-      --dev-core|--python|--node|--rust|--containers|--rocm|--steam|--heroic|--gaming-tools)
+      --steam|--lutris|--protonplus)
         apps[${arg#--}]=true; EXPLICIT_APP=true ;;
-      --vscode|--cursor|--claude|--opencode|--codex|--firefox|--chromium)
+      --firefox|--chromium|--discord|--obs|--vlc)
         apps[${arg#--}]=true; EXPLICIT_APP=true ;;
-      --no-dev-core|--no-python|--no-node|--no-rust|--no-containers|--no-rocm)
+      --dev-core|--python|--node|--rust|--rocm)
+        apps[${arg#--}]=true; EXPLICIT_APP=true ;;
+      --vscode|--cursor|--claude|--opencode|--codex)
+        apps[${arg#--}]=true; EXPLICIT_APP=true ;;
+      --no-steam|--no-lutris|--no-protonplus)
         apps[${arg#--no-}]=false ;;
-      --no-vscode|--no-cursor|--no-claude|--no-opencode|--no-codex|--no-firefox|--no-chromium)
+      --no-firefox|--no-chromium|--no-discord|--no-obs|--no-vlc)
         apps[${arg#--no-}]=false ;;
-      --no-steam|--no-heroic|--no-gaming-tools)
+      --no-dev-core|--no-python|--no-node|--no-rust|--no-rocm)
+        apps[${arg#--no-}]=false ;;
+      --no-vscode|--no-cursor|--no-claude|--no-opencode|--no-codex)
         apps[${arg#--no-}]=false ;;
       --drivers-only) ONLY_DRIVERS=true; UPDATE=false ;;
       --apps-only) ONLY_APPS=true; UPDATE=false ;;
       --no-update) UPDATE=false ;;
       --no-dev) NO_DEV=true ;;
       --no-gaming) NO_GAMING=true ;;
-      --no-tuning) ALLOW_LAN=false ;;
       --eac) EAC=enable ;;
       --undo-eac) EAC=undo ;;
-      --x3d) X3D=true ;;
-      --snapshots) SNAPSHOTS=true ;;
-      --no-snapshots) SNAPSHOTS=false ;;
       --flatpak) FLATPAK=true ;;
       --no-flatpak) FLATPAK=false ;;
-      --lan=*) LAN="${arg#*=}"; [[ -n $LAN ]] || die "Missing LAN subnet" ;;
-      --sunshine) SUNSHINE=true ;;
-      --lact) LACT=true ;;
       *) die "Unknown option: $arg" ;;
     esac
   done
@@ -1617,7 +1001,6 @@ run_linux_setup() {
     fi
   fi
   if $ONLY_DRIVERS && [[ $# != 1 || -n $PROFILE_NAME && $PROFILE_NAME != minimal ]]; then die "Use --drivers-only alone."; fi
-  if $ONLY_APPS && { $X3D || $SNAPSHOTS || $LACT || $SUNSHINE || [[ -n $LAN ]]; }; then die "Use --apps-only without system settings."; fi
   if $EXPLICIT_APP || $ONLY_APPS || $ONLY_DRIVERS; then
     PROFILE_NAME="${PROFILE_NAME:-minimal}"
   fi
@@ -1629,10 +1012,9 @@ run_linux_setup() {
     default|minimal|developer|gaming|workstation) ;;
     *) die "Unknown profile. See --help." ;;
   esac
-  if [[ $PROFILE_NAME == default || $PROFILE_NAME == workstation || $PROFILE_NAME == developer ]]; then
+  if [[ $PROFILE_NAME == workstation || $PROFILE_NAME == developer ]]; then
     for name in "${dev_names[@]}"; do defaults[$name]=true; done
   fi
-  if [[ $PROFILE_NAME == default ]]; then defaults[rocm]=true; fi
   if [[ $PROFILE_NAME == default || $PROFILE_NAME == workstation || $PROFILE_NAME == gaming ]]; then
     for name in "${game_names[@]}"; do defaults[$name]=true; done
   fi
@@ -1656,30 +1038,12 @@ run_linux_setup() {
   if $MENU; then selection_menu; exit; fi
   if $ONLY_APPS && (( ! ${#selected_apps[@]} )); then die "Choose apps for --apps-only."; fi
   export CORE=${apps[dev-core]} PYTHON=${apps[python]} NODE=${apps[node]} RUST=${apps[rust]}
-  CONTAINERS=${apps[containers]} ROCM=${apps[rocm]}
-  STEAM=${apps[steam]} HEROIC=${apps[heroic]} GAMING=${apps[gaming-tools]}
+  ROCM=${apps[rocm]}
+  STEAM=${apps[steam]} LUTRIS=${apps[lutris]} PROTONPLUS=${apps[protonplus]}
+  GAMING_DEPS=false
+  if $STEAM || $LUTRIS || $PROTONPLUS; then GAMING_DEPS=true; fi
   CODECS=false
   if ! $ONLY_APPS && [[ $PROFILE_NAME != minimal ]]; then CODECS=true; fi
-  if ! $GAMING && $X3D; then
-    echo "--x3d requires gaming tools. Select --gaming-tools or a gaming profile." >&2
-    exit 1
-  fi
-  if [[ -n $LAN ]]; then
-    if ! $ALLOW_LAN; then echo "Cannot combine --lan and --no-tuning." >&2; exit 1; fi
-    # Only accept a single private subnet, never a public or catch-all rule.
-    LAN="$(python3 -I - "$LAN" <<'PYLAN'
-from ipaddress import IPv4Network
-import sys
-try:
-    net = IPv4Network(sys.argv[1])
-    if not any(net.subnet_of(IPv4Network(r)) for r in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
-        raise ValueError
-except ValueError:
-    sys.exit("Use a private IPv4 network, for example --lan=192.168.1.0/24")
-print(net)
-PYLAN
-)"
-  fi
 
   # Installers put their tools here; check them even in a shell that predates them.
   export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$PATH"
@@ -1705,14 +1069,12 @@ PYSAVE
   printf -v VERIFY ' %q' "$SCRIPT_PATH" --check "${CHECK_FLAGS[@]}"
   printf -v REFRESH ' %q' "$SCRIPT_PATH" --guide "${CHECK_FLAGS[@]}"
   GUIDE_FILE="$SETUP_DIR/$OS_ID-setup-guide.txt"
-  X3D_STATE="$SETUP_DIR/$OS_ID-x3d-files.txt"
 
   scan_nvidia
   detect_gpu
   distro_init_gpu
 
   if [[ $MODE == health ]]; then run_health; fi
-  if [[ $MODE == undo-x3d ]]; then undo_x3d; exit; fi
   if [[ $MODE == preview ]]; then
     echo "PC setup $SETUP_VERSION"
     echo "Preview ($PROFILE_NAME). OK stays unchanged. MISSING needs installation or review."
@@ -1723,9 +1085,6 @@ PYSAVE
     if $ONLY_APPS; then echo "Skipping driver setup. Apps can add dependencies."; fi
     if $ROCM && [[ $GPU != amd ]]; then echo "ROCm skipped without a primary AMD GPU."; fi
     if $FLATPAK; then echo "Will set up Flatpak and Flathub."; fi
-    if $SNAPSHOTS; then echo "Will configure snapshots if root is Btrfs."; fi
-    if $X3D; then echo "Will check X3D support before adding GameMode hooks."; fi
-    if [[ -n $LAN ]]; then echo "Will check firewall rules for $LAN."; fi
     report
     exit 0
   fi
@@ -1742,7 +1101,7 @@ PYSAVE
     exit
   fi
 
-  if [[ $GPU == nvidia && -n $NV_LEGACY ]] && { ! $ONLY_APPS || $STEAM || $HEROIC || $GAMING || $FLATPAK; }; then
+  if [[ $GPU == nvidia && -n $NV_LEGACY ]] && { ! $ONLY_APPS || $GAMING_DEPS || $FLATPAK; }; then
     die "Legacy NVIDIA hardware or driver ($NV_LEGACY). Use the distro's legacy driver instructions before setup."
   fi
 
@@ -1756,7 +1115,7 @@ PYSAVE
   report
   INITIAL_MISSING=$N_MISSING
 
-  distro_snapshots_and_update
+  distro_update_system
   distro_install_repos_and_gpu
   if $CODECS; then distro_install_codecs; fi
   if $FLATPAK; then
@@ -1768,22 +1127,20 @@ PYSAVE
     fi
   fi
   if $ROCM && [[ $GPU == amd ]]; then
-    step "Installing ROCm for local AI"
-    need_pkgs "${ROCM_PACKAGES[@]}"
-  elif $ROCM && [[ $PROFILE_NAME != default ]]; then
+    if (( ${#ROCM_PACKAGES[@]:-0} )); then
+      step "Installing ROCm for local AI"
+      need_pkgs "${ROCM_PACKAGES[@]}"
+    else
+      note "ROCm is not installed directly on $OS_ID. Use a container or distro tool."
+    fi
+  elif $ROCM; then
     note "ROCm skipped. No primary AMD GPU detected."
     MANUAL=true
   fi
-  distro_install_dev_and_browsers
-  install_ai_tools
   distro_install_gaming
+  distro_install_apps_and_dev
+  install_ai_tools
   install_flatpak_nvidia_gl
-  distro_install_optional_apps
-  if [[ -n $LAN ]]; then
-    lan_ports
-    fw_open "${LAN_PORTS[@]}"
-  fi
-  install_x3d_helper
 
   step "Final state"
   report

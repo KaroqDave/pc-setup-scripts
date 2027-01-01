@@ -51,13 +51,13 @@ try {
     Expect ($apps -match 'INSTALL +Discord' -and $apps -match 'INSTALL +OBS Studio' -and $apps -match 'UPDATE +VLC') $apps
     Expect ($apps -notmatch 'Steam|Battle.net|Afterburner|Installing') 'Unexpected apps'
     $result = (& $testScript -preview -profile gaming -armoury -lghub -hwinfo -magician -firefox -tweaks 6>&1 | Out-String)
-    foreach ($label in 'Steam','Battle.net','EA app','Epic Games','Logitech G HUB','Samsung Magician','Firefox','HWiNFO','Armoury Crate','offline','CHANGE +Mouse') {
+    foreach ($label in 'Steam','Visual C\+\+','Logitech G HUB','Samsung Magician','Firefox','HWiNFO','Armoury Crate','offline','CHANGE +Mouse') {
         Expect ($result -match $label) "Missing $label in $result"
     }
-    Expect ($result -notmatch 'GitHub CLI|Hardware clock in UTC|Afterburner') 'Unexpected profile selection'
+    Expect ($result -notmatch 'Battle.net|Epic Games|EA app|7-Zip|GitHub CLI|Hardware clock in UTC|Afterburner') 'Unexpected profile selection'
     $minimal = (& $testScript -preview -profile minimal 6>&1 | Out-String)
     Expect ($minimal -notmatch 'Steam|Battle.net|VLC|Armoury Crate|GitHub CLI|WinGet') $minimal
-    $small = (& $testScript -preview -profile gaming -nobase 6>&1 | Out-String)
+    $small = (& $testScript -preview -profile gaming -nogaming -epic 6>&1 | Out-String)
     Expect ($small -match 'Epic Games' -and $small -notmatch 'Steam|Battle.net|Visual C\+\+') $small
     $status = (& $testScript -health 6>&1 | Out-String)
     Expect ($status -match 'Display recovery events in 7 days: 1' -and $status -match 'history unverified') $status
@@ -80,12 +80,14 @@ try {
     $drop = @('dev','riot','afterburner' | ForEach-Object { MenuChoice $start $_ }) -join ' '
     $subset = MenuRun @('5',$allIndex,$drop,'p','q')
     Expect ($subset -notmatch 'INSTALL +(Git|C\+\+|Valorant|MSI Afterburner)' -and $subset -match 'INSTALL +CPU-Z') $subset
-    $emptyGroup = @('gaming','epic','ea','ubisoft','gog' | ForEach-Object { MenuChoice $start $_ }) -join ' '
+    $emptyGroup = @('gaming','steam','runtimes' | ForEach-Object { MenuChoice $start $_ }) -join ' '
     $empty = MenuRun @('5',$emptyGroup,'p','q')
     Expect ($empty -match 'Choose at least one app') $empty
-    Reject { & $testScript -preview -appsonly -gaming -noea -noepic -noubisoft -nogog }
+    Reject { & $testScript -preview -appsonly -gaming -nosteam -noruntimes }
     Reject { & $testScript -preview -appsonly -aitools -noclaude -noopencode -nocodex }
     Reject { & $testScript -preview -python -nopython }
+    Reject { & $testScript -preview -gaming -nogaming }
+    Reject { & $testScript -preview -dev -nodev }
     $single = (& $testScript -preview -appsonly -git -nodejs -python -codex -rust -gpuz 6>&1 | Out-String)
     foreach ($name in 'Git','Python','Node.js','Codex CLI','Rust','GPU-Z') {
         Expect ($single -match "INSTALL +$name") $single
@@ -98,7 +100,8 @@ try {
 
     foreach ($answer in '1','p','q') { $answers.Enqueue($answer) }
     $menu = (& $testScript -menu 6>&1 | Out-String)
-    Expect ($menu -match 'Preview of setup .*?-steam' -and -not $answers.Count) 'Menu did not preview gaming'
+    Expect ($menu -match 'Preview of setup .*?-gaming' -and -not $answers.Count) 'Menu did not preview gaming'
+    Expect ($menu -match 'INSTALL +Steam' -and $menu -notmatch 'INSTALL +(Battle.net|Epic Games|7-Zip)') 'Menu gaming included bloat'
     Expect (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 1) 'Preview created files'
     # Load a real 1.8 export, preserve its exclusions and override one child.
     Copy-Item (Join-Path $PSScriptRoot 'fixtures/windows-v1.8.0.json') (Join-Path $root 'old.json')
@@ -130,7 +133,7 @@ try {
     }
     Reject { & $testScript -preview -appsonly -nopython }
     $baseOnly = (& $testScript -preview -appsonly -nosteam 6>&1 | Out-String)
-    Expect ($baseOnly -match 'INSTALL +Battle.net' -and $baseOnly -notmatch 'INSTALL +Steam') $baseOnly
+    Expect ($baseOnly -match 'INSTALL +Visual C\+\+' -and $baseOnly -notmatch 'INSTALL +(Steam|Battle.net)') $baseOnly
     $legacy = Join-Path $root 'my-pc.json'
     [IO.File]::WriteAllText($legacy,'{"profile":"minimal","options":["notweaks"]}')
     $screen = MenuRun @('2','custom','q')
@@ -198,12 +201,12 @@ try {
     Expect ((& $testScript -preview -config limited.json 6>&1 | Out-String) -eq $limited) 'Lost exclusions on export'
     $override = (& $testScript -preview -config limited.json -cursor 6>&1 | Out-String)
     Expect ($override -match 'INSTALL +Cursor' -and $override -notmatch 'INSTALL +VS Code') $override
-    [IO.File]::WriteAllText($path,'{"profile":"default","applications":{"steam":false,"sevenzip":false}}')
+    [IO.File]::WriteAllText($path,'{"profile":"default","applications":{"steam":false}}')
     $base = (& $testScript -preview -profile custom 6>&1 | Out-String)
-    Expect ($base -match 'INSTALL +Battle.net' -and $base -notmatch 'INSTALL +(Steam|7-Zip)') $base
-    [IO.File]::WriteAllText($path,'{"profile":"default","options":["all"],"applications":{"epic":false,"obs":false,"hwinfo":false}}')
+    Expect ($base -match 'INSTALL +Visual C\+\+' -and $base -notmatch 'INSTALL +(Steam|7-Zip|Battle.net)') $base
+    [IO.File]::WriteAllText($path,'{"profile":"default","options":["all"],"applications":{"steam":false,"obs":false,"hwinfo":false}}')
     $groups = (& $testScript -preview -profile custom 6>&1 | Out-String)
-    Expect ($groups -match 'INSTALL +EA app' -and $groups -notmatch 'INSTALL +(Epic Games|OBS Studio|HWiNFO)') $groups
+    Expect ($groups -match 'INSTALL +CPU-Z' -and $groups -notmatch 'INSTALL +(Steam|OBS Studio|HWiNFO)') $groups
     $result = (& $testScript -preview -appsonly -ea -vscode -cursor -aitools 6>&1 | Out-String)
     Expect ($result -match 'EA app' -and $result -match 'VS Code' -and $result -match 'Codex CLI' -and $result -notmatch 'GitHub CLI') $result
     foreach ($flag in 'chipsetonly','gpuonly','boardonly','bluetoothonly') {

@@ -24,7 +24,7 @@ for platform in ("windows", "linux"):
         entry = (root / "linux/linux-setup.sh").read_text()
         common = (root / "linux/lib/common.sh").read_text()
         header, entry_code = entry.split("set -euo pipefail", 1)
-        parser = entry_code + "\n" + common.split("run_linux_setup()", 1)[1].split("if ! $GAMING && $X3D;", 1)[0]
+        parser = entry_code + "\n" + common.split("run_linux_setup()", 1)[1].split("if $ONLY_APPS && (( ! ${#selected_apps[@]} ));", 1)[0]
         parsed = flags("\n".join(re.findall(r"^\s*(--[a-z0-9|*=-]+)\)", parser, re.M)))
         parsed |= flags("\n".join(re.findall(r"\[\[ .*? == (--[a-z-]+) \]\]", parser)))
     assert parsed == documented, (platform, "README", parsed ^ documented)

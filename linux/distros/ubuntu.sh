@@ -83,13 +83,15 @@ need_app() {
     skip "$label"
     return 0
   fi
-  ensure_apt_lists
-  for p in "$@"; do
-    if pkg_avail "$p" && ! is_snap_stub "$p"; then
-      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$p"
-      return 0
-    fi
-  done
+  if ! $FLATPAK; then
+    ensure_apt_lists
+    for p in "$@"; do
+      if pkg_avail "$p" && ! is_snap_stub "$p"; then
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$p"
+        return 0
+      fi
+    done
+  fi
   flathub_ready
   flatpak install --user -y flathub "$fp" || note "$label didn't install from Flathub either."
 }
@@ -107,6 +109,14 @@ browser_ok() {
 
 steam_ok() {
   pkg_ok steam-installer || pkg_ok steam-launcher || pkg_ok steam
+}
+
+lutris_ok() {
+  app_ok net.lutris.Lutris lutris
+}
+
+protonplus_ok() {
+  have protonplus || { have flatpak && flatpak info com.vysp3r.ProtonPlus >/dev/null 2>&1; }
 }
 
 ubuntu_i386_enabled() {
@@ -217,7 +227,7 @@ kmod_for_newest() {
 kmod_is_open() { [[ "$(modinfo -F license nvidia 2>/dev/null)" == *MIT* ]]; }
 
 needs_flatpak_gl() {
-  [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS && { $FLATPAK || $HEROIC || $GAMING; }
+  [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS && { $FLATPAK || $PROTONPLUS || app_selected discord; }
 }
 
 # Software center integration for --flatpak on Ubuntu and Kubuntu ----------
@@ -276,9 +286,6 @@ eac_check() {
   else
     row INFO "BPF LSM unavailable to this user. Check sudo cat /sys/kernel/security/lsm"
   fi
-  if have flatpak && flatpak info com.heroicgameslauncher.hgl >/dev/null 2>&1; then
-    item "Epic standalone helper for Heroic Flatpak" have easyanticheat_eos_setup
-  fi
   note "Setup does not edit Ubuntu GRUB boot arguments automatically."
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
@@ -295,8 +302,8 @@ distro_report_header() {
 }
 
 distro_report_apps_prereqs() {
-  if $ONLY_APPS && $STEAM; then
-    item "32-bit (i386) architecture for Steam" ubuntu_i386_enabled
+  if $ONLY_APPS && $GAMING_DEPS; then
+    item "32-bit (i386) architecture for gaming" ubuntu_i386_enabled
   fi
 }
 
@@ -305,7 +312,7 @@ distro_report_base_and_gpu() {
   if amd_cpu; then
     item "AMD CPU microcode package" pkg_ok amd64-microcode
   fi
-  if $STEAM || $GAMING; then
+  if $GAMING_DEPS; then
     item "32-bit (i386) architecture enabled" ubuntu_i386_enabled
   fi
   if on_newest_kernel; then pass "Running the newest installed kernel"
@@ -358,102 +365,42 @@ distro_report_codecs() {
     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
 }
 
-distro_report_dev_and_browsers() {
-  if $CORE; then item "Compiler toolchain" pkg_ok build-essential clang cmake ninja-build; fi
-  if $PYTHON; then item "Python + pip" pkg_ok python3 python3-pip python3-venv python3-dev; fi
-  if $NODE; then item "Node.js and npm" pkg_ok nodejs npm; fi
-  if $RUST; then
-    item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
-  fi
-  if $CONTAINERS; then item "Distrobox with rootless Podman" distrobox_ok; fi
-  if app_selected vscode; then item "VS Code" have code; fi
-  if app_selected cursor; then item "Cursor" have cursor; fi
-  if app_selected claude; then item "Claude Code" have claude; fi
-  if app_selected opencode; then item "OpenCode" have opencode; fi
-  if app_selected codex; then item "Codex CLI" have codex; fi
-  if app_selected firefox; then item "Firefox" browser_ok firefox org.mozilla.firefox; fi
-  if app_selected chromium; then item "Chromium" browser_ok chromium org.chromium.Chromium; fi
-}
-
 distro_report_gaming() {
-  if $STEAM; then
-    item "Steam" steam_ok
-    item "32-bit graphics libraries for Steam" pkg_ok "${STEAM_GPU[@]}"
-  fi
-  if $HEROIC; then
-    item "Heroic" flatpak info com.heroicgameslauncher.hgl
-    item "MangoHud for Heroic" flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$(hud_layer)"
-  fi
-  if $GAMING; then
+  if $GAMING_DEPS; then
     group "Gaming"
-    item "GameMode" pkg_ok gamemode
-    item "MangoHud" pkg_ok mangohud
-    item "gamescope" pkg_ok gamescope
-    item "Lutris" pkg_ok lutris
-    item "GOverlay" app_ok io.github.benjamimgois.goverlay goverlay
-    item "ProtonUp-Qt" flatpak info net.davidotek.pupgui2
-    item "Protontricks" flatpak info com.github.Matoking.protontricks
-    item "GPU Screen Recorder" flatpak info com.dec05eba.gpu_screen_recorder
-    if [[ $GPU == nvidia ]]; then item "dlss-swapper" have dlss-swapper; fi
-    if [[ -e /dev/ntsync ]]; then row INFO "ntsync device available"; fi
-    if x3d_gaming; then
-      item "GameMode switches X3D mode on start and exit" x3d_hooks
-      item "GameMode leaves all cores available" x3d_no_pinning
+    item "32-bit graphics libraries for gaming" pkg_ok "${STEAM_GPU[@]}"
+    if $STEAM; then item "Steam" steam_ok; fi
+    if $LUTRIS; then item "Lutris" lutris_ok; fi
+    if $PROTONPLUS; then item "ProtonPlus" protonplus_ok; fi
+  fi
+}
+
+distro_report_apps_and_dev() {
+  if app_selected firefox || app_selected chromium || app_selected discord || app_selected obs || app_selected vlc; then
+    group "Browsers & Apps"
+    if app_selected firefox; then item "Firefox" browser_ok firefox org.mozilla.firefox; fi
+    if app_selected chromium; then item "Chromium" browser_ok chromium org.chromium.Chromium; fi
+    if app_selected discord; then item "Discord" app_ok com.discordapp.Discord discord; fi
+    if app_selected obs; then item "OBS Studio" app_ok com.obsproject.Studio obs-studio; fi
+    if app_selected vlc; then item "VLC" app_ok org.videolan.VLC vlc; fi
+  fi
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+    group "Development"
+    if $CORE; then item "Compiler toolchain" pkg_ok build-essential clang cmake ninja-build; fi
+    if $PYTHON; then item "Python + pip" pkg_ok python3 python3-pip python3-venv python3-dev; fi
+    if $NODE; then item "Node.js and npm" pkg_ok nodejs npm; fi
+    if $RUST; then
+      item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
     fi
-  fi
-}
-
-distro_report_storage_extra() { :; }
-
-distro_report_snapshots() {
-  if root_btrfs; then
-    group "Snapshots"
-    item "snapper root config" test -e /etc/snapper/configs/root
-    item "Snapshot before each apt transaction" test -e /etc/apt/apt.conf.d/80-pc-setup-snapper
-  else
-    row INFO "Root is not Btrfs. Snapshot setup is skipped."
-  fi
-}
-
-ubuntu_sunshine_ok() {
-  have sunshine || pkg_ok sunshine ||
-    { have flatpak && flatpak info dev.lizardbyte.app.Sunshine >/dev/null 2>&1; }
-}
-
-ubuntu_lact_ok() {
-  have lact || pkg_ok lact ||
-    { $FLATPAK && have flatpak && flatpak info io.github.ilya_zlobintsev.LACT >/dev/null 2>&1; }
-}
-
-distro_report_optional_apps() {
-  if $SUNSHINE; then item "Sunshine game streaming" ubuntu_sunshine_ok
-  else extra "Sunshine game streaming" "add with --sunshine" ubuntu_sunshine_ok; fi
-  if $SUNSHINE; then check_sunshine; fi
-  if [[ -n $LAN ]]; then check_lan; fi
-  if $LACT; then
-    item "LACT GPU control" ubuntu_lact_ok
-    item "LACT service running" systemctl -q is-active lactd 2>/dev/null
-  else
-    extra "LACT GPU control" "add with --lact" ubuntu_lact_ok
+    if app_selected vscode; then item "VS Code" have code; fi
+    if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected claude; then item "Claude Code" have claude; fi
+    if app_selected opencode; then item "OpenCode" have opencode; fi
+    if app_selected codex; then item "Codex CLI" have codex; fi
   fi
 }
 
 # Ubuntu guide hooks -------------------------------------------------------
-distro_protontricks_cmd() {
-  echo "flatpak run com.github.Matoking.protontricks --gui"
-}
-
-distro_guide_recorder_note() { :; }
-
-distro_guide_snapshots() {
-  cat <<'EOF'
-Ubuntu defaults to ext4, where --snapshots skips Snapper setup. On a Btrfs
-root filesystem, --snapshots installs Snapper, snapshots / before the main
-upgrade and writes /etc/apt/apt.conf.d/80-pc-setup-snapper so later apt runs
-create pre-transaction snapshots. Remove that file to stop the apt hook.
-EOF
-}
-
 distro_guide_drivers() {
   cat <<'EOF'
 Update packages regularly with:
@@ -482,8 +429,7 @@ EOF
 AMD: amdgpu is in the Ubuntu kernel and RADV is part of Mesa
 (mesa-vulkan-drivers). Both update with apt full-upgrade. Check Vulkan with
 vulkaninfo --summary and hardware video decode/encode with vainfo.
-Use --rocm to install Ubuntu's ROCm HIP runtime and rocminfo. For newer AMD
-upstream ROCm releases, see AMD's Ubuntu repository documentation.
+Use --rocm to install Ubuntu's ROCm HIP runtime and rocminfo.
 EOF
       ;;
     *) cat <<'EOF'
@@ -501,7 +447,7 @@ Run a read-only prerequisite check on Ubuntu/Kubuntu with:
   bash linux-setup.sh --check --eac
 Setup does not edit Ubuntu GRUB defaults automatically. Check Secure Boot,
 TPM 2.0 and IOMMU in firmware first, and follow Epic's Linux setup article for
-current kernel lockdown and Heroic Flatpak helper requirements.
+current kernel lockdown requirements.
 EOF
 }
 
@@ -510,7 +456,7 @@ distro_guide_undo() {
 On Ubuntu/Kubuntu, setup avoids Canonical's Snap browser stubs:
   - With --flatpak, setup installs Flatpak, adds Flathub, installs the KDE
     Discover or GNOME Software Flatpak plugin when applicable, and installs
-    selected Firefox or Chromium browsers from Flathub.
+    selected apps/browsers from Flathub.
   - Without --flatpak, --firefox uses Mozilla's official APT repository:
       /etc/apt/keyrings/packages.mozilla.org.asc
       /etc/apt/sources.list.d/mozilla.sources
@@ -521,8 +467,6 @@ On Ubuntu/Kubuntu, setup avoids Canonical's Snap browser stubs:
       /etc/apt/keyrings/anysphere.asc and /etc/apt/sources.list.d/cursor.sources
     Remove the matching pair if you stop using that repository.
   - Gaming enables 32-bit multiarch (i386) for Steam and Wine/Proton.
-Rootless Podman needs unused ranges for your account in /etc/subuid and
-/etc/subgid (installed via uidmap).
 EOF
 }
 
@@ -558,31 +502,7 @@ package_inventory() {
 
 distro_pre_apply() { :; }
 
-distro_snapshots_and_update() {
-  # Set up rollback before the main upgrade when root is Btrfs.
-  if $SNAPSHOTS && root_btrfs; then
-    step "Setting up system snapshots"
-    need_pkgs snapper
-
-    if sudo snapper -c root get-config >/dev/null 2>&1; then
-      skip "snapper root config"
-    else
-      sudo snapper -c root create-config /
-      sudo snapper -c root set-config \
-        TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=5
-    fi
-
-    if $UPDATE; then
-      sudo snapper -c root create -c number -d pc-setup-before-upgrade
-    fi
-    if pkg_avail btrfs-assistant; then need_pkgs btrfs-assistant; fi
-    put_file /etc/apt/apt.conf.d/80-pc-setup-snapper <<'EOF' || true
-// Runs once per apt dpkg invocation. A failed snapshot does not block apt.
-DPkg::Pre-Invoke { "if [ -x /usr/bin/snapper ] && /usr/bin/snapper -c root get-config >/dev/null 2>&1; then /usr/bin/snapper -c root create -c number -d apt-pre-transaction || true; fi"; };
-EOF
-    sudo systemctl enable --now snapper-cleanup.timer
-  fi
-
+distro_update_system() {
   if $UPDATE; then
     step "Updating the system"
     sudo apt-get update
@@ -643,7 +563,7 @@ install_ubuntu_nvidia_driver() {
   else
     skip "NVIDIA driver ($(nv_installed_version))"
   fi
-  need_pkgs vulkan-tools nvtop
+  need_pkgs vulkan-tools
 
   if ! kmod_for_newest; then
     target_kernel="$(newest_kernel)"
@@ -689,11 +609,11 @@ distro_install_repos_and_gpu() {
     skip "Ubuntu universe and multiverse repositories"
   fi
 
-  if $STEAM || $GAMING; then
+  if $GAMING_DEPS; then
     if ubuntu_i386_enabled; then
       skip "32-bit (i386) architecture"
     else
-      step "Enabling 32-bit (i386) architecture for Steam and gaming"
+      step "Enabling 32-bit (i386) architecture for gaming"
       sudo dpkg --add-architecture i386
       refreshed_needed=true
     fi
@@ -720,11 +640,11 @@ distro_install_repos_and_gpu() {
       ;;
     amd)
       step "Installing AMD firmware, Mesa and Vulkan"
-      need_pkgs linux-firmware libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools nvtop
+      need_pkgs linux-firmware libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools
       ;;
     intel)
       step "Installing Intel Mesa and Vulkan"
-      need_pkgs libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools nvtop
+      need_pkgs libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools
       ;;
     *)
       step "Graphics driver"
@@ -743,7 +663,7 @@ distro_install_codecs() {
       ;;
     amd)
       need_pkgs mesa-va-drivers
-      if $GAMING && ubuntu_i386_enabled && pkg_avail mesa-va-drivers:i386; then
+      if $GAMING_DEPS && ubuntu_i386_enabled && pkg_avail mesa-va-drivers:i386; then
         need_pkgs mesa-va-drivers:i386
       fi
       ;;
@@ -789,7 +709,29 @@ EOF
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades firefox
 }
 
-distro_install_dev_and_browsers() {
+distro_install_gaming() {
+  if ! $GAMING_DEPS; then return 0; fi
+  step "Installing gaming dependencies and apps"
+  if [[ ${STEAM_GPU[0]} == libnvidia-gl-i386-unconfigured ]]; then
+    note "Install the NVIDIA driver first so setup can match the 32-bit OpenGL package."
+    mark_manual
+  else
+    need_pkgs "${STEAM_GPU[@]}"
+  fi
+  if $STEAM; then
+    if steam_ok; then skip "Steam"
+    else need_pkgs steam-installer; fi
+  fi
+  if $LUTRIS; then
+    need_app "Lutris" net.lutris.Lutris lutris
+  fi
+  if $PROTONPLUS; then
+    if protonplus_ok; then skip "ProtonPlus"
+    else need_flatpaks com.vysp3r.ProtonPlus; fi
+  fi
+}
+
+distro_install_apps_and_dev() {
   local changed
   if app_selected firefox; then
     if browser_ok firefox org.mozilla.firefox; then
@@ -811,23 +753,18 @@ distro_install_dev_and_browsers() {
       need_flatpaks org.chromium.Chromium
     fi
   fi
+  if app_selected discord; then
+    if app_ok com.discordapp.Discord discord; then skip "Discord"
+    else need_flatpaks com.discordapp.Discord; fi
+  fi
+  if app_selected obs; then need_app "OBS Studio" com.obsproject.Studio obs-studio; fi
+  if app_selected vlc; then need_app "VLC" org.videolan.VLC vlc; fi
   if $PYTHON; then need_pkgs python3 python3-pip python3-venv python3-dev; fi
   if $NODE; then need_pkgs nodejs npm; fi
   if $CORE; then
     step "Installing dev tools"
-    need_pkgs \
-      build-essential git git-lfs clang clangd clang-tidy cmake ninja-build gdb \
-      gh jq ripgrep fd-find htop btop curl wget unzip \
-      lm-sensors p7zip-full
-    if pkg_avail fastfetch; then need_pkgs fastfetch; fi
-    if pkg_avail compsize; then need_pkgs compsize; fi
+    need_pkgs build-essential git git-lfs clang cmake ninja-build gh jq ripgrep fd-find curl wget unzip
     git lfs install --skip-repo >/dev/null
-  fi
-  if $CONTAINERS; then
-    need_pkgs distrobox podman uidmap
-    if ! subid_ok; then
-      note "Rootless Podman needs sub-IDs in /etc/subuid and /etc/subgid. See the guide."
-    fi
   fi
   if $RUST; then
     need_pkgs curl build-essential
@@ -884,96 +821,6 @@ EOF
           || echo "NOTE: Cursor didn't install; get it from https://cursor.com instead."
       else
         echo "NOTE: Cursor repository key unavailable; get Cursor from https://cursor.com instead."
-      fi
-    fi
-  fi
-}
-
-distro_install_gaming() {
-  if $STEAM; then
-    step "Installing Steam and graphics libraries"
-    if [[ ${STEAM_GPU[0]} == libnvidia-gl-i386-unconfigured ]]; then
-      note "Install the NVIDIA driver first so setup can match the 32-bit OpenGL package."
-      mark_manual
-    else
-      need_pkgs "${STEAM_GPU[@]}"
-    fi
-    if steam_ok; then
-      skip "Steam"
-    else
-      need_pkgs steam-installer
-    fi
-  fi
-  if $GAMING; then
-    step "Installing gaming tools"
-    need_pkgs gamemode mangohud gamescope lutris lsof
-    if ubuntu_i386_enabled; then
-      local p32
-      for p32 in libgamemodeauto0:i386 libgamemode0:i386 mangohud:i386; do
-        if pkg_ok "$p32"; then
-          skip "$p32"
-        elif ensure_apt_lists && pkg_avail "$p32"; then
-          need_pkgs "$p32"
-        fi
-      done
-    fi
-    need_app "GOverlay" io.github.benjamimgois.goverlay goverlay
-  fi
-  if $HEROIC || $GAMING; then
-    flathub_ready
-    if $HEROIC; then
-      need_flatpaks com.heroicgameslauncher.hgl
-      install_heroic_mangohud_layer
-    fi
-    if $GAMING; then
-      need_flatpaks net.davidotek.pupgui2 \
-        com.github.Matoking.protontricks \
-        com.dec05eba.gpu_screen_recorder
-    fi
-  fi
-  if $GAMING; then
-    install_gamemode_group_and_dlss
-  fi
-}
-
-distro_install_optional_apps() {
-  if $SUNSHINE; then
-    step "Installing Sunshine"
-    if ubuntu_sunshine_ok; then
-      skip "Sunshine"
-    elif ensure_apt_lists && pkg_avail sunshine; then
-      need_pkgs sunshine
-    elif $FLATPAK; then
-      need_flatpaks dev.lizardbyte.app.Sunshine
-    else
-      note "Sunshine is not in Ubuntu's default repos. Re-run with --flatpak or install LizardByte's Ubuntu .deb from https://app.lizardbyte.dev/Sunshine/"
-      mark_manual
-    fi
-    if ubuntu_sunshine_ok; then
-      echo "For KMS capture, check Sunshine's instructions. Setup leaves capabilities unchanged."
-      enable_sunshine
-    fi
-  fi
-
-  if $LACT; then
-    step "Installing LACT"
-    if have lact || pkg_ok lact; then
-      skip "LACT"
-    elif ensure_apt_lists && pkg_avail lact; then
-      need_pkgs lact
-    elif $FLATPAK; then
-      need_flatpaks io.github.ilya_zlobintsev.LACT
-      note "Open LACT once or install the host lactd service to enable fan and power control."
-    else
-      note "LACT is not in Ubuntu's default repos. Install the Ubuntu .deb from https://github.com/ilya-zlobintsev/LACT/releases (or add --flatpak for the Flathub GUI)."
-      mark_manual
-    fi
-    if systemctl list-unit-files --no-legend lactd.service 2>/dev/null |
-       awk '$1 == "lactd.service" { found=1 } END { exit !found }'; then
-      if systemctl -q is-active lactd 2>/dev/null; then
-        skip "LACT service"
-      else
-        sudo systemctl enable --now lactd
       fi
     fi
   fi

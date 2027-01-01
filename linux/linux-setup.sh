@@ -1,59 +1,53 @@
 #!/usr/bin/env bash
-# Linux PC setup (Fedora 44/45+, CachyOS, Ubuntu/Kubuntu 24.04 LTS and newer)
+# Linux PC setup (Fedora 44/45+, Bazzite, CachyOS, Ubuntu/Kubuntu 24.04 LTS+)
 # Detects the running distribution from /etc/os-release and sets up:
 #   the graphics stack for the card it finds (NVIDIA: driver, CUDA/OpenCL and
 #   VA-API; AMD: firmware, Mesa and RADV Vulkan; Intel: Mesa and ANV Vulkan),
-#   codecs, dev tools including optional AMD ROCm, Rust, VS Code, Cursor,
-#   Claude Code, OpenCode, Codex CLI and gaming tools.
-#   Optional Flatpak + Flathub setup, X3D switching and Btrfs snapshots.
-#   Separate EAC v2 mode. Checks GameMode sections, LAN rules and Sunshine.
+#   codecs, universal gaming stack (GPU gaming dependencies + Steam, Lutris
+#   and ProtonPlus, skipping what the distro already pre-installs), everyday
+#   apps (Firefox, Chromium, Discord, OBS Studio, VLC), dev tools (compilers,
+#   Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI),
+#   optional Flatpak + Flathub, AMD ROCm and separate EAC v2 checks/setup.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
 # Run as your normal user (not root):  bash linux-setup.sh
+# Running with no arguments opens the interactive menu. Explicit flags skip it.
 # Checks NVIDIA kernel modules, PCI binding, nvidia-smi and DRM modesetting.
 # Skips VFIO-bound NVIDIA cards and stops for recognized legacy branches.
-#   --diagnostics   save local setup, kernel and graphics details without sudo
-#   Setup checks disk and network readiness and summarizes package changes.
-#   --check         show what is installed/active and change nothing (no sudo needed)
-#   --guide         only write the instructions file (no sudo needed)
-#   --no-update     skip the full system package upgrade at the start
-#   --no-dev        skip dev tools, AMD ROCm and the AI coding CLIs
-#   --no-gaming     skip gaming tools and 32-bit graphics packages
-#   --flatpak       set up Flatpak + Flathub (and avoid Snap browsers on Ubuntu)
-#   --no-flatpak    keep optional Flatpak setup off (default)
-#   --eac           Fedora: configure Epic's EAC v2 boot args; others: check only
-#   --undo-eac      Fedora only: remove boot arguments recorded by --eac
-#   --check --eac   only check EAC Linux v2 on the current boot
-#   --x3d           enable GameMode hooks on two-CCD Ryzen X3D (requires gaming)
-#   --snapshots     opt into Snapper transaction snapshots on Btrfs root
-#   --no-snapshots  keep snapshots off (default)
-#   --no-tuning     compatibility flag, also disallows --lan
-#   --lan=CIDR      allow sharing from a private IPv4 subnet (default: none)
-#   --sunshine      also install Sunshine (stream games to Moonlight clients)
-#   --lact          also install LACT (GPU fan curves, power limit, clocks)
-#   --help          show flags, defaults and recovery
+#   --menu          interactive menu to pick, preview, run or manage profiles
 #   --version       show the release version
-#   --menu          edit selections or manage saved profiles with M
-#   Preview estimates space. Check lists next steps for outstanding items.
-#   --vscode --cursor --claude --opencode --codex --firefox --chromium
-#   --gaming-tools  gaming utilities independently of Steam and Heroic
-#   Omit individual apps or groups with these switches:
-#   --no-dev-core --no-python --no-node --no-rust --no-containers --no-rocm
-#   --no-vscode --no-cursor --no-claude --no-opencode --no-codex
-#   --no-steam --no-heroic --no-gaming-tools --no-firefox --no-chromium
+#   --help          show flags, defaults and recovery
 #   --profile NAME  minimal, gaming, developer, workstation or custom
 #   --config FILE   load local JSON, custom defaults to my-pc.json
 #   --export-config FILE  save options and exit (new file only)
 #   --preview       plan only, no sudo, updates, installs or guide
+#   --check         show what is installed/active and change nothing (no sudo needed)
+#   --guide         only write the instructions file (no sudo needed)
 #   --health        hardware overview with NVIDIA runtime verification
+#   --diagnostics   save local setup, kernel and graphics details without sudo
 #   --drivers-only  essential driver stack without system upgrade or apps
-#   --apps-only     apps and dependencies only, including Steam graphics libs
-#   --dev-core --python --node --rust --editors --ai-tools --containers
-#   Rust checks the default rustup toolchain and its installed components.
-#   --rocm          AMD compute runtime (separate from new profiles)
-#   --steam --heroic --browsers  individual launchers or Firefox + Chromium
-#   --undo-x3d      remove only recorded, unchanged X3D files
+#   --apps-only     apps and dependencies only, including gaming graphics libs
+#   --no-update     skip the full system package upgrade at the start
+#   --gaming        gaming dependencies + Steam, Lutris and ProtonPlus
+#   --no-gaming     skip gaming apps and 32-bit gaming graphics packages
+#   --steam --lutris --protonplus   select individual gaming apps
+#   --no-steam --no-lutris --no-protonplus   omit individual gaming apps
+#   --browsers --firefox --chromium   select browsers
+#   --discord --obs --vlc   select everyday desktop apps
+#   --no-firefox --no-chromium --no-discord --no-obs --no-vlc   omit apps
+#   --dev --no-dev  select or skip all development tools
+#   --dev-core --python --node --rust --editors --ai-tools   select dev groups
+#   --vscode --cursor --claude --opencode --codex   select individual dev tools
+#   --no-dev-core --no-python --no-node --no-rust   omit dev groups
+#   --no-vscode --no-cursor --no-claude --no-opencode --no-codex   omit dev tools
+#   --flatpak       set up Flatpak + Flathub (and avoid Snap browsers on Ubuntu)
+#   --no-flatpak    keep optional Flatpak setup off (default)
+#   --rocm          AMD compute runtime (opt-in on AMD GPUs)
+#   --no-rocm       omit AMD ROCm
+#   --eac           Fedora: configure Epic's EAC v2 boot args; others: check only
+#   --undo-eac      Fedora only: remove boot arguments recorded by --eac
+#   --check --eac   only check EAC Linux v2 on the current boot
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "$0")"
@@ -67,18 +61,20 @@ if [[ ${1:-} == --help ]]; then
   sed -n '2,/^set -euo pipefail/{ /^#/s/^# *//p; }' "$SCRIPT_PATH"
   cat <<'HELP'
 
-Supported distributions: Fedora, CachyOS and Ubuntu/Kubuntu (24.04 LTS+).
-Default setup includes development, ROCm on AMD and gaming.
-Minimal selects updates and drivers. Gaming adds codecs and games.
-Developer adds tools. Workstation combines both. Add --rocm explicitly.
+Supported distributions: Fedora, Bazzite, CachyOS and Ubuntu/Kubuntu (24.04 LTS+).
+Running with no arguments opens the interactive menu.
+Minimal selects updates and drivers. Gaming (default for --check/--guide) adds
+codecs, gaming GPU dependencies, Steam, Lutris and ProtonPlus. Developer adds
+codecs and dev tools. Workstation combines gaming and developer.
 Add --flatpak to configure Flatpak + Flathub and prefer Flathub over Ubuntu Snaps.
 Individual package flags start from minimal unless a profile is supplied.
-Use --apps-only with app flags. Use --drivers-only or --undo-x3d alone.
+Use --apps-only with app flags. Use --drivers-only alone.
 Preview, check and guide are separate modes. Rerun to resume after a stop.
-  --preview --profile gaming --browsers --flatpak
-  --apps-only --python --node
-  --export-config my-pc.json --profile workstation --rocm
-  --profile custom
+  bash linux-setup.sh
+  bash linux-setup.sh --preview --profile gaming --firefox --flatpak
+  bash linux-setup.sh --apps-only --python --node
+  bash linux-setup.sh --export-config my-pc.json --profile workstation
+  bash linux-setup.sh --profile custom
 HELP
   exit
 fi
@@ -92,12 +88,30 @@ fi
 # shellcheck source=/dev/null
 OS_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}" || true)"
 # shellcheck source=/dev/null
+OS_VARIANT_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${VARIANT_ID:-}" || true)"
+# shellcheck source=/dev/null
 OS_NAME="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-${NAME:-}}" || true)"
 # shellcheck source=/dev/null
 OS_VERSION_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_ID:-}" || true)"
 OS_NAME="${OS_NAME:-a system without /etc/os-release}"
 
+if [[ $OS_ID == bazzite || $OS_VARIANT_ID == bazzite* ]] ||
+   [[ -r /usr/share/ublue-os/image-info.json && "$(cat /usr/share/ublue-os/image-info.json 2>/dev/null || true)" == *'"image-name":"bazzite'* ]]; then
+  OS_ID=bazzite
+fi
+
 case "$OS_ID" in
+  bazzite)
+    if [[ ! -r $SETUP_DIR/lib/common.sh || ! -r $SETUP_DIR/distros/bazzite.sh ]]; then
+      echo "Missing lib/common.sh or distros/bazzite.sh next to linux-setup.sh." >&2
+      echo "Extract the complete linux-setup archive and keep its folder structure intact." >&2
+      exit 1
+    fi
+    # shellcheck source=lib/common.sh
+    source "$SETUP_DIR/lib/common.sh"
+    # shellcheck source=distros/bazzite.sh
+    source "$SETUP_DIR/distros/bazzite.sh"
+    ;;
   fedora)
     if ! command -v dnf >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; then
       echo "Fedora detected, but dnf and rpm are required." >&2
@@ -149,7 +163,7 @@ case "$OS_ID" in
     ;;
   *)
     echo "Unsupported Linux distribution: $OS_NAME (ID=${OS_ID:-unknown})." >&2
-    echo "Supported distributions: Fedora, CachyOS and Ubuntu/Kubuntu (24.04 LTS+)." >&2
+    echo "Supported distributions: Fedora, Bazzite, CachyOS and Ubuntu/Kubuntu (24.04 LTS+)." >&2
     echo "On Windows use windows/windows-setup.cmd." >&2
     exit 1
     ;;

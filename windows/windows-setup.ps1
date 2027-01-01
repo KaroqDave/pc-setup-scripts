@@ -3,21 +3,23 @@ Windows 10/11 setup
 Installs: Windows updates in rounds with recovery through WinGet setup,
           NVIDIA drivers or AMD Software Adrenalin Edition, the AMD chipset
           driver (or Intel's driver assistant), the newest ASUS mainboard drivers
-          that match this PC's hardware, game runtimes, Steam, Battle.net.
+          that match this PC's hardware, and the lean gaming stack (game
+          runtimes and Steam).
           Verifies app and driver results across restarts. Waits for servicing
           and checks Radeon versions before launching an installer.
           Tries a matching ASUS driver for generic USB Bluetooth Code 43.
           See the BIOS checklist.
           Skips AMD display drivers in all Windows Update rounds, including
           integrated graphics. Rechecks eligible updates at the end.
-          More apps and the gaming settings with the flags below.
+          More launchers, apps, dev tools and gaming settings are opt-in.
 Save work first. Scripted restarts use a 60-second timer. P postpones.
 A vendor installer can also initiate its own restart.
 Sign in again and approve UAC. Keep the setup folder in place until finished.
 It compares what is installed with the newest version first and only installs
 what is missing or outdated, so it is safe to re-run at any time.
 
-Double-click windows-setup.cmd for a menu. Explicit flags skip it.
+Running with no arguments (or double-clicking windows-setup.cmd) opens the
+interactive menu. Explicit flags skip it.
   -help      show defaults, examples and recovery
   -menu      choose, preview, save or resume a setup
   -profile minimal|gaming|developer|workstation|custom
@@ -26,11 +28,10 @@ Double-click windows-setup.cmd for a menu. Explicit flags skip it.
   -health    read-only health and recent display events
   -undotweaks  restore backed-up gaming settings
   -chipsetonly -gpuonly -boardonly -bluetoothonly   pick one driver task
-  -nochipset -noboard -nobase -noaura   skip individual components
-  -nosteam -nobattlenet -noruntimes -nosevenzip -noepic -noea -noubisoft
-  -nogog -noobs -nohwinfo -novscode -nocursor -noaitools   exclude group apps
-  -steam -battlenet -epic -ea -ubisoft -gog -discord -obs -vlc
-  -runtimes -sevenzip -vscode -cursor -aitools   select individual installs
+  -nochipset -noboard -nogaming -nodev -noaura   skip components or groups
+  -nosteam -noruntimes -noobs -nohwinfo -novscode -nocursor -noaitools
+  -steam -runtimes -battlenet -epic -ea -ubisoft -gog -sevenzip
+  -discord -obs -vlc -vscode -cursor -aitools   select individual installs
   Select or exclude individual tools. M manages local profiles.
   -afterburner -rtss -cpuz -gpuz -git
   -githubcli -pwsh -python -nodejs -buildtools
@@ -49,7 +50,7 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -cancelresume  remove this folder's pending task and progress, then exit
   -version      show the release version
   -diagnostics  save a local ZIP, optionally with -profile or -config
-  -appsonly   base apps or just the app flags you specify
+  -appsonly   gaming stack by default or just the app flags you specify
               excluding the last saved app stops setup
   -driversonly  vendor drivers only, no Windows Update
   -nogpu      skip graphics installation, keep chipset and board drivers
@@ -65,8 +66,8 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -utc        use UTC for the hardware clock (dual boot, independent of -tweaks)
   -tweaks     gaming settings without changing GPU scheduling, VRR or windowed games
   -resetgraphics  clear enabled graphics overrides and exit (run alone)
-  App flags (combine as you like, -all for all groups):
-  -gaming     more launchers: Epic Games, EA app, Ubisoft Connect, GOG Galaxy
+  App groups (combine as you like, -all for all groups):
+  -gaming     game runtimes (VC++, DirectX, .NET) and Steam
   -hwinfo     HWiNFO without the other tuning tools
   -tuning     MSI Afterburner + RivaTuner, HWiNFO, CPU-Z, GPU-Z
   -riot       Valorant, League of Legends
@@ -79,7 +80,7 @@ param(
   [switch]$help, [switch]$version, [switch]$menu, [switch]$preview, [switch]$health,
   [switch]$undotweaks,
   [string]$profile, [string]$config, [string]$exportconfig,
-  [switch]$nobase,
+  [switch]$nogaming, [switch]$nodev,
   [switch]$afterburner, [switch]$rtss, [switch]$cpuz, [switch]$gpuz,
   [switch]$git, [switch]$githubcli, [switch]$pwsh, [switch]$python,
   [switch]$nodejs, [switch]$buildtools, [switch]$rust, [switch]$cmake,
@@ -91,8 +92,7 @@ param(
   [switch]$norust, [switch]$nocmake, [switch]$noninja, [switch]$noripgrep,
   [switch]$nofd, [switch]$nojq, [switch]$noclaude, [switch]$noopencode,
   [switch]$nocodex, [switch]$novalorant, [switch]$noleague, [switch]$noddu,
-  [switch]$nosteam, [switch]$nobattlenet, [switch]$noruntimes, [switch]$nosevenzip,
-  [switch]$noepic, [switch]$noea, [switch]$noubisoft, [switch]$nogog,
+  [switch]$nosteam, [switch]$noruntimes,
   [switch]$noobs, [switch]$nohwinfo, [switch]$novscode, [switch]$nocursor, [switch]$noaitools,
   [switch]$noaura,
   [switch]$nochipset,
@@ -164,8 +164,7 @@ if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
 # One selection tree for the menu, saved profiles, checks and installation.
 function Get-AppParents {
   @{
-    steam='base'; battlenet='base'; runtimes='base'; sevenzip='base'
-    epic='gaming'; ea='gaming'; ubisoft='gaming'; gog='gaming'
+    steam='gaming'; runtimes='gaming'
     vscode='dev'; cursor='dev'; aitools='dev'; hwinfo='tuning'; obs='other'
     afterburner='tuning'; rtss='tuning'; cpuz='tuning'; gpuz='tuning'
     git='dev'; githubcli='dev'; pwsh='dev'; python='dev'
@@ -178,17 +177,19 @@ function Get-AppParents {
 }
 
 function Get-SingleApps {
-  'armoury','lghub','firefox','chrome','magician','nvidiaapp','discord','vlc'
+  'armoury','lghub','firefox','chrome','magician','nvidiaapp','discord','vlc',
+  'sevenzip','battlenet','epic','ea','ubisoft','gog'
 }
 
-function Get-AppSelection($chosen, $skipBase) {
+function Get-AppSelection($chosen, $skipGaming) {
   $parents = Get-AppParents
   $on = @{}
   if ($chosen.noapps) { return $on }
-  foreach ($group in 'gaming','tuning','dev','other','riot') {
+  foreach ($group in 'tuning','other','riot') {
     $on[$group] = $chosen[$group] -or $chosen.all
   }
-  $on.base = -not $skipBase
+  $on.gaming = ($chosen.gaming -or $chosen.all -or (-not $skipGaming)) -and -not $chosen.nogaming
+  $on.dev = ($chosen.dev -or $chosen.all) -and -not $chosen.nodev
   $on.aitools = $chosen.aitools -or ($on.dev -and -not $chosen.noaitools)
   foreach ($name in $parents.Keys) {
     if ($name -ne 'aitools') {
@@ -202,8 +203,8 @@ function Get-AppSelection($chosen, $skipBase) {
 function Get-SetupSwitches {
   @(
     'appsonly','driversonly','nogpu','noupdate','norestart','nodrivers','noapps'
-    'utc','tweaks','notweaks','gaming','tuning','riot','other','dev','all'
-    'nobase','noaura','nochipset','noboard','chipsetonly','gpuonly','boardonly','bluetoothonly'
+    'utc','tweaks','notweaks','gaming','nogaming','tuning','riot','other','dev','nodev','all'
+    'noaura','nochipset','noboard','chipsetonly','gpuonly','boardonly','bluetoothonly'
     Get-SingleApps
     foreach ($pick in ((Get-AppParents).Keys | Sort-Object)) { $pick; "no$pick" }
   )
@@ -241,7 +242,7 @@ function Read-SetupConfig($name) {
     drivers = @{ chipset='!nochipset'; graphics='!nogpu'; motherboard='!noboard' }
     applications = @{ armouryCrate='armoury'; corsairAura='!noaura'; logitechGHub='lghub'; samsungMagician='magician' }
   }
-  foreach ($key in (@('firefox','chrome','nvidiaapp','discord','vlc') + @((Get-AppParents).Keys))) {
+  foreach ($key in (@(Get-SingleApps) + @((Get-AppParents).Keys) | Where-Object { $_ -notin 'armoury','lghub','magician' })) {
     $maps.applications[$key] = $key
   }
   $allowed = Get-SetupSwitches
@@ -283,16 +284,29 @@ function Resolve-SetupOptions($preset, $file, $explicitFlags) {
   $keys = @()
   if ($preset -and $preset -ne 'default') {
     if ($preset -notin 'minimal','gaming','developer','workstation') { throw 'Unknown profile. See -help.' }
-    $keys += 'nobase'
-    if ($preset -in 'gaming','workstation') { $keys += 'runtimes','sevenzip','steam','battlenet','epic','ea','ubisoft','gog' }
+    if ($preset -in 'minimal','developer') { $keys += 'nogaming' }
+    if ($preset -in 'gaming','workstation') { $keys += 'gaming' }
     if ($preset -in 'developer','workstation') { $keys += 'dev' }
   }
-  if ('nobase' -in $explicitFlags -or ('nobase' -in $data.flags -and $preset -ne 'default')) {
-    $keys = @($keys | Where-Object { $_ -notin 'runtimes','sevenzip','steam','battlenet' })
-  }
+  if ('gaming' -in $explicitFlags -and 'nogaming' -in $explicitFlags) { throw 'Choose either -gaming or -nogaming.' }
+  if ('dev' -in $explicitFlags -and 'nodev' -in $explicitFlags) { throw 'Choose either -dev or -nodev.' }
   $keys += $data.flags
+  if ('all' -in $explicitFlags) {
+    if ('nogaming' -notin $explicitFlags) { $keys = @($keys | Where-Object { $_ -ne 'nogaming' }) }
+    if ('nodev' -notin $explicitFlags) { $keys = @($keys | Where-Object { $_ -ne 'nodev' }) }
+  }
+  if ('nogaming' -in $explicitFlags) {
+    $keys = @($keys | Where-Object { $_ -notin 'gaming','steam','runtimes' })
+  } elseif ('gaming' -in $explicitFlags) {
+    $keys = @($keys | Where-Object { $_ -ne 'nogaming' })
+  }
+  if ('nodev' -in $explicitFlags) {
+    $keys = @($keys | Where-Object { $_ -ne 'dev' })
+  } elseif ('dev' -in $explicitFlags) {
+    $keys = @($keys | Where-Object { $_ -ne 'nodev' })
+  }
   # Remember an explicit app selection before exclusions remove its last member.
-  # Otherwise app-only mode would silently fall back to the full base set.
+  # Otherwise app-only mode would silently fall back to the default gaming stack.
   $parents = Get-AppParents
   $appKeys = @($parents.Keys) + @(Get-SingleApps) + @('gaming','tuning','dev','other','riot','all')
   $hadSelection = @($keys | Where-Object { $_ -in $appKeys }).Count -gt 0
@@ -338,10 +352,12 @@ function Show-SetupHelp {
   $header = [IO.File]::ReadAllText($PSCommandPath).Split([string[]]@('#>'),2,[StringSplitOptions]::None)[0]
   Write-Host $header.Substring(2)
   Write-Host @'
-Default CLI setup includes updates, drivers, runtimes, 7-Zip, Steam and Battle.net.
-Minimal skips base apps. Gaming adds base and extra launchers. Developer
-selects dev tools, workstation combines both. Custom loads my-pc.json.
-Use -nobase to skip base apps, -noaura to omit the Corsair plugin.
+Running with no arguments opens the interactive menu.
+Default CLI setup includes updates, drivers and the gaming stack (game
+runtimes and Steam). Minimal skips gaming apps. Gaming adds runtimes and
+Steam. Developer selects dev tools. Workstation combines gaming and dev.
+Other launchers (Battle.net, Epic, EA, Ubisoft, GOG) and 7-Zip are optional.
+Use -nogaming to skip gaming apps, -noaura to omit the Corsair plugin.
 Maintenance modes exclude settings, updates and each other.
 Use -undotweaks and -health alone.
 Run the same command after a pause or use the menu to resume.
@@ -375,10 +391,10 @@ function Resolve-SetupScope($options) {
   $leaves = @($parents.Keys | Where-Object { $_ -ne 'aitools' }) + @(Get-SingleApps)
   $selected = @($leaves + @('gaming','tuning','dev','other','riot','all','aitools') |
       Where-Object { $chosen[$_] }).Count -gt 0
-  # Only base exclusions (such as -nosteam) make sense with implicit base apps.
-  $otherExclusions = @($parents.Keys | Where-Object { $parents[$_] -ne 'base' -and $chosen["no$_"] })
-  $skipBase = ($apps -and ($selected -or $otherExclusions.Count)) -or $chosen.nobase
-  $on = Get-AppSelection $chosen $skipBase
+  # Only gaming exclusions (such as -nosteam) make sense with the implicit gaming stack.
+  $otherExclusions = @($parents.Keys | Where-Object { $parents[$_] -ne 'gaming' -and $chosen["no$_"] })
+  $skipGaming = ($apps -and ($selected -or $otherExclusions.Count)) -or $chosen.nogaming
+  $on = Get-AppSelection $chosen $skipGaming
   $picks = @($leaves | Where-Object { $on[$_] -and -not $drivers } | Sort-Object)
   if (($apps -and ($drivers -or '-noapps' -in $flags)) -or
       ($drivers -and ($selected -or '-nodrivers' -in $flags)) -or
@@ -388,7 +404,7 @@ function Resolve-SetupScope($options) {
   if ($apps -and -not $picks.Count) { throw 'Choose at least one app.' }
   [pscustomobject]@{
     Picks = $picks
-    SkipBase = $skipBase
+    SkipGaming = $skipGaming
     SkipChipset = '-nochipset' -in $flags -or ($only.Count -and '-chipsetonly' -notin $only)
     SkipGpu = '-nogpu' -in $flags -or ($only.Count -and '-gpuonly' -notin $only)
     SkipBoard = '-noboard' -in $flags -or ($only.Count -and '-boardonly' -notin $only -and '-bluetoothonly' -notin $only)
@@ -473,8 +489,20 @@ function Start-SetupMenu {
   }
   $chosen = @{}
   :mainMenu while ($true) {
-    Write-Host '1 Recommended gaming  2 Profile  3 Customize  4 Drivers  5 Apps'
-    Write-Host '6 Check  7 Diagnostics  8 Guide  9 Resume  M Saved profiles  H Health  Q Exit'
+    Write-Host ''
+    Write-Host 'Main Menu'
+    Write-Host '  1 Recommended gaming    Updates, drivers, gaming stack'
+    Write-Host '  2 Choose profile        minimal, gaming, developer, workstation, custom'
+    Write-Host '  3 Customize             Start from minimal and pick options'
+    Write-Host '  4 Drivers only          Graphics, chipset and board drivers'
+    Write-Host '  5 Apps only             Install or update selected apps'
+    Write-Host '  6 Check                 Inspect system without changes'
+    Write-Host '  7 Diagnostics           Collect local diagnostic archive'
+    Write-Host '  8 Guide                 Write setup guide'
+    Write-Host '  9 Resume                Resume interrupted setup'
+    Write-Host '  M Saved profiles        Edit, rename or delete saved JSON profiles'
+    Write-Host '  H Health                Hardware and GPU status check'
+    Write-Host '  Q Exit'
     $action = Read-Host 'Choose'
     switch ($action) {
       '1' { $chosen = @{profile='gaming'} }
@@ -483,13 +511,13 @@ function Start-SetupMenu {
         if ($choice -notin 'minimal','gaming','developer','workstation','custom') { return }
         $chosen = @{profile=$choice}
       }
-      '3' { $chosen = @{nobase=$true} }
+      '3' { $chosen = @{nogaming=$true} }
       '4' {
         $driverTask = Read-Host 'driversonly, gpuonly, chipsetonly, boardonly or bluetoothonly'
         if ($driverTask -notin 'driversonly','gpuonly','chipsetonly','boardonly','bluetoothonly') { return }
         $chosen = @{}; $chosen[$driverTask] = $true
       }
-      '5' { $chosen = @{appsonly=$true; nobase=$true} }
+      '5' { $chosen = @{appsonly=$true; nogaming=$true} }
       'm' {
         $name = Select-SavedProfile
         if (-not $name) { continue mainMenu }
@@ -513,8 +541,9 @@ function Start-SetupMenu {
       'q' { return }
       default { return }
     }
-    # Show the resolved choices so a user can uncheck a single launcher.
+    # Show the resolved choices so a user can uncheck a single app or group.
     $menuProfile = if ($chosen.profile) { $chosen.profile } else { 'custom' }
+    $resolved = ''
     if ($chosen.profile) {
       try {
         $resolved = Resolve-SetupOptions $chosen.profile $chosen.config @()
@@ -532,40 +561,53 @@ function Start-SetupMenu {
       $chosen.Remove('tweaks')
       $chosen.Remove('notweaks')
     }
-    $list = @(Get-SetupSwitches | Where-Object {
-      $_ -notmatch 'only$' -and $_ -ne 'notweaks' -and
-        -not ($_.StartsWith('no') -and $groups.ContainsKey($_.Substring(2)))
-    })
-    if ($chosen.driversonly -or $chosen.gpuonly -or $chosen.chipsetonly -or $chosen.boardonly -or $chosen.bluetoothonly) {
-      $list = @('nogpu','nochipset','noboard','noapps')
+    $sections = [ordered]@{
+      'System & Drivers'  = @('noupdate','norestart','nogpu','nochipset','noboard','nodrivers','noapps','tweaks','utc')
+      'Gaming'            = @('gaming','runtimes','steam','battlenet','epic','ea','ubisoft','gog','riot','valorant','league')
+      'Browsers & Apps'   = @('firefox','chrome','discord','obs','vlc','sevenzip','ddu','other')
+      'Hardware & Tuning' = @('tuning','hwinfo','afterburner','rtss','cpuz','gpuz','nvidiaapp','lghub','magician','armoury','noaura')
+      'Development'       = @('dev','git','githubcli','pwsh','python','nodejs','buildtools','rust','cmake','ninja','ripgrep','fd','jq','vscode','cursor','aitools','claude','opencode','codex','all')
     }
-    if ($chosen.appsonly) {
-      # A saved apps-only plan may have implicit base apps. Make them explicit
+    if ($chosen.driversonly -or $chosen.gpuonly -or $chosen.chipsetonly -or $chosen.boardonly -or $chosen.bluetoothonly) {
+      $sections = [ordered]@{
+        'Driver Options' = @('nogpu','nochipset','noboard','noapps')
+      }
+    } elseif ($chosen.appsonly) {
+      # A saved apps-only plan may have implicit gaming apps. Make them explicit
       # so toggling the last app off cannot silently restore the whole group.
-      if (-not $chosen.nobase) {
+      if (-not $chosen.nogaming) {
         $scope = Resolve-SetupScope $resolved
-        if (-not $scope.SkipBase) {
-          foreach ($app in 'steam','battlenet','runtimes','sevenzip') {
+        if (-not $scope.SkipGaming) {
+          foreach ($app in 'steam','runtimes') {
             if (-not $chosen["no$app"]) { $chosen[$app] = $true }
           }
         }
-        $chosen.nobase = $true
+        $chosen.nogaming = $true
       }
-      $list = @($list | Where-Object { $_ -in $appKeys -or $_ -eq 'noaura' })
+      $sections.Remove('System & Drivers')
     }
+    $list = @(foreach ($secKeys in $sections.Values) { $secKeys })
     while ($true) {
-      $on = Get-AppSelection $chosen $chosen.nobase
-      Write-Host 'Toggle apps by number, even when selected by a group.'
-      Write-Host 'nobase skips automatic base apps. Individual selections still run.'
-      for ($i=0; $i -lt $list.Count; $i++) {
-        $key = $list[$i]
-        $checked = if ($key -in $appKeys) { $on[$key] -or ($key -eq 'all' -and $chosen.all -and -not $chosen.noapps) } else { $chosen[$key] }
-        $mark = if ($checked) { 'x' } else { ' ' }
-        Write-Host ('{0,2} [{1}] {2,-13}' -f ($i+1),$mark,$list[$i]) -NoNewline
-        if (($i+1) % 3 -eq 0) { Write-Host }
+      $on = Get-AppSelection $chosen $chosen.nogaming
+      Write-Host ''
+      Write-Host "Profile: $menuProfile   [x] included   [ ] skipped"
+      $idx = 0
+      foreach ($secName in $sections.Keys) {
+        Write-Host "`n $secName"
+        $col = 0
+        foreach ($key in $sections[$secName]) {
+          $idx++
+          $checked = if ($key -in $appKeys) { $on[$key] -or ($key -eq 'all' -and $chosen.all -and -not $chosen.noapps) } else { [bool]$chosen[$key] }
+          $mark = if ($checked) { 'x' } else { ' ' }
+          Write-Host (' {0,2} [{1}] {2,-14}' -f $idx,$mark,$key) -NoNewline
+          $col++
+          if ($col % 3 -eq 0) { Write-Host }
+        }
+        if ($col % 3 -ne 0) { Write-Host }
       }
-      Write-Host "`nOptions: $(($chosen.Keys | Sort-Object) -join ', ')"
-      $reply = Read-Host 'Numbers, P preview, C check, D diagnostics, S save, R run, B back, Q exit'
+      Write-Host ''
+      Write-Host 'P Preview   C Check   D Diagnostics   S Save   R Run   B Back   Q Exit'
+      $reply = Read-Host 'Action or numbers to toggle (e.g. 2 3)'
       if ($reply -eq 'q' -or -not $reply) { return }
       if ($reply -eq 'b') { break }
       if ($reply -in 'p','c','d','s','r') {
@@ -596,8 +638,26 @@ function Start-SetupMenu {
             $chosen.Remove('all')
             foreach ($group in $allGroups) { $chosen[$group] = $true }
           }
-          if ($groups.ContainsKey($key)) {
-            $on = Get-AppSelection $chosen $chosen.nobase
+          if ($key -eq 'all') {
+            if ($chosen.all) {
+              $chosen.Remove('all')
+              $chosen.nogaming = $true
+            } else {
+              $chosen.Remove('nogaming'); $chosen.Remove('nodev')
+              $chosen.all = $true
+            }
+          } elseif ($key -eq 'gaming') {
+            $on = Get-AppSelection $chosen $chosen.nogaming
+            $chosen.Remove('gaming'); $chosen.Remove('nogaming')
+            $chosen.Remove('steam'); $chosen.Remove('runtimes')
+            $chosen.Remove('nosteam'); $chosen.Remove('noruntimes')
+            if ($on.gaming) { $chosen.nogaming = $true } else { $chosen.gaming = $true }
+          } elseif ($key -eq 'dev') {
+            $on = Get-AppSelection $chosen $chosen.nogaming
+            $chosen.Remove('dev'); $chosen.Remove('nodev')
+            if (-not $on.dev) { $chosen.dev = $true }
+          } elseif ($groups.ContainsKey($key)) {
+            $on = Get-AppSelection $chosen $chosen.nogaming
             $chosen.Remove($key)
             $chosen.Remove("no$key")
             if ($on[$key]) {
@@ -616,8 +676,8 @@ function Start-SetupMenu {
 if ($args.Count) { throw 'Unknown arguments. See -help.' }
 if ($version) { Write-Host $SetupVersion; exit 0 }
 if ($help) { Show-SetupHelp; exit 0 }
-if ($menu) {
-  if ($PSBoundParameters.Count -ne 1) { throw 'Use -menu alone.' }
+if ($menu -or $PSBoundParameters.Count -eq 0) {
+  if ($menu -and $PSBoundParameters.Count -ne 1) { throw 'Use -menu alone.' }
   Start-SetupMenu
   exit $LASTEXITCODE
 }
@@ -738,33 +798,33 @@ function Fail($t) { Add-RunAction $progress 'Failed' $t; Write-Host "    ! $t" -
 # Fallback: the vendor's own download, used if winget fails (for example when the
 #           vendor replaced the installer and winget's checksum no longer matches)
 $Apps = @(
-  @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (64-bit)'; Pick = 'runtimes'; Id = 'Microsoft.VCRedist.2015+.x64' }
-  @{ Group = 'base';   Name = 'Visual C++ runtime 2015-2022 (32-bit)'; Pick = 'runtimes'; Id = 'Microsoft.VCRedist.2015+.x86' }
-  @{ Group = 'base';   Name = 'DirectX legacy runtime (older games)';  Pick = 'runtimes'; Id = 'Microsoft.DirectX'
+  @{ Group = 'gaming'; Name = 'Visual C++ runtime 2015-2022 (64-bit)'; Pick = 'runtimes'; Id = 'Microsoft.VCRedist.2015+.x64' }
+  @{ Group = 'gaming'; Name = 'Visual C++ runtime 2015-2022 (32-bit)'; Pick = 'runtimes'; Id = 'Microsoft.VCRedist.2015+.x86' }
+  @{ Group = 'gaming'; Name = 'DirectX legacy runtime (older games)';  Pick = 'runtimes'; Id = 'Microsoft.DirectX'
      Path = "$env:SystemRoot\System32\d3dx9_43.dll" }
-  @{ Group = 'base';   Name = '.NET 10 Desktop Runtime'; Pick = 'runtimes'; Id = 'Microsoft.DotNet.DesktopRuntime.10'
+  @{ Group = 'gaming'; Name = '.NET 10 Desktop Runtime'; Pick = 'runtimes'; Id = 'Microsoft.DotNet.DesktopRuntime.10'
      Path = "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\10.*" }
-  @{ Group = 'base';   Name = '7-Zip'; Pick = 'sevenzip'; Id = '7zip.7zip'; Path = "$env:ProgramFiles\7-Zip\7z.exe" }
-  @{ Group = 'base';   Name = 'Steam'; Pick = 'steam'; Id = 'Valve.Steam'
+  @{ Group = 'gaming'; Name = 'Steam'; Pick = 'steam'; Id = 'Valve.Steam'
      Path = "$PF86\Steam\steam.exe"
      Fallback = @{ Url = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe'; Signer = 'Valve'; Args = '/S' } }
-  @{ Group = 'base';   Name = 'Battle.net'; Pick = 'battlenet'; Id = 'Blizzard.BattleNet'
+
+  @{ Group = 'launchers'; Name = 'Battle.net'; Pick = 'battlenet'; Id = 'Blizzard.BattleNet'
      Path = "$PF86\Battle.net\Battle.net Launcher.exe"
      Args = @('--location', "$PF86\Battle.net")
      Fallback = @{ Url = 'https://downloader.battle.net/download/getInstaller?os=win&installer=Battle.net-Setup.exe'; Signer = 'Blizzard'
                    Args = "--lang=enUS --installpath=`"$PF86\Battle.net`"" } }
+  @{ Group = 'launchers'; Name = 'Epic Games Launcher'; Pick = 'epic'; Id = 'EpicGames.EpicGamesLauncher' }
+  @{ Group = 'launchers'; Name = 'EA app';              Pick = 'ea'; Id = 'ElectronicArts.EADesktop' }
+  @{ Group = 'launchers'; Name = 'Ubisoft Connect';     Pick = 'ubisoft'; Id = 'Ubisoft.Connect' }
+  @{ Group = 'launchers'; Name = 'GOG Galaxy';          Pick = 'gog'; Id = 'GOG.Galaxy' }
 
+  @{ Group = 'sevenzip'; Name = '7-Zip'; Pick = 'sevenzip'; Id = '7zip.7zip'; Path = "$env:ProgramFiles\7-Zip\7z.exe" }
   @{ Group = 'discord'; Name = 'Discord'; Id = 'Discord.Discord' }
   @{ Group = 'vlc'; Name = 'VLC media player'; Id = 'VideoLAN.VLC' }
   @{ Group = 'firefox'; Name = 'Mozilla Firefox'; Id = 'Mozilla.Firefox'
      Path = "$env:ProgramFiles\Mozilla Firefox\firefox.exe" }
   @{ Group = 'chrome';  Name = 'Google Chrome';   Id = 'Google.Chrome'
      Path = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" }
-
-  @{ Group = 'gaming'; Name = 'Epic Games Launcher'; Pick = 'epic'; Id = 'EpicGames.EpicGamesLauncher' }
-  @{ Group = 'gaming'; Name = 'EA app';              Pick = 'ea'; Id = 'ElectronicArts.EADesktop' }
-  @{ Group = 'gaming'; Name = 'Ubisoft Connect';     Pick = 'ubisoft'; Id = 'Ubisoft.Connect' }
-  @{ Group = 'gaming'; Name = 'GOG Galaxy';          Pick = 'gog'; Id = 'GOG.Galaxy' }
 
   @{ Group = 'tuning'; Name = 'MSI Afterburner';     Pick = 'afterburner'; Id = 'Guru3D.Afterburner' }
   @{ Group = 'tuning'; Name = 'RivaTuner Statistics Server (Afterburner overlay)'; Pick = 'rtss'; Id = 'Guru3D.RTSS' }
@@ -825,18 +885,19 @@ $SelfUpdating = @(
 )
 # Headings for the app report.
 $AppGroups = [ordered]@{
-  base   = @{ Title = 'Runtimes and launchers' }
-  discord = @{ Title = 'Discord (-discord)' }
-  vlc = @{ Title = 'VLC (-vlc)' }
-  firefox = @{ Title = 'Mozilla Firefox (-firefox)' }
-  chrome  = @{ Title = 'Google Chrome (-chrome)' }
-  gaming = @{ Title = 'More launchers (-gaming)' }
-  lghub  = @{ Title = 'Logitech G HUB (-lghub)' }
-  hwinfo = @{ Title = 'HWiNFO (-hwinfo or -tuning)' }
-  tuning = @{ Title = 'Tuning and monitoring (-tuning)' }
-  riot   = @{ Title = 'Riot games (-riot)' }
-  other  = @{ Title = 'Other tools (-other)' }
-  dev    = @{ Title = 'Dev tools (-dev)' }
+  gaming    = @{ Title = 'Gaming (-gaming)' }
+  launchers = @{ Title = 'Optional launchers' }
+  sevenzip  = @{ Title = '7-Zip (-sevenzip)' }
+  discord   = @{ Title = 'Discord (-discord)' }
+  vlc       = @{ Title = 'VLC (-vlc)' }
+  firefox   = @{ Title = 'Mozilla Firefox (-firefox)' }
+  chrome    = @{ Title = 'Google Chrome (-chrome)' }
+  lghub     = @{ Title = 'Logitech G HUB (-lghub)' }
+  hwinfo    = @{ Title = 'HWiNFO (-hwinfo or -tuning)' }
+  tuning    = @{ Title = 'Tuning and monitoring (-tuning)' }
+  riot      = @{ Title = 'Riot games (-riot)' }
+  other     = @{ Title = 'Other tools (-other)' }
+  dev       = @{ Title = 'Dev tools (-dev)' }
 }
 
 # WinGet distinguishes a restart needed before installation from one
@@ -2186,7 +2247,7 @@ function Report([switch]$BeforeSetup) {
   }
 
   if (-not $noapps) {
-    if ($armoury -or (-not $appsonly -and -not $nobase -and -not $BeforeSetup -and (Test-AsusBoard))) {
+    if ($armoury -or (-not $appsonly -and -not $nogaming -and -not $BeforeSetup -and (Test-AsusBoard))) {
       Section 'ASUS software (-armoury)'
       AppRow $ArmouryApp $armoury
       if ($armoury -and -not $noaura) {
@@ -2210,7 +2271,7 @@ function Report([switch]$BeforeSetup) {
         } else { Absent 'NVIDIA App' }
       } catch { Unverified $_.Exception.Message }
     }
-    if ($magician -or (-not $appsonly -and -not $nobase -and -not $BeforeSetup)) {
+    if ($magician -or (-not $appsonly -and -not $nogaming -and -not $BeforeSetup)) {
       Section 'SSD tools (-magician)'
       if ($magician) { Item 'Samsung Magician' { Test-Magician } }
       elseif (Test-Magician) { Row 'OK' 'Samsung Magician' }
@@ -2219,7 +2280,7 @@ function Report([switch]$BeforeSetup) {
     $selected = @(Get-SelectedApps)
     foreach ($grp in $AppGroups.Keys) {
       $rows = @($Apps | Where-Object { $_.Group -eq $grp -and
-          (($_ -in $selected) -or (-not $BeforeSetup -and -not $appsonly -and -not $nobase)) })
+          (($_ -in $selected) -or (-not $BeforeSetup -and -not $appsonly -and -not $nogaming)) })
       if (-not $rows.Count) { continue }
       Section $AppGroups[$grp].Title
       foreach ($a in $rows) { AppRow $a ($a -in $selected) }
@@ -2360,12 +2421,12 @@ A step completed on one boot can show as skipped on the next. Use -check
 with the same options to verify what is installed.
 
 Profiles and maintenance
-  Double-click windows-setup.cmd for the menu. Use -help for all options.
-  -profile minimal installs updates and drivers. Gaming adds runtimes,
-  7-Zip, Steam, Battle.net, Epic, EA, Ubisoft and GOG. Developer adds dev
-  tools to minimal. Workstation includes both. Add -tweaks separately.
-  Use -version to check the release. In the menu, toggle an individual app
-  to override its group. P previews, C checks and D collects diagnostics.
+  Running with no arguments opens the interactive menu. Use -help for flags.
+  -profile minimal installs updates and drivers. Gaming adds game runtimes
+  and Steam. Developer adds dev tools to minimal. Workstation combines both.
+  Other launchers (Battle.net, Epic, EA, Ubisoft, GOG) and 7-Zip are opt-in.
+  Use -version to check the release. In the menu, toggle items or groups by
+  number. P previews, C checks, D collects diagnostics, S saves and B goes back.
   -preview prints a plan with no setup writes or elevation. Catalog and
   WinGet checks may use the network. A pending item can need manual review.
   -exportconfig my-pc.json saves options only. Use -config my-pc.json or
@@ -2376,7 +2437,7 @@ Profiles and maintenance
   saved exclusion. Driver-only checks return 1 for unverified hardware.
   -appsonly accepts individual choices such as -steam -battlenet -epic -ea
   -ubisoft -gog -discord -obs -vlc -runtimes -sevenzip -vscode -cursor
-  -aitools. Use -nobase to skip base apps or -noaura to omit the RGB plugin.
+  -aitools. Use -nogaming to skip gaming apps or -noaura to omit Aura Sync.
   Choose one of -chipsetonly -gpuonly -boardonly -bluetoothonly for a
   driver task without Windows Update, other apps or scripted restarts.
   -gpuonly includes Adrenalin unless you add -noapps. Type YES only if you
@@ -2397,7 +2458,7 @@ Setup installs missing browsers. Firefox and Chrome manage their own updates.
 Setup waits up to five minutes for networking and installers on resume.
 Restart before installing drivers if Windows requests it. Adrenalin setup
 stops if it cannot rule out replacing a newer application.
-Use -appsonly alone for base apps. With app flags, only those selections
+Use -appsonly alone for the gaming stack (runtimes and Steam). With app flags, only those selections
 run, including their prerequisites. Removing the last saved app stops setup.
 Select a replacement or use the Apps menu to start over.
 Use -driversonly for vendor drivers.
@@ -3907,7 +3968,7 @@ function Install-NvidiaDriver {
 
 function Get-NvidiaExtractor {
   $path = "$env:ProgramFiles\7-Zip\7z.exe"
-  if (-not $noapps -and -not $nosevenzip -and (-not $nobase -or $sevenzip) -and -not (Test-Path -LiteralPath $path)) {
+  if (-not $noapps -and $sevenzip -and -not (Test-Path -LiteralPath $path)) {
     Install-App ($Apps | Where-Object { $_.Id -eq '7zip.7zip' })
   }
   if (Test-Path -LiteralPath $path) { return $path }

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Test shared Linux core and Fedora, CachyOS and Ubuntu/Kubuntu backends with
-# simulated installers, package tools and firewall commands.
+# Test shared Linux core and Fedora, Bazzite, CachyOS and Ubuntu/Kubuntu
+# backends with simulated installers, package tools and hardware state.
 set -euo pipefail
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$(dirname "$0")/.."
 
-# 1. Unit tests on shared helpers and each distro's NVIDIA and snapshot logic.
+# 1. Unit tests on shared helpers and each distro's NVIDIA / installer logic.
 for os in fedora cachyos ubuntu; do
   (
     OS_ID="$os"
@@ -112,160 +112,27 @@ for os in fedora cachyos ubuntu; do
       if compgen -G "$SETUP_DIR/.installer-*" >/dev/null; then exit 1; fi
     fi
 
-    firewall_up() { return 0; }
-    sudo() {
-      echo "$*" >> "$tmp/commands"
-      [[ $* != *--query-rich-rule* ]]
-    }
-    : > "$tmp/commands"
-    export LAN=""
-    fw_open 5353/udp
-    [[ ! -s $tmp/commands ]]
-    export LAN=192.168.5.0/24
-    fw_open 1714:1764/tcp
-    grep -q -- '--add-rich-rule=.*source address=192.168.5.0/24 port port=1714-1764 protocol=tcp' "$tmp/commands"
-    grep -q 'firewall-cmd -q --add-rich-rule=' "$tmp/commands"
-    if grep -q -- '--reload' "$tmp/commands"; then exit 1; fi
-    firewall_up() { return 1; }
-    ufw_on() { return 0; }
-    fw_open 5353/udp
-    grep -q 'ufw allow from 192.168.5.0/24 to any port 5353 proto udp' "$tmp/commands"
-  )
-done
-
-# 2. Exercise check helpers and snapshot/upgrade ordering with no system writes.
-for os in fedora cachyos ubuntu; do
-  (
-    OS_ID="$os"
-    OS_NAME="$os"
-    export HOME="$tmp/fixtures-$os"
-    SETUP_DIR="$HOME"
-    SCRIPT_PATH="$SETUP_DIR/linux-setup.sh"
-    mkdir -p "$HOME/.config"
-    export OS_ID OS_NAME SETUP_DIR SCRIPT_PATH
-    # shellcheck source=../linux/lib/common.sh
-    source linux/lib/common.sh
-    # shellcheck disable=SC1090
-    source "linux/distros/$os.sh"
-
-    ini="$HOME/.config/gamemode.ini"
-    printf '%s\n' '[other]' 'start=/usr/local/bin/x3d-mode game' 'end=/usr/local/bin/x3d-mode dev' \
-      'park_cores=no' 'pin_cores=no' > "$ini"
-    if x3d_hooks || x3d_no_pinning; then exit 1; fi
-    sed -i '1s/other/custom/;4i[cpu]' "$ini"
-    x3d_hooks && x3d_no_pinning || exit 1
-    printf '%s\n' 'pin_cores=yes' '[custom]' 'start=other' >> "$ini"
-    if x3d_hooks || x3d_no_pinning; then exit 1; fi
-
-    group() { :; }
-    row() { :; }
-    pass() { ((++ok)); }
-    absent() { ((++missing)); }
-    item() { shift; if "$@"; then pass; else absent; fi; }
-    have() { return 0; }
-    firewall_up() { return 0; }
-    systemctl() {
-      case "$*" in
-        *list-unit-files*' sunshine.service') echo 'sunshine.service enabled' ;;
-        *is-enabled*sunshine.service) echo "$enabled" ;;
-        *) return 1 ;;
-      esac
-    }
-    ok=0 missing=0 enabled=disabled
-    check_sunshine
-    enabled=enabled
-    check_sunshine
-    (( ok == 1 && missing == 1 ))
-
-    export MODE=check LAN=192.168.10.0/24 GAMING=true STEAM=true SUNSHINE=true N_MISSING=0
-    STEAM=false
-    lan_ports
-    [[ " ${LAN_PORTS[*]} " != *27031* ]] || exit 1
-    STEAM=true
-    firewall-cmd() {
-      echo "$*" >> "$HOME/queries"
-      [[ $* == *'source address=192.168.10.0/24 '* && $* != *'--permanent'* ]]
-    }
-    ok=0 missing=0
-    check_lan
-    (( ok == 10 && missing == 10 ))
-    grep -q 'port=47998-48000 protocol=udp' "$HOME/queries"
-    if grep -q '47990' "$HOME/queries"; then exit 1; fi
-
-    firewall_up() { return 1; }
-    ufw() { printf 'Status: active\n5353/udp ALLOW 192.168.10.0/24\n'; }
-    ok=0 missing=0
-    check_lan
-    (( ok == 1 && missing == 9 ))
-    ufw() { return 1; }
-    check_lan
-    (( N_MISSING == 1 ))
-
-    export SNAPSHOTS=true UPDATE=true
-    root_btrfs() { return 0; }
-    step() { :; }
-    note() { :; }
-    skip() { :; }
-    need_pkgs() { :; }
-    pkg_avail() { return 0; }
-    put_file() { cat >/dev/null; }
-    sudo() { echo "$*" >> "$HOME/order"; }
-    distro_snapshots_and_update
-    grep -q 'snapper .* create .*pc-setup-before-upgrade' "$HOME/order"
-    awk '/pc-setup-before-upgrade/ { snap=1 } /^dnf upgrade|^pacman -Syu|apt-get full-upgrade/ { ok=snap } END { exit !ok }' "$HOME/order"
-
-    # A failed pre-upgrade snapshot must stop before any system upgrade runs.
-    if OS_ID="$os" HOME="$HOME" SNAPSHOTS=true UPDATE=true bash -euo pipefail -c '
-      source linux/lib/common.sh
-      source "linux/distros/$OS_ID.sh"
-      root_btrfs() { return 0; }
-      step() { :; }
-      note() { :; }
-      skip() { :; }
-      need_pkgs() { :; }
-      pkg_avail() { return 0; }
-      put_file() { cat >/dev/null; }
-      have() { return 0; }
-      sudo() { echo "$*" >> "$HOME/failed"; [[ $* != *pc-setup-before-upgrade* ]]; }
-      distro_snapshots_and_update
-    '; then
-      exit 1
-    fi
-    grep -q 'pc-setup-before-upgrade' "$HOME/failed"
-    if grep -Eq '^dnf upgrade|^pacman -Syu|apt-get full-upgrade' "$HOME/failed"; then exit 1; fi
-
     if [[ $os == cachyos ]]; then
-      : > "$HOME/order"
-      if HOME="$HOME" SNAPSHOTS=true UPDATE=true bash -euo pipefail -c '
-        source linux/lib/common.sh
-        source linux/distros/cachyos.sh
-        root_btrfs() { return 0; }
-        have() { return 1; }
-        note() { :; }
-        sudo() { echo "$*" >> "$HOME/order"; }
-        distro_snapshots_and_update
-      ' <<< n; then exit 1; fi
-      [[ ! -s $HOME/order ]]
-      export STEAM=true HEROIC=true ONLY_DRIVERS=false ONLY_APPS=false FLATPAK=false GPU=nvidia
+      export STEAM=true LUTRIS=false PROTONPLUS=true GAMING_DEPS=true ONLY_DRIVERS=false ONLY_APPS=false FLATPAK=false GPU=nvidia
       distro_init_gpu
-      need_app() { touch "$HOME/app"; }
-      flatpak_apps() { [[ -e $HOME/app ]]; }
+      need_pkgs() { :; }
+      protonplus_ok() { return 1; }
+      need_app() { touch "$SETUP_DIR/app"; }
+      flatpak_apps() { [[ -e $SETUP_DIR/app ]]; }
       flathub_ready() { :; }
-      hud_layer() { :; }
-      getent() { return 1; }
-      nv_ver() { echo 600.1; }
+      nv_installed_version() { echo 600.1; }
       gl_flatpak() { return 1; }
-      flatpak() { echo "$*" >> "$HOME/gl"; }
+      flatpak() { echo "$*" >> "$SETUP_DIR/gl"; }
       distro_install_gaming
       install_flatpak_nvidia_gl
-      grep -q 'GL.nvidia-600-1//1.4' "$HOME/gl"
-      grep -q 'GL32.nvidia-600-1//1.4' "$HOME/gl"
+      grep -q 'GL.nvidia-600-1//1.4' "$SETUP_DIR/gl"
+      grep -q 'GL32.nvidia-600-1//1.4' "$SETUP_DIR/gl"
     fi
   )
 done
-echo 'Linux behavior checks passed'
+echo 'Linux unit checks passed'
 
-# 3. Exercise full CLI modes on a mocked Ryzen iGPU + discrete Radeon / GeForce.
+# 2. Exercise full CLI modes across Fedora, Bazzite, CachyOS and Ubuntu/Kubuntu.
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/etc" "$tmp/pci/devices/"{igpu,0000:03:00.0}
 mkdir -p "$tmp/pci/drivers/amdgpu/0000:03:00.0" "$tmp/setup/lib" "$tmp/setup/distros"
 echo 'model name : AMD Ryzen 9 9950X3D 16-Core Processor' > "$tmp/cpuinfo"
@@ -280,7 +147,7 @@ for device in "$tmp"/pci/devices/*; do
   echo 0x164e > "$device/device"
 done
 echo 0x7550 > "$tmp/pci/devices/0000:03:00.0/device"
-for tool in systemctl dnf findmnt firewall-cmd getent fuser kscreen-doctor; do
+for tool in systemctl dnf findmnt getent fuser kscreen-doctor ujust rpm-ostree; do
   ln -s /usr/bin/false "$tmp/bin/$tool"
 done
 
@@ -292,12 +159,14 @@ if [[ $cmd == flatpak ]]; then
     [[ ${READY:-} == yes && ${NO_FLATHUB:-} != yes ]] && echo flathub
     exit 0
   fi
-  if [[ $* == 'list --app --columns=application' ]]; then echo com.heroicgameslauncher.hgl; exit; fi
+  if [[ $* == 'list --app --columns=application'* ]]; then
+    [[ ${READY:-} == yes ]] && echo com.vysp3r.ProtonPlus
+    exit 0
+  fi
   if [[ ${NO_GL:-} == yes && $* == *Platform.GL*.nvidia* ]]; then exit 1; fi
   if [[ ${SNAP_STUB_TEST:-} == yes && ${HAS_FLATPAK_FIREFOX:-} != yes && $* == *org.mozilla.firefox* ]]; then exit 1; fi
   [[ ${READY:-} == yes ]] || exit 1
   if [[ -n ${MISSING_PKG:-} && " $* " == *" $MISSING_PKG "* ]]; then exit 1; fi
-  if [[ $* == *--show-runtime* ]]; then echo org.freedesktop.Platform/x86_64/25.08; fi
   exit 0
 fi
 if [[ $cmd == dpkg ]]; then
@@ -351,7 +220,7 @@ if [[ $cmd == dpkg-query ]]; then
   echo installed
   exit 0
 fi
-if [[ ${NO_GL:-} == yes && $* == *heroic-games-launcher* ]]; then exit 1; fi
+if [[ ${NO_GL:-} == yes && $* == *protonplus* ]]; then exit 1; fi
 if [[ -n ${NV_FIXTURE:-} ]]; then
   case "$*" in
     '-q --qf %{VERSION} xorg-x11-drv-nvidia') echo "$NV_FIXTURE"; exit ;;
@@ -422,7 +291,7 @@ export HOME="$tmp/home" PATH="$tmp/bin:$PATH"
 rewrite_setup_tree() {
   local dest="$1" src rel
   mkdir -p "$dest/lib" "$dest/distros"
-  for rel in linux-setup.sh lib/common.sh distros/fedora.sh distros/cachyos.sh distros/ubuntu.sh; do
+  for rel in linux-setup.sh lib/common.sh distros/fedora.sh distros/bazzite.sh distros/cachyos.sh distros/ubuntu.sh; do
     src="linux/$rel"
     sed "s|/sys/kernel/iommu_groups/|$tmp/groups/|g;s|/sys/module/|$tmp/module/|g;s|/sys/class/|$tmp/class/|g;s|/sys/kernel/security/|$tmp/security/|g;s|/proc/sys/kernel/|$tmp/kernel/|g;s|/proc/cmdline|$tmp/cmdline|g;s|/sys/bus/platform|$tmp/platform|g;s|/sys/bus/pci|$tmp/pci|g;s|/proc/cpuinfo|$tmp/cpuinfo|g;s|/var/run/reboot-required|$tmp/reboot-required|g;s|/etc/|$tmp/etc/|g" \
       "$src" > "$dest/$rel"
@@ -445,22 +314,44 @@ printf 'ID=ubuntu\nVERSION_ID="22.04"\nPRETTY_NAME="Ubuntu 22.04 LTS"\n' > "$tmp
 if bash "$RUN_SH" --check > "$tmp/report" 2>&1; then exit 1; fi
 grep -q '24.04 LTS or newer' "$tmp/report"
 
-for os in fedora cachyos ubuntu; do
+menu_idx() {
+  local screen="$1" key="$2"
+  awk -v k="$key" '{
+    for (i = 1; i <= NF; i++) {
+      if ($i == k && i >= 3 && $(i-2) ~ /^[0-9]+$/) { print $(i-2); exit }
+      if ($i == k && i >= 4 && $(i-3) ~ /^[0-9]+$/) { print $(i-3); exit }
+    }
+  }' <<< "$screen"
+}
+
+for os in fedora bazzite cachyos ubuntu; do
   export HOME="$tmp/home/$os" READY=""
   mkdir -p "$HOME"
-  rm -f "$tmp/setup"/*.json "$tmp/setup"/*-diagnostics-*.tar.gz "$tmp/setup"/*-setup-guide.txt "$tmp/setup"/*-x3d-files.txt
+  rm -f "$tmp/setup"/*.json "$tmp/setup"/*-diagnostics-*.tar.gz "$tmp/setup"/*-setup-guide.txt
   case $os in
     fedora)  printf 'ID=fedora\nPRETTY_NAME="Fedora Linux 45"\n' > "$tmp/etc/os-release" ;;
+    bazzite) printf 'ID=bazzite\nVARIANT_ID=bazzite-kde\nPRETTY_NAME="Bazzite 44 (KDE)"\n' > "$tmp/etc/os-release" ;;
     cachyos) printf 'ID=cachyos\nPRETTY_NAME="CachyOS"\n' > "$tmp/etc/os-release" ;;
     ubuntu)  printf 'ID=ubuntu\nVERSION_ID="26.10"\nPRETTY_NAME="Kubuntu 26.10"\n' > "$tmp/etc/os-release" ;;
   esac
 
-  if bash "$RUN_SH" --check --no-dev --no-tuning --no-gaming > "$tmp/report"; then
-    echo "Missing packages did not affect the exit code on $os" >&2
-    exit 1
+  # Running with no arguments opens the unified interactive menu.
+  printf 'q\n' | bash "$RUN_SH" > "$tmp/menu"
+  grep -q 'Main Menu' "$tmp/menu"
+  grep -q '1 Recommended gaming' "$tmp/menu"
+  [[ ! -e $HOME/unexpected-sudo ]]
+
+  if [[ $os != bazzite ]]; then
+    if bash "$RUN_SH" --check --no-gaming > "$tmp/report"; then
+      echo "Missing packages did not affect the exit code on $os" >&2
+      exit 1
+    fi
+  else
+    bash "$RUN_SH" --check --no-gaming > "$tmp/report"
+    grep -q 'managed by the Bazzite image' "$tmp/report"
   fi
   grep -q 'OK .*Navi 48 bound to amdgpu' "$tmp/report"
-  if grep -Eq 'snapper root config|ROCm runtime|x3d-mode helper' "$tmp/report"; then exit 1; fi
+  if grep -Eq 'snapper root config|ROCm runtime|x3d-mode helper|GameMode|MangoHud|Heroic' "$tmp/report"; then exit 1; fi
   [[ ! -e $tmp/setup/$os-setup-guide.txt ]]
   if bash "$RUN_SH" --diagnostics --check; then exit 1; fi
   if [[ $os != fedora ]]; then
@@ -472,15 +363,15 @@ for os in fedora cachyos ubuntu; do
   check_steam() {
     local pkg
     READY=yes bash "$RUN_SH" --check --apps-only --steam > "$tmp/report"
-    grep -q 'OK .*32-bit.*Steam' "$tmp/report"
+    grep -q 'OK .*32-bit.*gaming' "$tmp/report"
     for pkg in "$@"; do
       if READY=yes MISSING_PKG="$pkg" bash "$RUN_SH" --check --apps-only --steam > "$tmp/report"; then
         echo "Steam reported ready without $pkg on $os" >&2
         exit 1
       fi
-      grep -q 'MISSING .*Steam' "$tmp/report"
+      grep -q 'MISSING .*gaming\|MISSING .*Steam' "$tmp/report"
       READY=yes MISSING_PKG="$pkg" plan --apps-only --steam
-      grep -q 'MISSING .*Steam' "$tmp/plan"
+      grep -q 'MISSING .*gaming\|MISSING .*Steam' "$tmp/plan"
     done
   }
   case $os in
@@ -491,14 +382,24 @@ for os in fedora cachyos ubuntu; do
       if READY=yes NO_I386=yes bash "$RUN_SH" --check --apps-only --steam > "$tmp/report"; then exit 1; fi
       grep -q 'MISSING .*32-bit (i386)' "$tmp/report"
       ;;
+    bazzite)
+      READY=yes bash "$RUN_SH" --check --profile gaming > "$tmp/report"
+      grep -q 'OK .*32-bit graphics libraries included in Bazzite image' "$tmp/report"
+      grep -q 'OK .*Steam' "$tmp/report"
+      grep -q 'OK .*Lutris' "$tmp/report"
+      grep -q 'OK .*ProtonPlus' "$tmp/report"
+      ;;
   esac
 
-  # Test --flatpak and Ubuntu Snap-stub rejection.
-  plan --profile gaming --browsers --flatpak
+  # Test --gaming universal option and --flatpak + Ubuntu Snap-stub rejection.
+  plan --profile gaming --browsers --discord --obs --vlc --flatpak
   grep -q 'Flatpak: true' "$tmp/plan"
   grep -q 'Will set up Flatpak and Flathub.' "$tmp/plan"
-  grep -q 'Flatpak package manager' "$tmp/plan"
-  grep -q 'Flathub repository' "$tmp/plan"
+  for term in Steam Lutris ProtonPlus Firefox Chromium Discord 'OBS Studio' VLC; do
+    grep -q "$term" "$tmp/plan"
+  done
+  if grep -Eq 'GameMode|MangoHud|gamescope|GOverlay|Heroic|ProtonUp-Qt|Protontricks|dlss-swapper' "$tmp/plan"; then exit 1; fi
+
   if [[ $os == ubuntu ]]; then
     READY=yes plan --profile minimal --flatpak
     grep -q 'KDE Discover Flatpak backend' "$tmp/plan"
@@ -527,16 +428,13 @@ for os in fedora cachyos ubuntu; do
     cachyos) check_steam lib32-nvidia-utils ;;
     ubuntu)  check_steam libnvidia-gl-610:i386 ;;
   esac
-  if READY=yes NO_GL=yes bash "$RUN_SH" --check --apps-only --heroic > "$tmp/report"; then exit 1; fi
+  if READY=yes NO_GL=yes bash "$RUN_SH" --check --apps-only --protonplus > "$tmp/report"; then exit 1; fi
   grep -q 'MISSING .*Flatpak GL runtime' "$tmp/report"
   grep -q 'MISSING .*Flatpak 32-bit GL runtime' "$tmp/report"
   grep -q 'Update Flatpak runtimes' "$tmp/report"
   if READY=yes NO_GL=yes bash "$RUN_SH" --check --apps-only --flatpak --firefox > "$tmp/report"; then exit 1; fi
   grep -q 'MISSING .*Flatpak GL runtime' "$tmp/report"
-  READY=yes NO_GL=yes plan --apps-only --gaming-tools
-  grep -q 'MISSING .*Flatpak GL runtime' "$tmp/plan"
-  READY=yes NO_GL=yes bash "$RUN_SH" --check --apps-only --firefox > "$tmp/report"
-  READY=yes bash "$RUN_SH" --check --apps-only --heroic > "$tmp/report"
+  READY=yes bash "$RUN_SH" --check --apps-only --protonplus > "$tmp/report"
   bash "$RUN_SH" --health > "$tmp/report"
   grep -q 'OK .*bound to nvidia' "$tmp/report"
   grep -q 'OK .*RTX 5090, 610.20, 32607 MiB, 41 C' "$tmp/report"
@@ -563,11 +461,13 @@ for os in fedora cachyos ubuntu; do
   cp tests/fixtures/linux-v1.8.0.json "$tmp/setup/upgrade.json"
   plan --config upgrade.json
   cp "$tmp/plan" "$tmp/old-plan"
-  plan --profile workstation --no-cursor --no-heroic --x3d --no-update
+  plan --profile workstation --no-cursor --no-lutris --no-update
   cmp "$tmp/old-plan" "$tmp/plan"
 
   # Run on an empty Apps menu must leave the selection open.
-  printf '5\nr\n3\np\nq\n' | bash "$RUN_SH" --menu > "$tmp/menu"
+  apps_screen="$(printf '5\nq\n' | bash "$RUN_SH" --menu)"
+  node_apps_idx="$(menu_idx "$apps_screen" node)"
+  printf '5\nr\n%s\np\nq\n' "$node_apps_idx" | bash "$RUN_SH" --menu > "$tmp/menu"
   grep -q 'Choose at least one app' "$tmp/menu"
   grep -q 'MISSING .*Node.js' "$tmp/menu"
   [[ ! -e $HOME/unexpected-sudo ]]
@@ -575,10 +475,12 @@ for os in fedora cachyos ubuntu; do
   # Isolate the profile manager from all other test exports.
   rewrite_setup_tree "$HOME/profiles"
   menu() { bash "$HOME/profiles/linux-setup.sh" --menu > "$tmp/menu"; }
+  full_screen="$(printf '3\nq\n' | bash "$HOME/profiles/linux-setup.sh" --menu)"
+  cursor_idx="$(menu_idx "$full_screen" cursor)"
   echo '{"profile":"developer","options":["--no-cursor","--firefox"]}' > "$HOME/profiles/old.json"
   echo '{}' > "$HOME/profiles/unrelated.json"
   ln -s old.json "$HOME/profiles/link.json"
-  printf 'm\n1\nr\nunrelated.json\n1\nr\nsaved.json\n1\ne\n6\ns\nedited.json\nq\n' | menu
+  printf 'm\n1\nr\nunrelated.json\n1\nr\nsaved.json\n1\ne\n%s\ns\nedited.json\nq\n' "$cursor_idx" | menu
   [[ ! -e $HOME/profiles/old.json && -f $HOME/profiles/saved.json ]]
   if grep -Eq 'link.json|unrelated.json' "$tmp/menu"; then exit 1; fi
   grep -q -- '--firefox' "$HOME/profiles/edited.json"
@@ -591,81 +493,73 @@ for os in fedora cachyos ubuntu; do
   grep -q '13 GiB system' "$tmp/plan"
   plan --profile minimal
   grep -q '1 GiB system' "$tmp/plan"
-  grep -q 'Plan: .*install or repair' "$tmp/plan"
-  if grep -Eq 'Steam|ROCm|GameMode|ffmpeg|Compiler|RPM Fusion' "$tmp/plan"; then exit 1; fi
+  if grep -Eq 'Steam|Lutris|ProtonPlus|ROCm|ffmpeg|Compiler|RPM Fusion' "$tmp/plan"; then exit 1; fi
   plan --profile gaming
-  grep -q 'MISSING .*Steam' "$tmp/plan"
+  for term in Steam Lutris ProtonPlus; do grep -q "$term" "$tmp/plan"; done
   if grep -Eq 'Compiler|ROCm' "$tmp/plan"; then exit 1; fi
   plan --profile developer
-  grep -q 'Compiler' "$tmp/plan"
-  if grep -Eq 'Steam|ROCm' "$tmp/plan"; then exit 1; fi
+  grep -q 'Development' "$tmp/plan"
+  if grep -Eq 'Steam|Lutris|ProtonPlus|ROCm' "$tmp/plan"; then exit 1; fi
   plan --profile workstation --rocm
-  for term in Steam Compiler ROCm; do grep -q "$term" "$tmp/plan"; done
+  for term in Steam Lutris ProtonPlus Development; do grep -q "$term" "$tmp/plan"; done
   plan --profile workstation --no-dev --no-gaming
-  if grep -Eq 'Steam|Compiler|ROCm' "$tmp/plan"; then exit 1; fi
+  if grep -Eq 'Steam|Lutris|ProtonPlus|Development|ROCm' "$tmp/plan"; then exit 1; fi
   plan --apps-only --node --python --browsers
-  for term in Node.js 'Python + pip' Firefox; do grep -q "$term" "$tmp/plan"; done
-  if grep -Eq 'Steam|Compiler|ROCm|AMD graphics|Codecs: true|Codecs$' "$tmp/plan"; then exit 1; fi
-  plan --heroic
-  grep -q Heroic "$tmp/plan"
-  if grep -Eq 'Steam|Compiler|ROCm' "$tmp/plan"; then exit 1; fi
+  for term in Node.js Python Firefox; do grep -q "$term" "$tmp/plan"; done
+  if grep -Eq 'Steam|Lutris|ROCm|AMD graphics|Codecs: true|Codecs$' "$tmp/plan"; then exit 1; fi
+  plan --gaming --no-lutris
+  grep -q 'Steam' "$tmp/plan"
+  grep -q 'ProtonPlus' "$tmp/plan"
+  if grep -q 'Lutris' "$tmp/plan"; then exit 1; fi
   plan --drivers-only
   grep -q 'Navi 48' "$tmp/plan"
-  printf '3\n3\np\nq\n' | bash "$RUN_SH" --menu > "$tmp/menu"
-  grep -q 'MISSING .*Node.js' "$tmp/menu"
-  [[ ! -e $tmp/setup/$os-setup-guide.txt && ! -e $HOME/unexpected-sudo && ! -e $tmp/setup/$os-x3d-files.txt ]]
 
-  # Start from inherited apps, remove individual choices, toggle flatpak and save.
+  # Start from workstation in menu, toggle items & flatpak, save and reload.
   echo v2.0.0 > "$tmp/setup/VERSION.txt"
   [[ $(bash "$RUN_SH" --version) == v2.0.0 ]]
-  printf '2\nworkstation\n6 7 12 13 15\np\ns\n%s-menu.json\nq\n' "$os" |
+  ws_screen="$(printf '2\nworkstation\nq\n' | bash "$RUN_SH" --menu)"
+  idx_cursor="$(menu_idx "$ws_screen" cursor)"
+  idx_claude="$(menu_idx "$ws_screen" claude)"
+  idx_steam="$(menu_idx "$ws_screen" steam)"
+  idx_lutris="$(menu_idx "$ws_screen" lutris)"
+  idx_firefox="$(menu_idx "$ws_screen" firefox)"
+  idx_flatpak="$(menu_idx "$ws_screen" flatpak)"
+  printf '2\nworkstation\n%s %s %s %s %s\np\ns\n%s-menu.json\nq\n' \
+    "$idx_cursor" "$idx_claude" "$idx_steam" "$idx_lutris" "$idx_firefox" "$os" |
     bash "$RUN_SH" --menu > "$tmp/menu"
   grep -Fq '[x] cursor' "$tmp/menu"
   grep -Fq '[ ] cursor' "$tmp/menu"
   grep -Fq 'Preview (workstation)' "$tmp/menu"
   plan --config "$os-menu.json"
-  for term in 'VS Code' OpenCode 'Codex CLI' 'ProtonUp-Qt' GameMode Firefox; do grep -q "$term" "$tmp/plan"; done
-  if grep -Eq 'Cursor|Claude Code|Chromium|Steam|Heroic' "$tmp/plan"; then exit 1; fi
+  for term in 'VS Code' OpenCode 'Codex CLI' ProtonPlus Firefox; do grep -q "$term" "$tmp/plan"; done
+  if grep -Eq 'Cursor|Claude Code|Chromium|Steam|Lutris' "$tmp/plan"; then exit 1; fi
   cp "$tmp/plan" "$tmp/expected"
-  plan --profile workstation --no-cursor --no-claude --no-steam --no-heroic --firefox
+  plan --profile workstation --no-cursor --no-claude --no-steam --no-lutris --firefox
   cmp "$tmp/plan" "$tmp/expected"
   cp "$tmp/setup/$os-menu.json" "$tmp/setup/my-pc.json"
-  printf '9\n6 12 22\ns\n%s-edited.json\nq\n' "$os" | bash "$RUN_SH" --menu > "$tmp/menu"
+  printf '9\n%s %s %s\ns\n%s-edited.json\nq\n' "$idx_cursor" "$idx_steam" "$idx_flatpak" "$os" |
+    bash "$RUN_SH" --menu > "$tmp/menu"
   plan --config "$os-edited.json"
   grep -q 'Cursor' "$tmp/plan"
   grep -q 'Steam' "$tmp/plan"
   grep -q 'Flatpak: true' "$tmp/plan"
-  if grep -Eq 'Claude Code|Heroic' "$tmp/plan"; then exit 1; fi
-  plan --config "$os-menu.json" --cursor --steam
-  grep -q 'Cursor' "$tmp/plan"
-  grep -q 'Steam' "$tmp/plan"
-  plan --apps-only --codex --chromium
-  grep -q 'Codex CLI' "$tmp/plan"
-  grep -q 'Chromium' "$tmp/plan"
-  if grep -Eq 'Firefox|Claude Code|OpenCode|Compiler|AMD graphics' "$tmp/plan"; then exit 1; fi
-  if plan --apps-only --steam --no-steam || plan --no-dev --codex; then exit 1; fi
-  plan --profile gaming --no-gaming-tools
-  grep -q 'Steam' "$tmp/plan"
-  if grep -q 'GameMode' "$tmp/plan"; then exit 1; fi
+  if grep -Eq 'Claude Code|Lutris' "$tmp/plan"; then exit 1; fi
 
-  bash "$RUN_SH" --diagnostics --config "$os-menu.json" --lan=192.168.10.0/24
+  bash "$RUN_SH" --diagnostics --config "$os-menu.json"
   selected_archive=$(find "$tmp/setup" -name "$os-diagnostics-*.tar.gz" -print -quit)
   tar -xOzf "$selected_archive" system.txt > "$tmp/metadata"
   grep -q 'Setup version: v2.0.0' "$tmp/metadata"
-  grep -q 'LAN sharing: enabled' "$tmp/metadata"
   grep -q 'System upgrade: true' "$tmp/metadata"
   grep -q 'Profile: workstation' "$tmp/metadata"
-  if grep -Eq 'cursor|steam|heroic|menu.json' "$tmp/metadata"; then exit 1; fi
+  if grep -Eq 'cursor|steam|lutris|menu.json' "$tmp/metadata"; then exit 1; fi
   tar -xOzf "$selected_archive" setup-check.txt > "$tmp/check"
   grep -q 'OpenCode' "$tmp/check"
-  grep -Fq 'Sharing with [subnet]' "$tmp/check"
-  if grep -Fq '192.168.10.0' "$tmp/check"; then exit 1; fi
-  if grep -Eq 'Cursor|Steam|Heroic' "$tmp/check"; then exit 1; fi
+  if grep -Eq 'Cursor|Steam|Lutris' "$tmp/check"; then exit 1; fi
   rm -- "$selected_archive"
 
   for profile in gaming minimal developer workstation default; do
     choices=(--profile "$profile")
-    if [[ $profile == gaming ]]; then choices+=(--x3d --python --no-update --flatpak); fi
+    if [[ $profile == gaming ]]; then choices+=(--python --no-update --flatpak); fi
     file="$os-$profile.json"
     bash "$RUN_SH" --export-config "$file" "${choices[@]}"
     plan "${choices[@]}"
@@ -673,9 +567,9 @@ for os in fedora cachyos ubuntu; do
     plan --config "$file"
     cmp "$tmp/first" "$tmp/plan"
     if [[ $profile == gaming ]]; then
-      grep -q 'Will check X3D support' "$tmp/plan"
       grep -q 'Will set up Flatpak and Flathub.' "$tmp/plan"
-      if plan --config "$file" --no-gaming; then exit 1; fi
+      plan --config "$file" --no-gaming
+      if grep -Eq 'Steam|Lutris|ProtonPlus' "$tmp/plan"; then exit 1; fi
     fi
     cp "$tmp/setup/$file" "$tmp/setup/my-pc.json"
     plan --profile custom
@@ -683,7 +577,7 @@ for os in fedora cachyos ubuntu; do
   done
 
   if plan --check || plan --no-dev --python || plan --drivers-only --steam ||
-     plan --no-gaming --heroic || plan --profile unknown || plan --apps-only ||
+     plan --no-gaming --lutris || plan --profile unknown || plan --apps-only ||
      plan --config ../outside.json || plan --export-config bad.json; then exit 1; fi
   echo '{' > "$tmp/setup/bad.json"
   if plan --config bad.json 2>"$tmp/error"; then exit 1; fi
@@ -696,28 +590,13 @@ for os in fedora cachyos ubuntu; do
   if bash "$RUN_SH" --export-config too-long.json "${many[@]}" 2>"$tmp/error"; then exit 1; fi
   grep -q 'too large to reload' "$tmp/error"
   [[ ! -e $tmp/setup/too-long.json ]]
-  for bad in '{"profile":"gaming","options":["--x3d;echo bad"]}' \
+  for bad in '{"profile":"gaming","options":["--x3d"]}' \
       '{' '{}' '{"profile":"gaming","options":["--undo-eac"]}' \
       '{"profile":"gaming","options":["--check"]}' '{"profile":"minimal","options":["--unknown"]}' \
       '{"profile":"gaming","profile":"default","options":[]}' '{"profile":"minimal","options":["--node;echo bad"]}'; do
     echo "$bad" > "$tmp/setup/bad.json"
     if plan --config bad.json 2>/dev/null; then exit 1; fi
   done
-
-  (
-    # shellcheck source=../linux/lib/common.sh
-    source linux/lib/common.sh
-    mkdir -p "$HOME/.config"
-    x3d_hooks_file > "$HOME/.config/gamemode.ini"
-    echo hooks > "$tmp/setup/$os-x3d-files.txt"
-    echo custom >> "$HOME/.config/gamemode.ini"
-    if bash "$RUN_SH" --undo-x3d; then exit 1; fi
-    [[ -s $HOME/.config/gamemode.ini && -e $tmp/setup/$os-x3d-files.txt ]]
-    x3d_hooks_file > "$HOME/.config/gamemode.ini"
-    bash "$RUN_SH" --undo-x3d
-    [[ ! -e $HOME/.config/gamemode.ini && ! -e $tmp/setup/$os-x3d-files.txt ]]
-    rmdir "$HOME/.config"
-  )
 
   bash "$RUN_SH" --diagnostics
   archive="$(find "$tmp/setup" -name "$os-diagnostics-*.tar.gz" -print -quit)"
@@ -727,7 +606,7 @@ for os in fedora cachyos ubuntu; do
   grep -q 'amdgpu timeout' "$tmp/kernel-log"
   if grep -Eq 'unrelated-secret|hide-this|192.168.9.33|example.invalid|sample|private-key|command line' "$tmp/kernel-log"; then exit 1; fi
   if compgen -G "$tmp/setup/.diagnostics-*" >/dev/null; then exit 1; fi
-  if FREE_SPACE=42 bash "$RUN_SH" --no-dev > "$tmp/report" 2>&1; then exit 1; fi
+  if FREE_SPACE=42 bash "$RUN_SH" --no-gaming > "$tmp/report" 2>&1; then exit 1; fi
   grep -q 'at least 1 GiB' "$tmp/report"
 
   (
@@ -738,12 +617,10 @@ for os in fedora cachyos ubuntu; do
     [[ $(package_summary) == 'Native packages added 1, versions changed 1' ]]
   )
 
-  bash "$RUN_SH" --guide --lan=192.168.10.0/24
+  bash "$RUN_SH" --guide --rocm
   grep -q 'Run rocminfo after reboot' "$tmp/setup/$os-setup-guide.txt"
   grep -q 'DRI_PRIME=pci-0000_03_00_0!' "$tmp/setup/$os-setup-guide.txt"
-  if bash "$RUN_SH" --guide --lan=0.0.0.0/0; then exit 1; fi
   if bash "$RUN_SH" --check --eac --no-gaming; then exit 1; fi
-  if bash "$RUN_SH" --lan=192.168.10.0/24 --no-tuning; then exit 1; fi
   grep -q 'easy.ac/support/articles#linux-setup' "$tmp/setup/$os-setup-guide.txt"
   [[ ! -e $HOME/unexpected-sudo ]]
   bash "$RUN_SH" --guide --profile developer
@@ -802,54 +679,24 @@ STUB
   bash "$RUN_SH" --apps-only --browsers --no-chromium > "$tmp/report"
   grep -q 'OK .*Firefox' "$tmp/report"
   if grep -q Chromium "$tmp/report"; then exit 1; fi
-  bash "$RUN_SH" --apps-only --node --steam --browsers > "$tmp/report"
-  grep -q 'OK .*Node.js' "$tmp/report"
+  bash "$RUN_SH" --apps-only --steam --browsers > "$tmp/report"
   grep -q 'OK .*Firefox' "$tmp/report"
   grep -q 'OK .*Steam' "$tmp/report"
-  if grep -Eq 'ROCm|Heroic|Compiler|Checking Radeon|Installing AMD' "$tmp/report"; then exit 1; fi
+  if grep -Eq 'ROCm|Lutris|Compiler|Checking Radeon|Installing AMD' "$tmp/report"; then exit 1; fi
   [[ ! -e $HOME/unexpected-sudo ]]
 
-  (
-    # Simulate unavailable packages without touching the host database.
-    # shellcheck source=../linux/lib/common.sh
-    source linux/lib/common.sh
-    # shellcheck disable=SC1090
-    source "linux/distros/$os.sh"
-    MANUAL=false
-    note() { :; }
-    pkg_avail() { return 1; }
-    ensure_apt_lists() { :; }
-    rpm() { return 1; }
-    dpkg-query() { return 1; }
-    pacman() { echo unknown-package; return 127; }
-    sudo() { return 1; }
-    if [[ $os == cachyos || $os == ubuntu ]]; then
-      need_pkgs unknown-package
-      $MANUAL
-      if [[ $os == cachyos ]]; then
-        pacman() { return 2; }
-        if need_pkgs unknown-package; then exit 1; fi
-      fi
-    elif need_pkgs unknown-package; then
-      exit 1
-    fi
-  )
-
   run_setup() {
-    bash "$RUN_SH" --no-dev --no-update "$@" </dev/null > "$tmp/report"
+    bash "$RUN_SH" --no-update "$@" </dev/null > "$tmp/report"
   }
   run_setup --flatpak
-  grep -Fq 'linux-setup.sh --check --no-dev --no-update --flatpak' "$tmp/report"
-  grep -Fq 'linux-setup.sh --check --no-dev --no-update --flatpak' "$tmp/setup/$os-setup-guide.txt"
+  grep -Fq 'linux-setup.sh --check --no-update --flatpak' "$tmp/report"
+  grep -Fq 'linux-setup.sh --check --no-update --flatpak' "$tmp/setup/$os-setup-guide.txt"
   grep -q 'Checks missing or unverified' "$tmp/report"
-  if grep -Eq 'System tuning|snapper root config|x3d-mode helper' "$tmp/report"; then exit 1; fi
+  if [[ $os == bazzite ]]; then
+    grep -q 'already done: Graphics drivers and system stack (managed by Bazzite image)' "$tmp/report"
+    grep -q 'already done: Media codecs (included in Bazzite image)' "$tmp/report"
+  fi
   [[ ! -e $HOME/.config && ! -e $HOME/changes ]]
-  if bash "$RUN_SH" --check --no-dev --lan=192.168.10.0/24 --sunshine > "$tmp/report"; then exit 1; fi
-  grep -q 'Sharing with 192.168.10.0/24' "$tmp/report"
-  grep -q 'MISSING .*Sunshine user service' "$tmp/report"
-  if run_setup --x3d; then exit 1; fi
-  grep -q 'X3D driver inactive' "$tmp/report"
-  grep -q 'MISSING .*X3D driver active' "$tmp/report"
 
   if [[ $os == cachyos ]]; then
     bash "$RUN_SH" --check --eac > "$tmp/report" || true
@@ -860,6 +707,12 @@ STUB
   if [[ $os == ubuntu ]]; then
     bash "$RUN_SH" --check --eac > "$tmp/report" || true
     grep -q 'Ubuntu GRUB boot arguments' "$tmp/report"
+    [[ ! -e $HOME/unexpected-sudo ]]
+    continue
+  fi
+  if [[ $os == bazzite ]]; then
+    bash "$RUN_SH" --check --eac > "$tmp/report" || true
+    grep -q 'immutable image' "$tmp/report"
     [[ ! -e $HOME/unexpected-sudo ]]
     continue
   fi
@@ -905,9 +758,6 @@ STUB
   echo 1 > "$tmp/kernel/kexec_load_disabled"
   mkdir -p "$tmp/groups/1"
   echo DMA-FQ > "$tmp/groups/1/type"
-  if eac --check --eac; then exit 1; fi
-  grep -q 'MISSING .*Epic standalone helper' "$tmp/report"
-  ln -s /usr/bin/true "$tmp/bin/easyanticheat_eos_setup"
   eac --check --eac
   for arg in iommu=pt intel_iommu=off lockdown=integrity; do
     echo "$args $arg" > "$tmp/cmdline"
@@ -943,4 +793,4 @@ STUB
   cmp "$HOME/before" "$HOME/entries"
   [[ ! -e $state && ! -e $HOME/unexpected-sudo ]]
 done
-echo 'Linux simulated setup, check, guide and EAC v2 tests passed'
+echo 'Linux simulated setup, check, guide, menu and EAC v2 tests passed'

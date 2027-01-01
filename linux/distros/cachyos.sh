@@ -48,6 +48,11 @@ app_ok() {
   have flatpak && flatpak info "$fp" >/dev/null 2>&1
 }
 
+protonplus_ok() {
+  have protonplus || pkg_ok protonplus ||
+    { have flatpak && flatpak info com.vysp3r.ProtonPlus >/dev/null 2>&1; }
+}
+
 need_app() {
   local label="$1" fp="$2" p; shift 2
   if app_ok "$fp" "$@"; then
@@ -186,24 +191,12 @@ bootloader() {
   elif pkg_ok grub; then echo grub
   else echo other; fi
 }
-zram_info() {
-  local f=/sys/block/zram0
-  [[ -r $f/comp_algorithm ]] || { echo "not active"; return 0; }
-  printf '%s, %s GiB\n' "$(grep -o '\[[^]]*\]' "$f/comp_algorithm" | tr -d '[]')" \
-    "$(( $(cat "$f/disksize") / 1073741824 ))"
-}
 
 needs_flatpak_gl() {
   [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS || return 1
   if $FLATPAK; then return 0; fi
   if ! $ONLY_APPS; then flatpak_apps; return; fi
-  if $HEROIC && flatpak info com.heroicgameslauncher.hgl >/dev/null 2>&1; then return 0; fi
-  if $GAMING; then
-    local id
-    for id in net.davidotek.pupgui2 com.github.Matoking.protontricks com.dec05eba.gpu_screen_recorder; do
-      if flatpak info "$id" >/dev/null 2>&1; then return 0; fi
-    done
-  fi
+  if $PROTONPLUS && have flatpak && flatpak info com.vysp3r.ProtonPlus >/dev/null 2>&1; then return 0; fi
   return 1
 }
 
@@ -304,109 +297,48 @@ distro_report_codecs() {
   item "GStreamer plugins" pkg_ok gst-libav gst-plugins-good gst-plugins-bad gst-plugins-ugly
 }
 
-distro_report_dev_and_browsers() {
-  if $CORE; then
-    item "Compiler toolchain" pkg_ok base-devel clang cmake ninja
-    item "GitHub CLI" have gh
-  fi
-  if $PYTHON; then
-    item "Python with uv" have uv
-    item "Python + pip" pkg_ok python python-pip
-  fi
-  if $NODE; then item "Node.js and npm" pkg_ok nodejs npm; fi
-  if $RUST; then
-    item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
-  fi
-  if $CONTAINERS; then item "Distrobox with rootless Podman" distrobox_ok; fi
-  if app_selected vscode; then item "VS Code" have code; fi
-  if app_selected cursor; then item "Cursor" have cursor; fi
-  if app_selected claude; then item "Claude Code" have claude; fi
-  if app_selected opencode; then item "OpenCode" have opencode; fi
-  if app_selected codex; then item "Codex CLI" have codex; fi
-  if app_selected firefox; then item "Firefox" pkg_ok firefox; fi
-  if app_selected chromium; then item "Chromium" pkg_ok chromium; fi
-}
-
 distro_report_gaming() {
-  if $STEAM; then
-    item "Steam" pkg_ok steam
-    item "32-bit graphics libraries for Steam" pkg_ok "${STEAM_GPU[@]}"
-  fi
-  if $HEROIC; then
-    item "Heroic" app_ok com.heroicgameslauncher.hgl heroic-games-launcher heroic-games-launcher-bin
-    if [[ -n "$(hud_layer)" ]]; then
-      item "MangoHud for Heroic (Flatpak)" flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$(hud_layer)"
-    fi
-  fi
-  if $GAMING; then
+  if $GAMING_DEPS; then
     group "Gaming"
-    item "Proton-CachyOS" pkg_ok proton-cachyos
-    item "GameMode 64-bit + 32-bit" pkg_ok gamemode lib32-gamemode
-    item "MangoHud 64-bit + 32-bit" pkg_ok mangohud lib32-mangohud
-    item "gamescope" pkg_ok gamescope
-    item "Lutris" pkg_ok lutris
-    item "GOverlay" pkg_ok goverlay
-    item "ProtonUp-Qt" app_ok net.davidotek.pupgui2 protonup-qt
-    item "Protontricks" app_ok com.github.Matoking.protontricks protontricks
-    item "GPU Screen Recorder" app_ok com.dec05eba.gpu_screen_recorder gpu-screen-recorder-ui gpu-screen-recorder-gtk
-    if [[ $GPU == nvidia ]]; then item "dlss-swapper" have dlss-swapper; fi
-    if [[ -e /dev/ntsync ]]; then row INFO "ntsync device available"; fi
-    if x3d_gaming; then
-      item "GameMode switches X3D mode on start and exit" x3d_hooks
-      item "GameMode leaves all cores available" x3d_no_pinning
+    item "32-bit graphics libraries for gaming" pkg_ok "${STEAM_GPU[@]}"
+    if $STEAM; then item "Steam" pkg_ok steam; fi
+    if $LUTRIS; then item "Lutris" pkg_ok lutris; fi
+    if $PROTONPLUS; then item "ProtonPlus" protonplus_ok; fi
+  fi
+}
+
+distro_report_apps_and_dev() {
+  if app_selected firefox || app_selected chromium || app_selected discord || app_selected obs || app_selected vlc; then
+    group "Browsers & Apps"
+    if app_selected firefox; then item "Firefox" app_ok org.mozilla.firefox firefox; fi
+    if app_selected chromium; then item "Chromium" app_ok org.chromium.Chromium chromium; fi
+    if app_selected discord; then item "Discord" app_ok com.discordapp.Discord discord; fi
+    if app_selected obs; then item "OBS Studio" app_ok com.obsproject.Studio obs-studio; fi
+    if app_selected vlc; then item "VLC" app_ok org.videolan.VLC vlc; fi
+  fi
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+    group "Development"
+    if $CORE; then
+      item "Compiler toolchain" pkg_ok base-devel clang cmake ninja
+      item "GitHub CLI" have gh
     fi
-  fi
-}
-
-distro_report_storage_extra() {
-  row INFO "zram swap: $(zram_info)"
-}
-
-distro_report_snapshots() {
-  group "Snapshots"
-  if root_btrfs; then
-    item "snapper root config" test -e /etc/snapper/configs/root
-    item "Snapshot before and after each pacman run (snap-pac)" pkg_ok snap-pac
-    item "Btrfs Assistant" pkg_ok btrfs-assistant
-  else
-    row INFO "The system isn't on Btrfs, so there are no snapshots"
-  fi
-}
-
-distro_report_optional_apps() {
-  if $SUNSHINE; then item "Sunshine game streaming" have sunshine
-  else extra "Sunshine game streaming" "add with --sunshine" have sunshine; fi
-  if $SUNSHINE; then check_sunshine; fi
-  if [[ -n $LAN ]]; then check_lan; fi
-  if $LACT; then
-    item "LACT GPU control" have lact
-    item "LACT service running" systemctl -q is-active lactd 2>/dev/null
-  else
-    extra "LACT GPU control" "add with --lact" have lact
+    if $PYTHON; then
+      item "Python with uv" have uv
+      item "Python + pip" pkg_ok python python-pip
+    fi
+    if $NODE; then item "Node.js and npm" pkg_ok nodejs npm; fi
+    if $RUST; then
+      item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
+    fi
+    if app_selected vscode; then item "VS Code" have code; fi
+    if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected claude; then item "Claude Code" have claude; fi
+    if app_selected opencode; then item "OpenCode" have opencode; fi
+    if app_selected codex; then item "Codex CLI" have codex; fi
   fi
 }
 
 # CachyOS guide hooks ------------------------------------------------------
-distro_protontricks_cmd() {
-  if ! pkg_ok protontricks && have flatpak && flatpak info com.github.Matoking.protontricks >/dev/null 2>&1; then
-    echo "flatpak run com.github.Matoking.protontricks --gui"
-  else
-    echo "protontricks --gui"
-  fi
-}
-
-distro_guide_recorder_note() { :; }
-
-distro_guide_snapshots() {
-  cat <<'EOF'
-With --snapshots on Btrfs, Snapper takes root snapshots before and after
-pacman transactions. Remove snap-pac to stop these hooks if you added it here.
-If Snapper is installed, setup takes a root snapshot before the upgrade.
-Without it, setup asks before an uncovered full upgrade. Answer N to stop.
-Snapper and snap-pac are then installed after the full upgrade.
-EOF
-}
-
 distro_guide_drivers() {
   cat <<'EOF'
 Update everything:  sudo pacman -Syu     (or just "paru", which also updates
@@ -475,15 +407,14 @@ https://wiki.cachyos.org/configuration/easy_anti_cheat/
 Read the firmware notes for ASUS and Gigabyte. Update CachyOS first.
 The distro tool sudo eac-setup can enroll keys and create a boot entry.
 Setup never runs it automatically. After booting the CachyOS EAC entry,
-run sudo eac-status for a full check. See Epic's Flatpak section if needed.
+run sudo eac-status for a full check.
 EOF
 }
 
 distro_guide_undo() {
   cat <<'EOF'
-Rootless Podman needs unused ranges for your account in /etc/subuid and
-/etc/subgid. Ask the administrator to allocate them if the check fails.
-Setup does not change ID ranges or migrate running containers.
+CachyOS packages and settings remain standard. Uninstall any added package with
+sudo pacman -Rns <package> or flatpak uninstall <id>.
 EOF
 }
 
@@ -522,43 +453,10 @@ distro_pre_apply() {
   sudo -v
 }
 
-configure_snapper() {
-  if sudo snapper -c root get-config >/dev/null 2>&1; then
-    skip "snapper root config"
-  elif sudo snapper -c root create-config /; then
-    sudo snapper -c root set-config \
-      TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=20 NUMBER_LIMIT_IMPORTANT=10
-  else
-    echo "Snapper could not configure /. Check Btrfs Assistant > Snapper > Settings, then rerun setup." >&2
-    exit 1
-  fi
-}
-
-distro_snapshots_and_update() {
-  local answer
-  # Never install from partially refreshed Arch repositories to bootstrap Snapper.
-  if $SNAPSHOTS && $UPDATE && root_btrfs; then
-    if have snapper; then
-      configure_snapper
-      sudo snapper -c root create -c number -d pc-setup-before-upgrade
-    else
-      note "Snapper is missing. The first full upgrade will have no setup snapshot."
-      if ! read -r -p "Continue without a snapshot of this upgrade? [y/N] " answer ||
-         [[ $answer != [yY] ]]; then exit 1; fi
-    fi
-  fi
-
+distro_update_system() {
   if $UPDATE; then
     step "Updating the system"
     sudo pacman -Syu
-  fi
-
-  if $SNAPSHOTS && root_btrfs; then
-    step "Setting up system snapshots"
-    need_pkgs snapper btrfs-assistant
-    configure_snapper
-    need_pkgs snap-pac
-    systemctl -q is-enabled snapper-cleanup.timer || sudo systemctl enable --now snapper-cleanup.timer
   fi
 }
 
@@ -566,7 +464,7 @@ install_cachyos_nvidia_driver() {
   local k ver owner base nv_dkms nv_pkg
   local -a kernels_list=() nv_prebuilt=()
   step "Checking the NVIDIA driver"
-  need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver nvtop vulkan-tools
+  need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver vulkan-tools
   mapfile -t kernels_list < <(kernels)
   (( ${#kernels_list[@]} )) || die "No installed kernel found. Check /usr/lib/modules before rebooting."
   nv_dkms="$(pacman -Qq 2>/dev/null | grep -E '^nvidia.*-dkms$' | head -n1 || true)"
@@ -629,11 +527,11 @@ distro_install_repos_and_gpu() {
       ;;
     amd)
       step "Checking Radeon firmware, Mesa and RADV"
-      need_pkgs linux-firmware-amdgpu mesa vulkan-radeon vulkan-tools nvtop
+      need_pkgs linux-firmware-amdgpu mesa vulkan-radeon vulkan-tools
       ;;
     intel)
       step "Checking the Intel graphics stack"
-      need_pkgs mesa vulkan-intel intel-media-driver nvtop
+      need_pkgs mesa vulkan-intel intel-media-driver
       ;;
     *)
       step "Graphics driver"
@@ -647,26 +545,33 @@ distro_install_codecs() {
   need_pkgs ffmpeg gst-libav gst-plugins-good gst-plugins-bad gst-plugins-ugly libva-utils
 }
 
-distro_install_dev_and_browsers() {
-  if app_selected firefox; then need_pkgs firefox; fi
-  if app_selected chromium; then need_pkgs chromium; fi
+distro_install_gaming() {
+  if ! $GAMING_DEPS; then return 0; fi
+  step "Checking gaming dependencies and apps"
+  need_pkgs "${STEAM_GPU[@]}"
+  if $STEAM; then need_pkgs steam; fi
+  if $LUTRIS; then need_pkgs lutris; fi
+  if $PROTONPLUS; then
+    if protonplus_ok; then
+      skip "ProtonPlus"
+    else
+      need_app "ProtonPlus" com.vysp3r.ProtonPlus protonplus
+    fi
+  fi
+}
+
+distro_install_apps_and_dev() {
+  if app_selected firefox; then need_app "Firefox" org.mozilla.firefox firefox; fi
+  if app_selected chromium; then need_app "Chromium" org.chromium.Chromium chromium; fi
+  if app_selected discord; then need_app "Discord" com.discordapp.Discord discord; fi
+  if app_selected obs; then need_app "OBS Studio" com.obsproject.Studio obs-studio; fi
+  if app_selected vlc; then need_app "VLC" org.videolan.VLC vlc; fi
   if $PYTHON; then need_pkgs python python-pip uv; fi
   if $NODE; then need_pkgs nodejs npm; fi
   if $CORE; then
     step "Installing dev tools"
-    need_pkgs \
-      base-devel git git-lfs clang cmake ninja gdb \
-      github-cli \
-      jq ripgrep fd htop btop fastfetch curl wget unzip \
-      compsize lm_sensors
-    if have 7z || have 7za; then skip "7-Zip"; else need_pkgs 7zip; fi
+    need_pkgs base-devel git git-lfs clang cmake ninja github-cli jq ripgrep fd curl wget unzip
     git lfs install --skip-repo >/dev/null
-  fi
-  if $CONTAINERS; then
-    need_pkgs distrobox podman
-    if ! subid_ok; then
-      note "Rootless Podman needs sub-IDs in /etc/subuid and /etc/subgid. See the guide."
-    fi
   fi
   if $RUST; then
     need_pkgs base-devel
@@ -684,52 +589,5 @@ distro_install_dev_and_browsers() {
     need_pkgs base-devel git
     if app_selected vscode; then need_aur "VS Code" code visual-studio-code-bin visual-studio-code-bin; fi
     if app_selected cursor; then need_aur "Cursor" cursor cursor-bin cursor-bin; fi
-  fi
-}
-
-distro_install_gaming() {
-  if $STEAM; then
-    step "Installing Steam and graphics libraries"
-    need_pkgs "${STEAM_GPU[@]}"
-    need_pkgs steam
-  fi
-  if $GAMING; then
-    step "Installing gaming tools"
-    need_pkgs cachyos-gaming-meta
-    need_pkgs proton-cachyos gamemode lib32-gamemode mangohud lib32-mangohud \
-      gamescope goverlay lutris lsof
-  fi
-  if $HEROIC; then
-    need_app "Heroic" com.heroicgameslauncher.hgl heroic-games-launcher heroic-games-launcher-bin
-    install_heroic_mangohud_layer
-  fi
-  if $GAMING; then
-    need_app "ProtonUp-Qt" net.davidotek.pupgui2 protonup-qt
-    need_app "Protontricks" com.github.Matoking.protontricks protontricks
-    need_app "GPU Screen Recorder" com.dec05eba.gpu_screen_recorder gpu-screen-recorder-ui gpu-screen-recorder-gtk
-    install_gamemode_group_and_dlss
-  fi
-}
-
-distro_install_optional_apps() {
-  if $SUNSHINE; then
-    step "Installing Sunshine"
-    need_aur "Sunshine" sunshine sunshine sunshine-bin
-    if have sunshine; then
-      note "For KMS capture, check Sunshine's setup instructions."
-      enable_sunshine
-    fi
-  fi
-
-  if $LACT; then
-    step "Installing LACT"
-    need_aur "LACT" lact lact lact
-    if have lact; then
-      if systemctl -q is-enabled lactd 2>/dev/null && systemctl -q is-active lactd 2>/dev/null; then
-        skip "LACT service"
-      else
-        sudo systemctl enable --now lactd
-      fi
-    fi
   fi
 }

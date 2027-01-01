@@ -58,7 +58,7 @@ try {
             try { $reader.ReadToEnd() } finally { $reader.Dispose() }
         }
         $text = $body -join ' '
-        foreach ($needle in 'Selected apps:', 'buildtools', 'Windows Update: True', 'Settings: none', 'Setup version: v1.8.0','Profile: developer','Selected switches: -dev -nobase','NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
+        foreach ($needle in 'Selected apps:', 'buildtools', 'Windows Update: True', 'Settings: none', 'Setup version: v1.8.0','Profile: developer','Selected switches: -dev -nogaming','NVIDIA App','known.inf','HwSchMode = 2','sample.dmp','test-install-date','Optional channel unavailable',
             'LiveKernelEvent 141 / 10','PCI Express') {
             if (-not $text.Contains($needle)) { throw "Missing $needle" }
         }

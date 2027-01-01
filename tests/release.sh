@@ -21,7 +21,7 @@ name="linux-setup-$version"
 tar -xzf "$dist/$name.tar.gz" -C "$tmp"
 script="$tmp/$name/linux-setup.sh"
 cmp "$tmp/version" "$tmp/$name/VERSION.txt"
-for file in linux-setup.sh README.txt lib/common.sh distros/fedora.sh distros/cachyos.sh distros/ubuntu.sh; do
+for file in linux-setup.sh README.txt lib/common.sh distros/fedora.sh distros/bazzite.sh distros/cachyos.sh distros/ubuntu.sh; do
   cmp "linux/$file" "$tmp/$name/$file"
 done
 [[ -x $script ]]

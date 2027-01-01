@@ -11,8 +11,7 @@ pkg_ok() {
   done
 }
 
-# Installs only the packages that are missing. Name the arch where it matters:
-# "gamemode" alone counts as present when only gamemode.i686 is installed.
+# Installs only the packages that are missing. Name the arch where it matters.
 need_pkgs() {
   local missing=() p
   for p in "$@"; do
@@ -26,6 +25,16 @@ need_pkgs() {
 }
 
 distro_try_repo_pkg() { return 1; }
+
+app_ok() {
+  local fp="$1" p; shift
+  for p in "$@"; do pkg_ok "$p" && return 0; done
+  have flatpak && flatpak info "$fp" >/dev/null 2>&1
+}
+
+protonplus_ok() {
+  have protonplus || { have flatpak && flatpak info com.vysp3r.ProtonPlus >/dev/null 2>&1; }
+}
 
 distro_has_legacy_nvidia_pkg() {
   rpm -qa --qf '%{NAME}\n' 2>/dev/null |
@@ -45,11 +54,15 @@ distro_init_gpu() {
       GPU_LABEL="AMD"
       if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
       VA_PACKAGES=(mesa-va-drivers-freeworld.x86_64)
-      if $GAMING; then VA_PACKAGES+=(mesa-va-drivers-freeworld.i686); fi
+      if $GAMING_DEPS; then VA_PACKAGES+=(mesa-va-drivers-freeworld.i686); fi
       ROCM_PACKAGES=(rocm-hip rocm-opencl rocminfo)
       ;;
+    intel)
+      GPU_LABEL="Intel"
+      VA_PACKAGES=(intel-media-driver)
+      ;;
     *)
-      GPU_LABEL="no NVIDIA or AMD card found"
+      GPU_LABEL="no NVIDIA, AMD or Intel card found"
       ;;
   esac
 }
@@ -77,8 +90,13 @@ kmod_for_newest() {
 kmod_is_open() { [[ "$(modinfo -F license nvidia 2>/dev/null)" == *MIT* ]]; }
 sb_key_ok()    { have mokutil && { ! secure_boot_on || mok_enrolled; }; }
 
+fedora_needs_rpmfusion() {
+  $CODECS || $STEAM || { ! $FLATPAK && { app_selected obs || app_selected vlc; }; } ||
+    { ! $ONLY_APPS && [[ $GPU == nvidia ]]; }
+}
+
 needs_flatpak_gl() {
-  [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS && { $FLATPAK || $HEROIC || $GAMING; }
+  [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS && { $FLATPAK || $PROTONPLUS || app_selected discord; }
 }
 
 distro_flatpak_desktop_ok() { return 0; }
@@ -174,11 +192,8 @@ eac_check() {
   else
     unverified "Cannot read IOMMU group types"
   fi
-  if have flatpak && flatpak info com.heroicgameslauncher.hgl >/dev/null 2>&1; then
-    item "Epic standalone helper for Heroic Flatpak" have easyanticheat_eos_setup
-  fi
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
-  note "For Heroic Flatpak, follow https://www.easy.ac/support/articles#linux-setup"
+  note "See https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
 }
 
@@ -340,7 +355,6 @@ eac_change() {
     note "Reboot to finish undoing the recorded changes. Check newer kernel entries separately."
   else
     note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
-    note "Using Flatpak? See https://www.easy.ac/support/articles#linux-setup for the helper."
   fi
 }
 
@@ -355,14 +369,14 @@ distro_report_header() {
 }
 
 distro_report_apps_prereqs() {
-  if $ONLY_APPS && $STEAM; then
-    item "RPM Fusion repos for Steam" rpm -q rpmfusion-free-release rpmfusion-nonfree-release
+  if $ONLY_APPS && fedora_needs_rpmfusion; then
+    item "RPM Fusion repos" rpm -q rpmfusion-free-release rpmfusion-nonfree-release
   fi
 }
 
 distro_report_base_and_gpu() {
   group "Base system"
-  if $CODECS || $STEAM || [[ $GPU == nvidia ]]; then
+  if fedora_needs_rpmfusion; then
     item "RPM Fusion repos" rpm -q rpmfusion-free-release rpmfusion-nonfree-release
   fi
   if on_newest_kernel; then pass "Running the newest installed kernel"
@@ -393,9 +407,16 @@ distro_report_base_and_gpu() {
       item "Vulkan driver (RADV)" rpm -q mesa-vulkan-drivers.x86_64
       if $CODECS; then item "Video acceleration with full codecs (VA-API)" rpm -q "${VA_PACKAGES[@]}"; fi
       ;;
+    intel)
+      group "Intel graphics (Mesa $(mesa_version))"
+      item "Mesa OpenGL" rpm -q mesa-dri-drivers.x86_64
+      item "Vulkan driver (ANV)" rpm -q mesa-vulkan-drivers.x86_64
+      item "Vulkan diagnostic tools" rpm -q vulkan-tools
+      if $CODECS; then item "Video acceleration (VA-API)" rpm -q "${VA_PACKAGES[@]}"; fi
+      ;;
     *)
       group "Graphics"
-      row INFO "No NVIDIA or AMD card found: Fedora's Mesa driver is used as it is"
+      row INFO "No NVIDIA, AMD or Intel card found: Fedora's Mesa driver is used as it is"
       ;;
   esac
 }
@@ -409,103 +430,45 @@ distro_report_codecs() {
   item "GStreamer plugins" rpm -q gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld
 }
 
-distro_report_dev_and_browsers() {
-  if $CORE; then item "Compiler toolchain" rpm -q gcc make cmake clang; fi
-  if $PYTHON; then item "Python + pip" rpm -q python3 python3-pip python3-devel; fi
-  if $NODE; then item "Node.js and npm" rpm -q nodejs npm; fi
-  if $RUST; then
-    item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
-  fi
-  if $CONTAINERS; then item "Distrobox and Podman" rpm -q distrobox podman; fi
-  if app_selected vscode; then item "VS Code" have code; fi
-  if app_selected cursor; then item "Cursor" have cursor; fi
-  if app_selected claude; then item "Claude Code" have claude; fi
-  if app_selected opencode; then item "OpenCode" have opencode; fi
-  if app_selected codex; then item "Codex CLI" have codex; fi
-  if app_selected firefox; then item "Firefox" rpm -q firefox; fi
-  if app_selected chromium; then item "Chromium" rpm -q chromium; fi
-}
-
 distro_report_gaming() {
-  if $STEAM; then
-    item "Steam" rpm -q steam
-    item "Steam device rules" rpm -q steam-devices
-    item "32-bit graphics libraries for Steam" rpm -q "${STEAM_GPU[@]}"
-  fi
-  if $HEROIC; then
-    item "Heroic" flatpak info com.heroicgameslauncher.hgl
-    item "MangoHud for Heroic" flatpak info org.freedesktop.Platform.VulkanLayer.MangoHud "$(hud_layer)"
-  fi
-  if $GAMING; then
+  if $GAMING_DEPS; then
     group "Gaming"
-    item "GameMode 64-bit" rpm -q gamemode.x86_64
-    item "GameMode 32-bit" rpm -q gamemode.i686
-    item "MangoHud 64-bit + 32-bit" rpm -q mangohud.x86_64 mangohud.i686
-    item "gamescope" rpm -q gamescope
-    item "Lutris" rpm -q lutris
-    item "GOverlay" rpm -q goverlay
-    item "ProtonUp-Qt" flatpak info net.davidotek.pupgui2
-    item "Protontricks" flatpak info com.github.Matoking.protontricks
-    item "GPU Screen Recorder" flatpak info com.dec05eba.gpu_screen_recorder
-    if [[ $GPU == nvidia ]]; then item "dlss-swapper" have dlss-swapper; fi
-    if [[ -e /dev/ntsync ]]; then row INFO "ntsync device available"; fi
-    if x3d_gaming; then
-      item "GameMode switches X3D mode on start and exit" x3d_hooks
-      item "GameMode leaves all cores available" x3d_no_pinning
+    item "32-bit graphics libraries for gaming" rpm -q "${STEAM_GPU[@]}"
+    if $STEAM; then
+      item "Steam" rpm -q steam
+      item "Steam device rules" rpm -q steam-devices
     fi
+    if $LUTRIS; then item "Lutris" rpm -q lutris; fi
+    if $PROTONPLUS; then item "ProtonPlus" protonplus_ok; fi
   fi
 }
 
-distro_report_storage_extra() { :; }
-
-distro_report_snapshots() {
-  if root_btrfs; then
-    group "Snapshots"
-    item "snapper root config" test -e /etc/snapper/configs/root
-    item "Snapshot before each dnf transaction" test -e /etc/dnf/libdnf5-plugins/actions.d/snapper.actions
-    item "Btrfs Assistant" rpm -q btrfs-assistant
-  else
-    row INFO "Root is not Btrfs. Snapshot setup is skipped."
+distro_report_apps_and_dev() {
+  if app_selected firefox || app_selected chromium || app_selected discord || app_selected obs || app_selected vlc; then
+    group "Browsers & Apps"
+    if app_selected firefox; then item "Firefox" app_ok org.mozilla.firefox firefox; fi
+    if app_selected chromium; then item "Chromium" app_ok org.chromium.Chromium chromium; fi
+    if app_selected discord; then item "Discord" app_ok com.discordapp.Discord discord; fi
+    if app_selected obs; then item "OBS Studio" app_ok com.obsproject.Studio obs-studio; fi
+    if app_selected vlc; then item "VLC" app_ok org.videolan.VLC vlc; fi
   fi
-}
-
-distro_report_optional_apps() {
-  if $SUNSHINE; then item "Sunshine game streaming" rpm -q Sunshine
-  else extra "Sunshine game streaming" "add with --sunshine" rpm -q Sunshine; fi
-  if $SUNSHINE; then check_sunshine; fi
-  if [[ -n $LAN ]]; then check_lan; fi
-  if $LACT; then
-    item "LACT GPU control" rpm -q lact
-    item "LACT service running" systemctl -q is-active lactd 2>/dev/null
-  else
-    extra "LACT GPU control" "add with --lact" rpm -q lact
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+    group "Development"
+    if $CORE; then item "Compiler toolchain" rpm -q gcc make cmake clang; fi
+    if $PYTHON; then item "Python + pip" rpm -q python3 python3-pip python3-devel; fi
+    if $NODE; then item "Node.js and npm" rpm -q nodejs npm; fi
+    if $RUST; then
+      item "Rust (rustup) default toolchain, Cargo, analyzer, Clippy and rustfmt" rust_components check
+    fi
+    if app_selected vscode; then item "VS Code" have code; fi
+    if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected claude; then item "Claude Code" have claude; fi
+    if app_selected opencode; then item "OpenCode" have opencode; fi
+    if app_selected codex; then item "Codex CLI" have codex; fi
   fi
 }
 
 # Fedora guide hooks -------------------------------------------------------
-distro_protontricks_cmd() {
-  echo "flatpak run com.github.Matoking.protontricks --gui"
-}
-
-distro_guide_recorder_note() {
-  if [[ $GPU == amd ]]; then
-    cat <<'EOF'
-On AMD it encodes through VA-API. H.264 and HEVC need the full-codec driver the
-script installs (mesa-va-drivers-freeworld); stock Fedora Mesa omits them.
-EOF
-  fi
-}
-
-distro_guide_snapshots() {
-  cat <<'EOF'
-With --snapshots on Btrfs, Snapper takes root snapshots before dnf
-transactions. To stop the hook, remove the script's file
-/etc/dnf/libdnf5-plugins/actions.d/snapper.actions.
-Setup installs Snapper first if needed. It takes a root snapshot before
-the main upgrade. Installing Snapper itself is outside this protection.
-EOF
-}
-
 distro_guide_drivers() {
   case $GPU in
     nvidia) cat <<'EOF'
@@ -541,7 +504,7 @@ The full-codec video driver (mesa-va-drivers-freeworld) comes from RPM Fusion
 and must match the Mesa version exactly. After a Mesa update RPM Fusion can be a
 day or two behind. If the versions conflict, retry after the next repo sync.
 Check Vulkan devices with vulkaninfo --summary and video codecs with vainfo.
-Use --rocm to add AMD compute support to a named profile.
+Use --rocm to add AMD compute support.
 EOF
       ;;
     *) cat <<'EOF'
@@ -572,8 +535,6 @@ Keep fedora-eac-args.txt here, even after a partial change. To undo, run
 Reboot again. This removes recorded additions from tracked entries.
 Check later kernels separately. For conflicting entries, review
   sudo grubby --info=ALL
-Sandboxed launchers such as Heroic Flatpak also need Epic's standalone EAC
-helper from Epic's Flatpak section above.
 EOF
 }
 
@@ -604,31 +565,7 @@ package_inventory() {
 
 distro_pre_apply() { :; }
 
-distro_snapshots_and_update() {
-  # Set up rollback before the main upgrade, including on the first run.
-  if $SNAPSHOTS && root_btrfs; then
-    step "Setting up system snapshots"
-    need_pkgs snapper
-
-    if sudo snapper -c root get-config >/dev/null 2>&1; then
-      skip "snapper root config"
-    else
-      sudo snapper -c root create-config /
-      sudo snapper -c root set-config \
-        TIMELINE_CREATE=no NUMBER_CLEANUP=yes NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=5
-    fi
-
-    if $UPDATE; then
-      sudo snapper -c root create -c number -d pc-setup-before-upgrade
-    fi
-    need_pkgs btrfs-assistant libdnf5-plugin-actions
-    put_file /etc/dnf/libdnf5-plugins/actions.d/snapper.actions <<'EOF' || true
-# Runs once per transaction. A failed snapshot does not block dnf.
-pre_transaction:::enabled=host-only:/usr/bin/snapper -c root create -c number -d dnf-pre-transaction
-EOF
-    sudo systemctl enable --now snapper-cleanup.timer
-  fi
-
+distro_update_system() {
   if $UPDATE; then
     step "Updating the system"
     sudo dnf upgrade --refresh -y
@@ -637,9 +574,8 @@ EOF
 
 install_fedora_nvidia_driver() {
   local target_kernel
-  # 4. NVIDIA driver + CUDA runtime
   step "Installing the NVIDIA driver and CUDA runtime"
-  need_pkgs akmod-nvidia xorg-x11-drv-nvidia-cuda nvtop vulkan-tools
+  need_pkgs akmod-nvidia xorg-x11-drv-nvidia-cuda vulkan-tools
   # Keep dnf autoremove from ever taking the driver out (RPM Fusion's advice).
   sudo dnf mark user akmod-nvidia >/dev/null 2>&1 || true
 
@@ -659,7 +595,7 @@ install_fedora_nvidia_driver() {
 
 distro_install_repos_and_gpu() {
   local fed
-  if $CODECS || $STEAM || { ! $ONLY_APPS && [[ $GPU == nvidia ]]; }; then
+  if fedora_needs_rpmfusion; then
     step "Enabling RPM Fusion"
     if rpm -q rpmfusion-free-release rpmfusion-nonfree-release >/dev/null 2>&1; then
       skip "RPM Fusion repos"
@@ -699,12 +635,15 @@ distro_install_repos_and_gpu() {
       ;;
     amd)
       step "Installing AMD firmware, Mesa and Vulkan"
-      need_pkgs amd-gpu-firmware mesa-dri-drivers.x86_64 mesa-vulkan-drivers.x86_64 \
-        vulkan-tools nvtop
+      need_pkgs amd-gpu-firmware mesa-dri-drivers.x86_64 mesa-vulkan-drivers.x86_64 vulkan-tools
+      ;;
+    intel)
+      step "Installing Intel Mesa and Vulkan"
+      need_pkgs mesa-dri-drivers.x86_64 mesa-vulkan-drivers.x86_64 vulkan-tools
       ;;
     *)
       step "Graphics driver"
-      echo "No NVIDIA or AMD card found, so Fedora's Mesa driver stays as it is."
+      echo "No NVIDIA, AMD or Intel card found, so Fedora's Mesa driver stays as it is."
       ;;
   esac
 }
@@ -719,7 +658,7 @@ distro_install_codecs() {
   case $GPU in
     nvidia)
       need_pkgs libva-nvidia-driver.x86_64 vdpauinfo
-      if $GAMING; then need_pkgs libva-nvidia-driver.i686; fi
+      if $GAMING_DEPS; then need_pkgs libva-nvidia-driver.i686; fi
       ;;
     amd)
       if rpm -q "${VA_PACKAGES[@]}" >/dev/null 2>&1; then
@@ -729,12 +668,58 @@ distro_install_codecs() {
         sudo dnf install --allowerasing "${VA_PACKAGES[@]}"
       fi
       ;;
+    intel)
+      need_pkgs "${VA_PACKAGES[@]}"
+      ;;
   esac
 }
 
-distro_install_dev_and_browsers() {
-  if app_selected firefox; then need_pkgs firefox; fi
-  if app_selected chromium; then need_pkgs chromium; fi
+distro_install_gaming() {
+  if ! $GAMING_DEPS; then return 0; fi
+  step "Installing gaming dependencies and apps"
+  need_pkgs "${STEAM_GPU[@]}"
+  if $STEAM; then need_pkgs steam steam-devices; fi
+  if $LUTRIS; then
+    if rpm -q lutris >/dev/null 2>&1; then
+      skip "Lutris"
+    else
+      sudo dnf install -y --setopt=install_weak_deps=False lutris
+    fi
+  fi
+  if $PROTONPLUS; then
+    if protonplus_ok; then
+      skip "ProtonPlus"
+    else
+      need_flatpaks com.vysp3r.ProtonPlus
+    fi
+  fi
+}
+
+distro_install_apps_and_dev() {
+  if app_selected firefox; then
+    if app_ok org.mozilla.firefox firefox; then skip "Firefox"
+    elif $FLATPAK; then need_flatpaks org.mozilla.firefox
+    else need_pkgs firefox; fi
+  fi
+  if app_selected chromium; then
+    if app_ok org.chromium.Chromium chromium; then skip "Chromium"
+    elif $FLATPAK; then need_flatpaks org.chromium.Chromium
+    else need_pkgs chromium; fi
+  fi
+  if app_selected discord; then
+    if app_ok com.discordapp.Discord discord; then skip "Discord"
+    else need_flatpaks com.discordapp.Discord; fi
+  fi
+  if app_selected obs; then
+    if app_ok com.obsproject.Studio obs-studio; then skip "OBS Studio"
+    elif $FLATPAK; then need_flatpaks com.obsproject.Studio
+    else need_pkgs obs-studio; fi
+  fi
+  if app_selected vlc; then
+    if app_ok org.videolan.VLC vlc; then skip "VLC"
+    elif $FLATPAK; then need_flatpaks org.videolan.VLC
+    else need_pkgs vlc; fi
+  fi
   if $PYTHON; then need_pkgs python3 python3-pip python3-devel; fi
   if $NODE; then need_pkgs nodejs npm; fi
   if $CORE; then
@@ -744,13 +729,9 @@ distro_install_dev_and_browsers() {
     else
       sudo dnf group install -y development-tools
     fi
-    need_pkgs \
-      git git-lfs gcc-c++ clang clang-tools-extra cmake ninja-build gdb \
-      jq ripgrep fd-find htop curl wget unzip \
-      btop fastfetch compsize lm_sensors p7zip
+    need_pkgs git git-lfs gcc-c++ clang cmake ninja-build jq ripgrep fd-find curl wget unzip
     git lfs install --skip-repo >/dev/null
   fi
-  if $CONTAINERS; then need_pkgs distrobox podman; fi
   if $RUST; then
     need_pkgs curl gcc
     install_rustup_verified
@@ -796,68 +777,6 @@ repo_gpgcheck=1
 EOF
       fi
       sudo dnf install -y cursor || echo "NOTE: Cursor didn't install; get it from https://cursor.com instead."
-    fi
-  fi
-}
-
-distro_install_gaming() {
-  if $STEAM; then
-    step "Installing Steam and graphics libraries"
-    need_pkgs steam steam-devices "${STEAM_GPU[@]}"
-  fi
-  if $GAMING; then
-    step "Installing gaming tools"
-    need_pkgs \
-      gamemode.x86_64 gamemode.i686 mangohud.x86_64 mangohud.i686 gamescope \
-      goverlay lsof
-    if rpm -q lutris >/dev/null 2>&1; then
-      skip "Lutris"
-    else
-      sudo dnf install -y --setopt=install_weak_deps=False lutris
-    fi
-  fi
-  if $HEROIC || $GAMING; then
-    flathub_ready
-    if $HEROIC; then
-      need_flatpaks com.heroicgameslauncher.hgl
-      install_heroic_mangohud_layer
-    fi
-    if $GAMING; then
-      need_flatpaks net.davidotek.pupgui2 \
-        com.github.Matoking.protontricks \
-        com.dec05eba.gpu_screen_recorder
-    fi
-  fi
-  if $GAMING; then
-    install_gamemode_group_and_dlss
-  fi
-}
-
-distro_install_optional_apps() {
-  if $SUNSHINE; then
-    step "Installing Sunshine"
-    if rpm -q Sunshine >/dev/null 2>&1; then
-      skip "Sunshine"
-    else
-      sudo dnf copr enable -y lizardbyte/stable
-      sudo dnf install -y Sunshine
-    fi
-    echo "For KMS capture, check Sunshine's instructions. Setup leaves capabilities unchanged."
-    enable_sunshine
-  fi
-
-  if $LACT; then
-    step "Installing LACT"
-    if rpm -q lact >/dev/null 2>&1; then
-      skip "LACT"
-    else
-      sudo dnf copr enable -y ilyaz/LACT
-      sudo dnf install -y lact
-    fi
-    if systemctl -q is-active lactd 2>/dev/null; then
-      skip "LACT service"
-    else
-      sudo systemctl enable --now lactd
     fi
   fi
 }

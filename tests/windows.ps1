@@ -381,7 +381,7 @@ function Get-OptionalInstalls([switch]$nvidiaapp,[switch]$appsonly,[switch]$node
     }
     function Step {}
     function Test-Winget { -not $offline }
-    function Install-App($app) { if ($appsonly -or $app.Group -ne 'base') { $app.Id } }
+    function Install-App($app) { if ($appsonly -or $app.Group -ne 'gaming') { $app.Id } }
     function Install-NvidiaApp { 'NVIDIA.App' }
     function Install-Magician { 'Magician' }
     function Install-CorsairAura { 'CorsairAura' }
@@ -399,6 +399,8 @@ Assert-Equal ((Get-OptionalInstalls -appsonly -firefox) -join ',') 'Mozilla.Fire
 Assert-Equal ((Get-OptionalInstalls -appsonly -magician) -join ',') 'Magician'
 Assert-Equal ((Get-OptionalInstalls -appsonly -armoury) -join ',') 'Asus.ArmouryCrate,CorsairAura'
 Assert-Equal (@(Get-OptionalInstalls -appsonly) -contains 'Valve.Steam') $true
+Assert-Equal (@(Get-OptionalInstalls -appsonly -gaming) -contains 'Valve.Steam') $true
+Assert-Equal (@(Get-OptionalInstalls -appsonly -gaming) -contains 'Blizzard.BattleNet') $false
 Assert-Equal (@(Get-OptionalInstalls -gaming) -contains 'Logitech.GHUB') $false
 Assert-Equal ((Get-OptionalInstalls -firefox) -join ',') 'Mozilla.Firefox'
 Assert-Equal ((Get-OptionalInstalls -chrome) -join ',') 'Google.Chrome'
@@ -614,7 +616,7 @@ Test-MaintenancePreflight
 
 function Test-Maintenance {
     $selected = Resolve-SetupScope '-appsonly -chrome'
-    Assert-Equal $selected.SkipBase $true
+    Assert-Equal $selected.SkipGaming $true
     Assert-Equal $selected.SkipApps $false
     Assert-Equal $selected.SkipUpdates $true
     Assert-Equal $selected.SkipDrivers $true
@@ -1029,7 +1031,7 @@ function Test-ResumeLifecycle {
     try {
         [IO.File]::WriteAllText($localFile,'{"profile":"workstation","applications":{"firefox":true,"cursor":false},"gamingTweaks":true}')
         $SetupOptions = & $optionsBlock -config $localName -norestart
-        Assert-Equal ($SetupOptions -match '-steam') $true
+        Assert-Equal ($SetupOptions -match '-gaming') $true
         Assert-Equal ($SetupOptions -match '-nocursor') $true
         Assert-Equal ((Get-ResumeArguments) -match '-nocursor') $true
         Assert-Equal ($SetupOptions -match '-config') $false
@@ -1447,7 +1449,7 @@ function Test-NetworkAndExtractor {
     $available = $false
     Assert-Equal (Get-NvidiaExtractor) $null
     $noapps = $false
-    $nosevenzip = $true
+    $sevenzip = $false
     Assert-Equal (Get-NvidiaExtractor) $null
     $available = $true
     Assert-Equal ((Get-NvidiaExtractor) -like '*7z.exe') $true
