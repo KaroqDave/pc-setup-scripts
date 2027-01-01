@@ -6,17 +6,15 @@ windows/downloads/
 windows/asus-drivers.txt
 
 # Local rollback record for the optional Fedora boot changes
-fedora/fedora-eac-args.txt
+linux/fedora-eac-args.txt
 
-# Local diagnostics can contain details of the machine
+# Local diagnostics and generated guides can contain details of the machine
 windows/windows-diagnostics-*.zip
-fedora/fedora-diagnostics-*.tar.gz
-cachyos/cachyos-diagnostics-*.tar.gz
+linux/*-diagnostics-*.tar.gz
+linux/*-setup-guide.txt
 
 # Local profiles and settings rollback
 windows/*.json
 windows/backups/
-fedora/*.json
-cachyos/*.json
-fedora/fedora-x3d-files.txt
-cachyos/cachyos-x3d-files.txt
+linux/*.json
+linux/*-x3d-files.txt

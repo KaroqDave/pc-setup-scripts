@@ -24,19 +24,18 @@ review replies, issues, code, comments and docs.
 
 ## What this repo is
 
-Setup scripts for a fresh PC install, one folder per system:
+Setup scripts for a fresh PC install, one folder for Linux and one for Windows:
 
-| Folder | System | Script |
+| Folder | Systems | Script |
 |---|---|---|
-| `fedora/` | Fedora KDE | `fedora-setup.sh` (bash) |
-| `cachyos/` | CachyOS KDE (Arch-based) | `cachyos-setup.sh` (bash) |
+| `linux/` | Fedora KDE, CachyOS KDE, Ubuntu/Kubuntu (24.04 LTS+) | `linux-setup.sh` (bash, modular `lib/` + `distros/`) |
 | `windows/` | Windows 10/11 | `windows-setup.ps1`, started by `windows-setup.cmd` |
 
-`README.md` gives an overview of all three; each folder has its own `README.txt`.
+`README.md` gives an overview of both; each folder has its own `README.txt`.
 
 ## How the scripts work
 
-All three follow the same design. Keep it that way when you change one.
+Both platforms follow the same design. Keep it that way when you change one.
 
 - **Idempotent:** every step checks first and only does what is missing, so a
   re-run is always safe. Print `already done: ...` for skipped steps.
@@ -53,29 +52,25 @@ All three follow the same design. Keep it that way when you change one.
 - **Undo is documented:** every system file a script writes is listed in its
   guide with how to undo it. Prefer one setting per file, so deleting the file
   undoes it.
-- **Detect, don't assume:** GPU vendor from PCI ids (NVIDIA wins over AMD, so a
-  Ryzen iGPU doesn't count), two-CCD X3D CPUs by model name, bootloader and
-  firewall by what is installed.
-- **Linux scripts** run as the normal user and call `sudo` per step. They use
+- **Detect, don't assume:** OS distribution from `/etc/os-release`, GPU vendor
+  from PCI ids (NVIDIA wins over AMD, so a Ryzen iGPU doesn't count), two-CCD
+  X3D CPUs by model name, bootloader and firewall by what is installed.
+- **Linux script** runs as the normal user and calls `sudo` per step. It uses
   `set -euo pipefail`; watch out for command substitutions in assignments,
-  which end the script when they fail.
+  which end the script when they fail. Shared logic lives in
+  `linux/lib/common.sh` and distro-specific backends in `linux/distros/*.sh`.
 - **Windows script** must run in Windows PowerShell 5.1 (no PowerShell 7-only
   syntax such as `??`, `?:` or `&&`). It restarts itself as admin.
-- **Same flags everywhere:** Linux uses `--check --guide --no-update --no-dev
-  --no-gaming --no-tuning --no-snapshots --sunshine --lact`; Windows uses
-  lowercase single-dash flags (`-check -guide -noupdate -dev -all ...`). A new
-  option on one Linux script normally belongs on the other too.
+- **Consistent flags:** Linux uses `--check --guide --no-update --no-dev
+  --no-gaming --no-tuning --no-snapshots --flatpak --sunshine --lact`; Windows
+  uses lowercase single-dash flags (`-check -guide -noupdate -dev -all ...`).
 
 ## When you change a script, also update
 
 1. The header comment at the top of the script (flags and what it installs).
-2. The script's guide text (`write_guide` / the guide section of the `.ps1`).
+2. The script's guide text (`write_guide` / distro guide hooks / `.ps1` guide).
 3. The folder's `README.txt`.
 4. `README.md` (the system table, the flag table, "Files the scripts create").
-
-`fedora/fedora-setup-guide.txt` is output from the owner's real machine and is
-committed on purpose; don't edit it by hand. Regenerate it only on that system
-with `bash fedora/fedora-setup.sh --guide`.
 
 ## Style
 
@@ -84,7 +79,8 @@ with `bash fedora/fedora-setup.sh --guide`.
 - Wrap guide and README.txt text at 80 columns.
 - Comments explain *why* something is done, not what the next line does.
 - Commit subjects start with the area when it's one system, as in the history:
-  `Fedora: ...`, `Windows: ...`, `CachyOS: ...`, `README: ...`.
+  `Linux: ...`, `Fedora: ...`, `Ubuntu: ...`, `CachyOS: ...`, `Windows: ...`,
+  `README: ...`.
 
 ## Line endings
 
@@ -100,8 +96,8 @@ The Lint workflow (`.github/workflows/lint.yml`) runs on every push and before
 every release. Run the same locally:
 
 ```bash
-for f in fedora/*.sh cachyos/*.sh; do bash -n "$f"; done
-shellcheck --severity=warning fedora/*.sh cachyos/*.sh
+for f in linux/*.sh linux/lib/*.sh linux/distros/*.sh; do bash -n "$f"; done
+shellcheck --severity=warning -x linux/linux-setup.sh linux/lib/*.sh linux/distros/*.sh
 ```
 
 CI also parses `windows/windows-setup.ps1` in Windows PowerShell 5.1 (on a
@@ -111,13 +107,12 @@ Keep `shellcheck` clean; when a finding is intended, silence it with a
 
 The scripts can't be fully tested in CI (they need the real OS, GPU and sudo).
 For logic changes, exercise the code paths with stubbed commands (`pacman`,
-`rpm`, `sudo`, `systemctl` ...) on `PATH`, and ask the owner to run `--check`
-or `-check` on the real system. Never run a setup script for real in a dev
-container.
+`rpm`, `dpkg-query`, `sudo`, `systemctl` ...) on `PATH`, and ask the owner to
+run `--check` or `-check` on the real system. Never run a setup script for real
+in a dev container.
 
 ## Releases
 
 Tag `vX.Y.Z` (or Actions > Release > Run workflow). The Release workflow runs
-Lint, builds `fedora-setup-*.tar.gz`, `cachyos-setup-*.tar.gz`,
-`windows-setup-*.zip` and `SHA256SUMS.txt`, and publishes them. A new system
-folder needs its archive added there.
+Lint, builds `linux-setup-*.tar.gz`, `windows-setup-*.zip` and `SHA256SUMS.txt`,
+and publishes them.

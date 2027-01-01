@@ -5,8 +5,7 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`fedora/`](fedora/) | Fedora 44/45 KDE | NVIDIA + CUDA with kernel build and GPU checks or AMD Mesa with optional ROCm, codecs, dev tools, AI coding CLIs, gaming tools, optional LAN, X3D and Btrfs snapshots, per-entry EAC v2 setup and undo. Saved profiles, Rust toolchain and app dependency checks, disk estimates, X3D rollback, verification and diagnostics |
-| [`cachyos/`](cachyos/) | CachyOS KDE (Arch-based) | Checks what CachyOS already brings, then adds the rest: NVIDIA runtime and per-kernel module checks or AMD firmware and RADV, optional ROCm, dev tools (AUR via paru), AI coding CLIs, gaming apps, optional LAN, X3D and Btrfs snapshots, CachyOS EAC v2 checks and NVIDIA Flatpak runtime checks. Saved profiles, Rust toolchain and app dependency checks, disk estimates, X3D rollback, verification and diagnostics |
+| [`linux/`](linux/) | Fedora 44/45+ KDE, CachyOS KDE (Arch-based), Ubuntu and Kubuntu 24.04 LTS, 26.04 LTS, 26.10+ | Auto-detects the Linux distribution from `/etc/os-release`: NVIDIA + CUDA/OpenCL with kernel module and GPU runtime checks or AMD/Intel Mesa with optional ROCm, codecs, dev tools, AI coding CLIs, gaming tools, optional Flatpak + Flathub setup (avoiding Ubuntu Snap browser stubs), LAN sharing, X3D and Btrfs snapshots, EAC v2 checks (plus Fedora per-entry setup and undo). Saved profiles, Rust toolchain and app dependency checks, disk estimates, X3D rollback, verification and diagnostics |
 | [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, optional Firefox, Chrome, HWiNFO, Samsung Magician, Logitech G HUB and Armoury Crate with Corsair Aura Sync support, game runtimes, Steam, Battle.net, more launchers, tools, dev tools and gaming settings that leave graphics preferences unchanged. Saved profiles with apps-only safeguards, individual developer and monitoring tools, disk estimates, selective drivers, gaming settings backup, restart recovery and diagnostics |
 
 ## Download
@@ -16,21 +15,20 @@ Download the archive for your system and `SHA256SUMS.txt` from the
 [latest release](../../releases/latest). Older versions are on the
 [Releases](../../releases) page.
 
-- `fedora-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash fedora-setup.sh`
-- `cachyos-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash cachyos-setup.sh`
+- `linux-setup-vX.Y.Z.tar.gz`: unpack with `tar xzf`, then `bash linux-setup.sh`
 - `windows-setup-vX.Y.Z.zip`: unzip on the PC, then double-click `windows-setup.cmd`
 - `SHA256SUMS.txt`: checksums of all archives
 
 Before extracting, compare the archive's SHA-256 with its entry in
-`SHA256SUMS.txt`. For example, for v1.9.1 use
-`sha256sum fedora-setup-v1.9.1.tar.gz` on Linux or
-`Get-FileHash .\windows-setup-v1.9.1.zip -Algorithm SHA256` in PowerShell.
+`SHA256SUMS.txt`. For example, for v2.0.0 use
+`sha256sum linux-setup-v2.0.0.tar.gz` on Linux or
+`Get-FileHash .\windows-setup-v2.0.0.zip -Algorithm SHA256` in PowerShell.
 Use the actual filename you downloaded.
 
 To publish a release, select **Actions > Release > Run workflow**, choose
 the branch and enter an unused version in the form `vX.Y.Z`. Alternatively,
 tag the tested commit and push that tag. The workflow runs the checks
-before building and publishing all three archives and their checksums.
+before building and publishing both archives and their checksums.
 A matching version heading in `CHANGELOG.md` supplies the release notes.
 Otherwise GitHub generates them.
 
@@ -39,7 +37,7 @@ Otherwise GitHub generates them.
 Double-click `windows-setup.cmd` or use `--menu` on Linux for hardware details,
 a profile and optional selections. Preview before choosing Run. Commands with
 flags and automatic Windows resume skip the menu. The PowerShell script and
-Linux scripts keep their original defaults when run without arguments.
+Linux script keep their original defaults when run without arguments.
 
 | Profile | Selection |
 |---|---|
@@ -65,8 +63,9 @@ On Linux, choose **9** to edit `my-pc.json`. On Windows, choose **2** then
 
 On Linux, `--profile developer --no-cursor` keeps VS Code and skips Cursor.
 Use `--profile gaming --no-steam --no-heroic` to keep the gaming tools
-without selecting either launcher. Individual choices apply in order,
-with command-line options following saved ones. Excluding an app leaves
+without selecting either launcher. Add `--flatpak` to configure Flatpak and
+Flathub (and avoid Ubuntu's Snap browser packages). Individual choices apply in
+order, with command-line options following saved ones. Excluding an app leaves
 existing installations alone. Package managers can add dependencies.
 
 Windows gaming settings remain opt-in. Linux profiles leave ROCm off until
@@ -94,11 +93,9 @@ MSVC also need `-buildtools` unless you already have the compiler and SDK.
 ```
 
 ```bash
-bash fedora-setup.sh --export-config my-pc.json --profile gaming --x3d --browsers
-bash fedora-setup.sh --preview --profile custom
-
-bash cachyos-setup.sh --export-config my-pc.json --profile developer --rocm
-bash cachyos-setup.sh --config my-pc.json
+bash linux-setup.sh --export-config my-pc.json --profile gaming --x3d --browsers --flatpak
+bash linux-setup.sh --preview --profile custom
+bash linux-setup.sh --config my-pc.json
 ```
 
 Preview shows the selection, planned actions, skipped work and estimated
@@ -113,11 +110,12 @@ counts can change during setup. Plan for installer prompts and save your work.
 
 Use a new local JSON filename. Exports save options only and exit. On Linux
 the file contains a profile and an array of switches such as
-`{"profile":"minimal","options":["--steam","--python"]}`. Windows exports
-resolved switches without leading dashes and also accepts named selections.
-Set an app to `false` under `applications` to exclude it from a group.
-For example, `{"profile":"developer","applications":{"cursor":false}}`
-keeps the other developer tools. Use `-cursor` to override that exclusion.
+`{"profile":"minimal","options":["--steam","--python"]}` and works across
+Fedora, CachyOS and Ubuntu/Kubuntu. Windows exports resolved switches without
+leading dashes and also accepts named selections. Set an app to `false` under
+`applications` to exclude it from a group. For example,
+`{"profile":"developer","applications":{"cursor":false}}` keeps the other
+developer tools. Use `-cursor` to override that exclusion.
 
 ```json
 {
@@ -133,7 +131,7 @@ keeps the other developer tools. Use `-cursor` to override that exclusion.
 }
 ```
 
-Use the format for the target system. Commands, paths and credentials are
+Use the format for the target platform. Commands, paths and credentials are
 rejected in the file. CLI selections extend the saved choices. Windows
 checkpoints the resolved switches so edits to a config cannot change a
 pending run. Keep the setup folder until the last sign-in. On Linux rerun the
@@ -143,26 +141,26 @@ same command to continue. Use `-help` or `--help` for conflicts and recovery.
 
 The generated guide starts with your selections and relevant follow-up
 steps. Reference sections cover optional features. Review **Next steps**
-after a check or setup. On NVIDIA systems using Heroic or gaming Flatpaks,
-apps-only checks include the matching GL and GL32 runtimes. If Flathub
+after a check or setup. On NVIDIA systems using Heroic, gaming Flatpaks or
+`--flatpak`, checks include the matching GL and GL32 runtimes. If Flathub
 lags a driver update, update Flatpak runtimes and check again later.
 
-On Fedora and CachyOS, `--check --apps-only --rust` verifies the account's
-default rustup toolchain, including the compiler, Cargo, rust-analyzer,
-Clippy and rustfmt. Setup uses stable when there is no default and keeps
-a configured default. Project overrides do not change the setup target.
+On Linux, `--check --apps-only --rust` verifies the account's default rustup
+toolchain, including the compiler, Cargo, rust-analyzer, Clippy and rustfmt.
+Setup uses stable when there is no default and keeps a configured default.
+Project overrides do not change the setup target.
 
 After reboot, use the verification command printed at the end of setup or
 saved in the guide. It includes your selection flags. On Linux, NVIDIA
 module checks compare the on-disk version with the installed driver. Resolve
 mismatches before booting an affected kernel.
 
-On Fedora and CachyOS, `--health` checks each NVIDIA card’s PCI binding,
-the loaded module, installed libraries and `nvidia-smi`. It also reports
-DRM modesetting and available VRAM and temperature readings. The scripts
-ignore NVIDIA devices assigned to `vfio-pci`. Recognized legacy hardware or
-driver packages stop automatic graphics setup for manual branch selection.
-The generated guides include a per-game Steam option for hybrid laptops.
+On Linux, `--health` checks each NVIDIA card's PCI binding, the loaded module,
+installed libraries and `nvidia-smi`. It also reports DRM modesetting and
+available VRAM and temperature readings. The script ignores NVIDIA devices
+assigned to `vfio-pci`. Recognized legacy hardware or driver packages stop
+automatic graphics setup for manual branch selection. The generated guide
+includes a per-game Steam option for hybrid laptops.
 
 Setup and check return zero when the selected steps are complete. A reboot
 notice alone is fine. Missing items, pending Windows updates, failed checks,
@@ -170,10 +168,11 @@ manual steps or errors produce a nonzero exit code. Guide mode returns zero
 when the file was written successfully.
 
 On Linux, use `--lan=192.168.1.0/24` with **your own trusted private IPv4
-subnet** to add sharing rules. Omit it on public networks. Steam sharing rules are added only when Steam is selected.
-The scripts keep existing individual exceptions. Review older rules with
-`sudo ufw status numbered` or `firewall-cmd --list-all`. Sunshine KMS capture
-may require manual setup. Neither script grants it extra capabilities.
+subnet** to add sharing rules. Omit it on public networks. Steam sharing rules
+are added only when Steam is selected. The script keeps existing individual
+exceptions. Review older rules with `sudo ufw status numbered` or
+`firewall-cmd --list-all`. Sunshine KMS capture may require manual setup. Setup
+never grants it extra capabilities.
 
 The scripts check downloaded vendor installer scripts against pinned SHA-256
 hashes. If a vendor changes a script, setup skips it or stops. Use an updated
@@ -212,9 +211,10 @@ before sharing and delete the archive when finished.
 ## Linux defaults and Easy Anti-Cheat Linux v2
 
 Normal setup leaves the distro's network, memory, audio, controller, shader
-cache, package manager and disk maintenance settings alone. Snapper and
-GameMode X3D switching require explicit flags. Older overrides stay in place.
-Save your previous guide before running a new version if you want to undo them.
+cache, package manager and disk maintenance settings alone. Snapper, Flatpak
+setup and GameMode X3D switching require explicit flags. Older overrides stay
+in place. Save your previous guide before running a new version if you want to
+undo them.
 
 **Fedora** follows [Epic's Fedora instructions](https://www.easy.ac/support/articles#linux-setup)
 for games such as Fortnite. Use these commands separately from normal setup.
@@ -222,42 +222,47 @@ Enable Secure Boot with trusted keys, TPM 2.0 (AMD fTPM) and IOMMU (AMD-Vi).
 Keep disk recovery keys handy. Run the check first on a standard Fedora kernel.
 
 ```bash
-bash fedora/fedora-setup.sh --check --eac
-bash fedora/fedora-setup.sh --eac
+bash linux/linux-setup.sh --check --eac
+bash linux/linux-setup.sh --eac
 # Reboot manually, then repeat the check.
 ```
 
 The prompt lists missing arguments for each current boot entry.
-Setup leaves persistent boot defaults alone. Check again after kernel changes. Epic specifies `lockdown=integrity`, `iommu.passthrough=0`,
-`intel_iommu=on` (including on AMD) and `sysctl.kernel.kexec_load_disabled=1`.
-These can affect unsigned drivers, hibernation, hardware utilities, passthrough
-and crash dumps. Conflicting entries stop setup. Keep `fedora-eac-args.txt`
-beside the script. To remove the recorded additions, run
-`bash fedora/fedora-setup.sh --undo-eac` and reboot. If any recorded boot entry is missing, undo stops and keeps the file.
-Review `sudo grubby --info=ALL` before retrying. Check newer kernels
-separately. For v1.6.2 records, also review `/etc/kernel/cmdline`,
-`/etc/default/grub` and GRUB kernelopts for inherited options.
-A local check can flag conflicting options or unreadable security settings.
-Epic decides whether a game can start.
+Setup leaves persistent boot defaults alone. Check again after kernel changes.
+Epic specifies `lockdown=integrity`, `iommu.passthrough=0`, `intel_iommu=on`
+(including on AMD) and `sysctl.kernel.kexec_load_disabled=1`. These can affect
+unsigned drivers, hibernation, hardware utilities, passthrough and crash dumps.
+Conflicting entries stop setup. Keep `fedora-eac-args.txt` beside the script.
+To remove the recorded additions on Fedora, run
+`bash linux/linux-setup.sh --undo-eac` and reboot. If any recorded boot entry
+is missing, undo stops and keeps the file. Review `sudo grubby --info=ALL`
+before retrying. Check newer kernels separately.
 
 **CachyOS** has a [dedicated signed EAC kernel and boot entry](https://wiki.cachyos.org/configuration/easy_anti_cheat/).
-Run `bash cachyos/cachyos-setup.sh --check --eac` for basic checks. Follow the
+Run `bash linux/linux-setup.sh --check --eac` for basic checks. Follow the
 wiki's motherboard instructions before using `sudo eac-setup`. Boot into CachyOS
 EAC and use `sudo eac-status` for the full check. Setup never enrolls keys for EAC.
 
+**Ubuntu and Kubuntu** run a read-only prerequisite check with
+`bash linux/linux-setup.sh --check --eac` (Secure Boot, TPM 2.0, IOMMU, module
+taint and BPF LSM). Setup leaves Ubuntu GRUB boot defaults alone.
+
 For sandboxed launchers such as Heroic Flatpak, follow Epic's **Flatpak**
-section to install its standalone helper separately. The scripts do not run
+section to install its standalone helper separately. Setup does not run
 that download as root. Neither local checks nor the Steam runtime guarantee
 game access. Epic checks the boot chain, keys and loaded modules.
 
-## Fedora
+## Linux
 
-Run as your normal user, not root (it asks for your sudo password).
+Run as your normal user, not root (it asks for your sudo password). Keep `lib/`
+and `distros/` in the same folder as `linux-setup.sh`. The script detects
+Fedora, CachyOS or Ubuntu/Kubuntu (24.04 LTS, 26.04 LTS, 26.10+) automatically.
 
 ```bash
-bash fedora/fedora-setup.sh --check              # look only
-bash fedora/fedora-setup.sh                      # set up
-bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
+bash linux/linux-setup.sh --check                       # look only
+bash linux/linux-setup.sh                               # set up
+bash linux/linux-setup.sh --no-gaming --lact            # skip gaming, add LACT
+bash linux/linux-setup.sh --profile gaming --flatpak    # gaming + Flatpak/Flathub
 ```
 
 | Flag | What it does |
@@ -274,90 +279,46 @@ bash fedora/fedora-setup.sh --no-gaming --lact   # skip gaming, add LACT
 | `--no-steam`, `--no-heroic`, `--no-gaming-tools`, `--no-firefox`, `--no-chromium` | Omit launchers, gaming utilities or browsers |
 | `--no-dev-core`, `--no-python`, `--no-node`, `--no-rust`, `--no-containers`, `--no-rocm` | Omit development groups |
 | `--no-vscode`, `--no-cursor`, `--no-claude`, `--no-opencode`, `--no-codex` | Omit individual editors or AI tools |
+| `--flatpak`, `--no-flatpak` | Set up Flatpak and Flathub, add software store integration on Ubuntu/Kubuntu, check NVIDIA Flatpak runtimes and prefer Flathub over Ubuntu Snap browsers |
 | `--undo-x3d` | Remove recorded, unchanged X3D files. Reboot afterward |
 | `--diagnostics` | Save a local report for the current selection |
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
-| `--no-update` | Skip the full `dnf upgrade` at the start |
+| `--no-update` | Skip the full `dnf upgrade`, `pacman -Syu` or `apt full-upgrade` at the start |
 | `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
-| `--no-gaming` | Skip gaming: 32-bit Mesa, Steam, GameMode, X3D helper, MangoHud, gamescope, Lutris, Heroic, ProtonUp-Qt, dlss-swapper (NVIDIA) |
+| `--no-gaming` | Skip gaming: 32-bit drivers, Steam, GameMode, X3D helper, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) |
 | `--x3d` | Enable GameMode cache switching on supported two-CCD Ryzen X3D CPUs. Requires gaming and adds a passwordless sudo rule limited to two mode changes |
-| `--snapshots` | Create a Btrfs root snapshot before the main upgrade and configure the dnf hook |
+| `--snapshots` | Snapshot Btrfs root before upgrading and configure package transaction hooks (`libdnf5-plugin-actions` on Fedora, `snap-pac` on CachyOS, `apt` pre-invoke on Ubuntu) |
 | `--no-tuning`, `--no-snapshots` | Compatibility flags. `--no-tuning` also rejects `--lan` |
 | `--check --eac` | Only check EAC Linux v2 prerequisites, without sudo |
-| `--eac`, `--undo-eac` | Standalone commands to add or undo Epic's Fedora boot arguments with confirmation |
-| `--lan=CIDR` | Allow and check KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall and Python 3 |
+| `--eac`, `--undo-eac` | Fedora: add or undo Epic's boot arguments with confirmation. CachyOS and Ubuntu: `--eac` runs the read-only prerequisite check |
+| `--lan=CIDR` | Allow and check KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall (`firewalld` or `ufw`) and Python 3 |
 | `--sunshine` | Install Sunshine for Moonlight and check the user service |
 | `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
 
-LAN sharing, Sunshine and LACT are optional. The script finds
-the graphics card itself (NVIDIA wins over a Ryzen iGPU) and only sets up the
-x3d-mode helper with `--x3d` on a two-CCD Ryzen X3D. On an RX 9070 XT, the
-report checks the card's own amdgpu binding. The guide includes a Steam launch
-option for games that pick the integrated GPU. See `fedora/README.txt`.
-The tracked guide is an example. Releases omit it. Run `--guide` to generate
-one using the installed hardware.
+### Distribution notes
 
-## CachyOS
+- **Fedora (44/45+):** Enables RPM Fusion when needed, builds NVIDIA `akmod`
+  modules (creating and queuing a MOK Secure Boot key if Secure Boot is on) or
+  installs AMD Mesa with `mesa-va-drivers-freeworld`, installs Sunshine and LACT
+  via COPR, and configures Snapper via `libdnf5-plugin-actions`.
+- **CachyOS:** Keeps CachyOS's kernel, zram and `cachyos-settings` intact.
+  Verifies an NVIDIA module for every installed kernel (prebuilt or DKMS),
+  installs `amd-ucode` on AMD CPUs, prefers CachyOS repositories with AUR
+  fallback through `paru` (using an isolated `.aur-*` cache), and uses
+  `snap-pac` for Btrfs snapshots.
+- **Ubuntu and Kubuntu (24.04 LTS, 26.04 LTS, 26.10+):** Enables `universe`,
+  `multiverse` and `i386` multiarch (for Steam and gaming), uses
+  `ubuntu-drivers` for NVIDIA or Mesa RADV/ANV for AMD and Intel, installs
+  `amd64-microcode` on AMD CPUs, and installs `steam-installer` as a native
+  `.deb`. Avoids Canonical's transitional Snap browser packages: `--firefox`
+  uses Mozilla's official `.deb` APT repository by default (or Flathub with
+  `--flatpak`), `--chromium` uses Flathub when Ubuntu only offers a Snap stub,
+  and `--flatpak` configures Flatpak + Flathub along with the KDE Discover or
+  GNOME Software Flatpak plugin.
 
-Run as your normal user, not root (it asks for your sudo password). The flags
-are the same as on Fedora.
-
-```bash
-bash cachyos/cachyos-setup.sh --check              # look only
-bash cachyos/cachyos-setup.sh                      # set up
-bash cachyos/cachyos-setup.sh --no-gaming --lact   # skip gaming, add LACT
-```
-
-| Flag | What it does |
-|---|---|
-| `--version` | Print the release version without running setup |
-| `--help`, `--menu`, `--health` | Show usage, edit and manage profiles or check NVIDIA hardware |
-| `--preview`, `--profile NAME` | Plan without sudo or select a profile |
-| `--config FILE`, `--export-config FILE` | Load or save a local JSON selection with Python 3 |
-| `--drivers-only`, `--apps-only` | Driver stack alone or selected apps without a full upgrade. Includes Steam dependencies and relevant NVIDIA Flatpak runtime checks |
-| `--dev-core`, `--python`, `--node`, `--rust`, `--editors`, `--ai-tools`, `--containers` | Choose development groups individually. Rust checks the default toolchain and its components |
-| `--rocm`, `--steam`, `--heroic`, `--browsers` | AMD compute, Steam, Heroic or Firefox and Chromium |
-| `--vscode`, `--cursor`, `--claude`, `--opencode`, `--codex` | Select individual editors and AI tools |
-| `--firefox`, `--chromium`, `--gaming-tools` | Select either browser or the gaming utilities separately |
-| `--no-steam`, `--no-heroic`, `--no-gaming-tools`, `--no-firefox`, `--no-chromium` | Omit launchers, gaming utilities or browsers |
-| `--no-dev-core`, `--no-python`, `--no-node`, `--no-rust`, `--no-containers`, `--no-rocm` | Omit development groups |
-| `--no-vscode`, `--no-cursor`, `--no-claude`, `--no-opencode`, `--no-codex` | Omit individual editors or AI tools |
-| `--undo-x3d` | Remove recorded, unchanged X3D files. Reboot afterward |
-| `--diagnostics` | Save a local report for the current selection |
-| `--check` | Show what is installed and active, change nothing (no sudo needed) |
-| `--guide` | Only write the guide (no sudo needed) |
-| `--no-update` | Skip the full `pacman -Syu` at the start |
-| `--no-dev` | Skip AMD ROCm and dev tools: compilers, Git, GitHub CLI, Python with uv, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI, Distrobox |
-| `--no-gaming` | Skip gaming: 32-bit drivers, Steam, Proton-CachyOS, GameMode, X3D helper, MangoHud, gamescope, Lutris, GOverlay, Heroic, ProtonUp-Qt, Protontricks, GPU Screen Recorder, dlss-swapper (NVIDIA) |
-| `--x3d` | Enable GameMode cache switching on supported two-CCD Ryzen X3D CPUs. Requires gaming and adds a passwordless sudo rule limited to two mode changes |
-| `--snapshots` | Snapshot Btrfs root before upgrading if Snapper is present. Otherwise ask before an uncovered upgrade. Install snap-pac for later transactions |
-| `--no-tuning`, `--no-snapshots` | Compatibility flags. `--no-tuning` also rejects `--lan` |
-| `--check --eac` | Only check EAC Linux v2 prerequisites, without sudo |
-| `--eac` | Same read-only check as `--check --eac`. See the CachyOS wiki for setup |
-| `--lan=CIDR` | Allow and check KDE Connect, mDNS and selected Steam or Sunshine ports from a trusted private subnet. Requires an active supported firewall and Python 3 |
-| `--sunshine` | Install Sunshine for Moonlight and check the user service |
-| `--lact` | Also install LACT (GPU fan curves, power limit, clocks) |
-
-What is different from Fedora:
-
-- **CachyOS does a lot already.** Its kernel, zram, sysctl and I/O settings
-  (`cachyos-settings`) stay as they are. Review the pacman update prompt.
-- **Packages:** from CachyOS's repos first. VS Code and Cursor come from the
-  AUR through paru if the repos lack them; Heroic, ProtonUp-Qt, Protontricks and
-  GPU Screen Recorder from Flathub. A package no repo has is reported and
-  skipped instead of stopping the run.
-- **AMD** processors get microcode. The RX 9070 XT check verifies the card's
-  own driver binding, even with Ryzen integrated graphics. On a 9950X3D,
-  `--x3d` enables GameMode switching when the X3D driver is active.
-- **NVIDIA:** every installed kernel (for example `linux-cachyos` and
-  `linux-cachyos-lts`) gets its module, so the second kernel in the boot menu
-  has a driver. The dedicated EAC kernel uses distro-signed modules from `eac-setup`.
-- **Snapshots** use snap-pac with `--snapshots`. Setup leaves the boot menu alone.
-- **Firewall** uses ufw or the active firewalld setup. Sharing needs `--lan`.
-
-Details: `cachyos/README.txt`; the full guide (`cachyos-setup-guide.txt`) is
-written on the first run.
+Details: `linux/README.txt`; the full guide (`<distro>-setup-guide.txt`) is
+written on the first run or with `--guide`.
 
 ## Windows
 
@@ -489,7 +450,7 @@ and a normal run installs only what is missing or outdated. On dual-CCD Ryzen
 X3D systems, check the optimizer service and Xbox Game Bar rows after reboot.
 The report also shows Samsung 990 PRO firmware revisions. Setup leaves SSD
 firmware alone. Use Samsung Magician itself for app updates.
-`-dev` is roughly the Windows side of the Fedora dev setup; WSL is left out on
+`-dev` is roughly the Windows side of the Linux dev setup; WSL is left out on
 purpose (see the guide). Details: `windows/README.txt`; the full guide
 (`windows-setup-guide.txt`) is written on the first run.
 
@@ -593,16 +554,17 @@ without this file display `development`. Diagnostics describe the requested
 plan and effective app and system settings. They omit the config filename
 and filter private IPv4 and MAC addresses. Check the contents before sharing.
 
-All three can export local JSON files of selections. **M** manages these
+Both platforms can export local JSON files of selections. **M** manages these
 files in the setup folder. Use a new filename for each export. Linux checks
-the 16 KiB limit before creating a profile. Windows keeps resume data separate. Windows preserves
-app exclusions across exports and restarts. On Linux, a saved
+the 16 KiB limit before creating a profile. Windows keeps resume data separate.
+Windows preserves app exclusions across exports and restarts. On Linux, a saved
 `--x3d` selection still requires gaming tools. Preview it with
 `--preview --config my-pc.json` before applying it. Keep the Windows
 `backups/gaming-settings.json` for `-undotweaks` and the Linux
-`fedora-x3d-files.txt` or `cachyos-x3d-files.txt` for `--undo-x3d`.
-A successful restore removes its record. Edited X3D files require manual
-review. Fedora's EAC rollback is separate.
+`<distro>-x3d-files.txt` (`fedora-x3d-files.txt`, `cachyos-x3d-files.txt` or
+`ubuntu-x3d-files.txt`) for `--undo-x3d`. A successful restore removes its
+record. Edited X3D files require manual review. Fedora's EAC rollback is
+separate.
 
 The scripts keep their files in their own folders. Windows also uses a temporary
 `PC-Setup-Resume-*` task in Task Scheduler through updates, drivers and apps. Setup removes
@@ -612,13 +574,10 @@ old path and delete that folder's `windows-setup-resume.json`.
 
 | Script | Files |
 |---|---|
-| Fedora | `fedora-diagnostics-*.tar.gz` optional local report<br>`fedora-setup-guide.txt`: GPU selection, EAC v2 instructions and the `--check` report. `fedora-eac-args.txt` records hashed entry IDs and additions retained until verified EAC rollback |
-| CachyOS | `cachyos-diagnostics-*.tar.gz` optional local report<br>`cachyos-setup-guide.txt` with GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report. The guide preserves verification flags. Temporary `.aur-*` cache during AUR builds |
+| Linux | `<distro>-diagnostics-*.tar.gz` optional local report<br>`<distro>-setup-guide.txt`: GPU selection, EAC v2 instructions, snapshot coverage and the `--check` report with preserved verification flags<br>`<distro>-x3d-files.txt`: unchanged files recorded by `--x3d` for `--undo-x3d`<br>`fedora-eac-args.txt`: hashed Fedora entry IDs and boot additions retained until verified `--undo-eac` rollback<br>`.installer-*` and `.aur-*` (CachyOS): temporary downloads and AUR build caches removed after use |
 | Windows | `windows-diagnostics-*.zip` optional local report<br>`windows-setup-guide.txt`: the guide with browser and G HUB instructions and the `-check` report<br>`windows-setup.log`: log across update restarts, including skipped display offers<br>`windows-setup-resume.json`: run timing, pending installer, action totals, separate download and install counts, driver checkpoints, NVIDIA adapter ID, adapter versions, prior Adrenalin state, Bluetooth recovery attempt, task identity and WinGet restart history<br>`asus-drivers.txt`: verified ASUS package hashes, hardware IDs and versions<br>`downloads\`: temporary installers, including the NVIDIA App, Samsung Magician and the Corsair Aura Sync plugin. Cleanup preserves files for installers that may still be running |
 
 The diagnostics can include NVIDIA device IDs and driver events. Review them before sharing.
-
-Both Linux scripts remove temporary `.installer-*` files after use.
 
 Outside their folders they only change what they are meant to set up: system
 settings, installed apps and drivers. CachyOS gives paru or yay a temporary cache in
@@ -628,7 +587,7 @@ The Windows script needs about 3 GB free in its folder during a run (the NVIDIA
 driver package is unpacked there). Use a local folder so the same path will be
 available at sign-in.
 The guides are refreshed at the end of every run, or on demand with `--guide`
-(Fedora, CachyOS) and `-guide` (Windows).
+(Linux) and `-guide` (Windows).
 
 ## Checks
 

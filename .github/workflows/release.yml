@@ -1,6 +1,6 @@
 # Builds the download archives and publishes a GitHub release for every
 # version tag. To release, either:
-#   git tag v1.9.0 && git push origin v1.9.0
+#   git tag v2.0.0 && git push origin v2.0.0
 # or, from any browser/the GitHub app: Actions > Release > Run workflow, enter
 # the version. That tags the latest commit on the chosen branch and releases it.
 name: Release
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, e.g. v1.9.0'
+        description: 'Version to release, e.g. v2.0.0'
         required: true
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
             v="$GITHUB_REF_NAME"
           fi
           if ! [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Version must look like v1.9.0" >&2; exit 1
+            echo "Version must look like v2.0.0" >&2; exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$v" >/dev/null 2>&1; then
@@ -59,14 +59,13 @@ jobs:
           v="$VERSION"
           mkdir -p dist
 
-          # Fedora and CachyOS: tar.gz keeps the executable bit of the scripts.
-          for os in fedora cachyos; do
-            # The tracked Fedora guide is a hardware-specific example.
-            mkdir "dist/$os-setup-$v"
-            cp "$os/$os-setup.sh" "$os/README.txt" "dist/$os-setup-$v/"
-            echo "$v" > "dist/$os-setup-$v/VERSION.txt"
-            tar -C dist -czf "dist/$os-setup-$v.tar.gz" "$os-setup-$v"
-          done
+          # Linux (Fedora, CachyOS, Ubuntu/Kubuntu): tar.gz keeps executable bits.
+          mkdir -p "dist/linux-setup-$v/lib" "dist/linux-setup-$v/distros"
+          cp linux/linux-setup.sh linux/README.txt "dist/linux-setup-$v/"
+          cp linux/lib/*.sh "dist/linux-setup-$v/lib/"
+          cp linux/distros/*.sh "dist/linux-setup-$v/distros/"
+          echo "$v" > "dist/linux-setup-$v/VERSION.txt"
+          tar -C dist -czf "dist/linux-setup-$v.tar.gz" "linux-setup-$v"
 
           # Windows: zip, the format Windows opens without extra tools.
           mkdir "dist/windows-setup-$v"
@@ -81,7 +80,7 @@ jobs:
           fi
 
           (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
-          rm -rf "dist/fedora-setup-$v" "dist/cachyos-setup-$v" "dist/windows-setup-$v"
+          rm -rf "dist/linux-setup-$v" "dist/windows-setup-$v"
           ls -l dist
 
       - name: Verify checksums and test extracted downloads

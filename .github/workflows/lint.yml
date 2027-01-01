@@ -20,10 +20,10 @@ jobs:
       - name: Shell scripts (bash syntax and shellcheck)
         run: |
           set -euo pipefail
-          for f in fedora/*.sh cachyos/*.sh; do bash -n "$f"; done
+          for f in linux/*.sh linux/lib/*.sh linux/distros/*.sh tests/linux.sh tests/release.sh; do bash -n "$f"; done
           shellcheck --version | sed -n 2p
           # Warnings and errors fail the run; style notes don't.
-          shellcheck --severity=warning fedora/*.sh cachyos/*.sh tests/linux.sh
+          shellcheck --severity=warning -x linux/linux-setup.sh linux/lib/*.sh linux/distros/*.sh tests/linux.sh tests/release.sh
 
       - name: Linux behavior checks
         run: bash tests/linux.sh
@@ -42,7 +42,7 @@ jobs:
         run: |
           bad=0
           # bash stops at the first line ending in CR ($'\r': command not found).
-          if grep -lU $'\r' fedora/*.sh cachyos/*.sh; then
+          if grep -lU $'\r' linux/*.sh linux/lib/*.sh linux/distros/*.sh tests/*.sh; then
             echo "::error::Linux scripts with CRLF line endings (listed above)"; bad=1
           fi
           # cmd.exe and PowerShell 5.1 need CRLF.

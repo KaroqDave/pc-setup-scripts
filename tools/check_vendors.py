@@ -16,14 +16,21 @@ def inventory():
     win = (ROOT / 'windows/windows-setup.ps1').read_text()
     urls = dict(re.findall(r"^\$(\w+) = '(https://[^']+)'", win, re.M))
     pins = {}
-    for system in ('fedora', 'cachyos'):
-        script = (ROOT / system / f'{system}-setup.sh').read_text()
+    linux_pins = 0
+    for path in sorted((ROOT / 'linux').rglob('*.sh')):
+        script = path.read_text()
+        count = script.count('verified_installer https:')
+        if not count:
+            continue
         entries = re.findall(r'verified_installer (https://\S+)\s*\\\s+([a-f0-9]{64})\b', script)
-        if not entries or len(entries) != script.count('verified_installer https:'):
-            raise ValueError(f'Check the installer declarations in {system}')
+        if len(entries) != count:
+            raise ValueError(f'Check the installer declarations in {path.relative_to(ROOT)}')
         for url, digest in entries:
+            linux_pins += 1
             if pins.setdefault(url, digest) != digest:
                 raise ValueError(f'Conflicting hashes for {url}')
+    if linux_pins < 4:
+        raise ValueError('Check the Linux installer declarations')
     aura = win.split('$CorsairAura = @{', 1)[1].split('}', 1)[0]
     plugin = re.search(r"Url = '([^']+)'", aura)[1]
     pins[plugin] = re.search(r"Sha256 = '([A-F0-9]{64})'", aura)[1].lower()
