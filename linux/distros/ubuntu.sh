@@ -227,7 +227,11 @@ kmod_for_newest() {
 kmod_is_open() { [[ "$(modinfo -F license nvidia 2>/dev/null)" == *MIT* ]]; }
 
 needs_flatpak_gl() {
-  [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS && { $FLATPAK || $PROTONPLUS || app_selected discord; }
+  [[ $GPU == nvidia ]] && ! $ONLY_DRIVERS || return 1
+  if $FLATPAK || $PROTONPLUS || app_selected discord; then return 0; fi
+  if app_selected chromium && have flatpak && flatpak info org.chromium.Chromium >/dev/null 2>&1; then return 0; fi
+  if ! $ONLY_APPS && flatpak_apps; then return 0; fi
+  return 1
 }
 
 # Software center integration for --flatpak on Ubuntu and Kubuntu ----------
@@ -384,10 +388,10 @@ eac_change() {
   cmdline="$(cat /proc/cmdline 2>/dev/null || true)"
   grub_args="$(ubuntu_grub_cmdline | tr '\n' ' ')"
   eac_options "$cmdline" || die "Conflicting options in /proc/cmdline. Boot settings left alone."
+  eac_options "$grub_args" || die "Conflicting options in /etc/default/grub. Boot settings left alone."
+  # Only add arguments that are not already present in GRUB config (prevents
+  # duplicates when GRUB was edited before rebooting).
   add_args=("${EAC_MISSING[@]}")
-  if [[ -n $grub_args ]]; then
-    eac_options "$grub_args" || die "Conflicting options in /etc/default/grub. Boot settings left alone."
-  fi
 
   if [[ -r /sys/kernel/security/lsm ]] && ! grep -qw bpf /sys/kernel/security/lsm; then
     lsm_cur="$(tr -d '[:space:]' < /sys/kernel/security/lsm)"
@@ -414,7 +418,7 @@ eac_change() {
     exit 1
   fi
 
-  put_file "$UBUNTU_EAC_CFG" 0644 <<EOF || true
+  put_file "$UBUNTU_EAC_CFG" 0644 <<EOF
 # Added by linux-setup.sh --eac (remove with --undo-eac)
 GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT ${add_args[*]}"
 EOF
@@ -697,9 +701,10 @@ install_ubuntu_nvidia_driver() {
     need_pkgs ubuntu-drivers-common
     # Prefer the newest desktop open kernel module driver for Turing+ cards,
     # falling back to the newest desktop proprietary driver (never -server).
-    rec="$(ubuntu-drivers list 2>/dev/null | grep -E '^nvidia-driver-[0-9]+-open$' | sort -V | tail -1 || true)"
+    # ubuntu-drivers list may append ", (kernel modules provided by ...)" text.
+    rec="$(ubuntu-drivers list 2>/dev/null | awk -F'[, ]' '{print $1}' | grep -E '^nvidia-driver-[0-9]+-open$' | sort -V | tail -1 || true)"
     if [[ -z $rec ]]; then
-      rec="$(ubuntu-drivers list 2>/dev/null | grep -E '^nvidia-driver-[0-9]+$' | sort -V | tail -1 || true)"
+      rec="$(ubuntu-drivers list 2>/dev/null | awk -F'[, ]' '{print $1}' | grep -E '^nvidia-driver-[0-9]+$' | sort -V | tail -1 || true)"
     fi
     ensure_apt_lists
     if [[ -n $rec ]]; then

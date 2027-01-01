@@ -2525,9 +2525,13 @@ In this order, skipping everything that is already up to date:
     the rest from the ASUS support page, see section 3.
   - With -noapps, NVIDIA setup uses an existing 7-Zip or opens the
     vendor installer. Vendor downloads have timeouts and limited retries.
-  - Base apps (skip all apps with -noapps)
-      Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime, .NET 10,
-      7-Zip, Steam and Battle.net.
+  - Gaming stack (-gaming; skip with -nogaming or -noapps):
+      Visual C++ 2015-2022 (32+64-bit), DirectX legacy runtime, .NET 10
+      Desktop Runtime and Steam.
+  - Optional extra launchers and utilities (individual opt-in switches):
+      -battlenet (Battle.net), -epic (Epic Games), -ea (EA app),
+      -ubisoft (Ubisoft Connect), -gog (GOG Galaxy), -sevenzip (7-Zip),
+      -discord (Discord), -obs (OBS Studio), -vlc (VLC media player).
   - Optional browsers via WinGet (excluded from -all and -noapps)
       Use -firefox for Mozilla Firefox, -chrome for Google Chrome or both.
       Each browser handles its own updates. To choose a default, open
@@ -2547,7 +2551,7 @@ In this order, skipping everything that is already up to date:
       Settings > Apps > Installed apps. If RAM detection failed, see
       $($CorsairAura.Page)
   - App groups (combine them, or -all for all groups):
-      -gaming   Epic Games, EA app, Ubisoft Connect, GOG Galaxy
+      -gaming   Game runtimes (VC++, DirectX, .NET 10) and Steam
       -hwinfo   HWiNFO without the other tuning tools
       -tuning   MSI Afterburner + RivaTuner (its overlay), HWiNFO, CPU-Z, GPU-Z
       -riot     Valorant, League of Legends (EU servers, see the app list)
@@ -2559,7 +2563,7 @@ In this order, skipping everything that is already up to date:
       Follow Samsung's signed installer. Use the app for updates. To remove
       it, open Settings > Apps. Setup never flashes SSD firmware.
       $MagicianPage
-    For the base setup plus both tools, run windows-setup.cmd -hwinfo -magician
+    For the default setup plus both tools, run windows-setup.cmd -hwinfo -magician
   - Gaming settings, only with -tweaks, see section 8.
 
 The app list sits at the top of windows-setup.ps1. Add or remove lines

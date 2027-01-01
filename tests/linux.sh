@@ -61,7 +61,12 @@ for os in fedora cachyos ubuntu; do
         ubuntu)
           module=555.1
           nv_installed_version() { if [[ -e $tmp/nv-installed ]]; then echo 560.4; fi; }
-          ubuntu-drivers() { printf '%s\n' nvidia-driver-570-server nvidia-driver-560 nvidia-driver-570-open; }
+          ubuntu-drivers() {
+            printf '%s\n' \
+              'nvidia-driver-570-server, (kernel modules provided by linux-modules-nvidia-570-server-generic)' \
+              'nvidia-driver-560, (kernel modules provided by linux-modules-nvidia-560-generic)' \
+              'nvidia-driver-570-open, (kernel modules provided by linux-modules-nvidia-570-open-generic)'
+          }
           ensure_apt_lists() { :; }
           have() { [[ $1 == dkms ]]; }
           secure_boot_on() { return 1; }
@@ -119,7 +124,7 @@ for os in fedora cachyos ubuntu; do
         export EAC=enable
         have() { [[ $1 == update-grub ]]; }
         eac_prereqs() { export N_MISSING=0; }
-        ubuntu_grub_cmdline() { echo 'quiet splash'; }
+        ubuntu_grub_cmdline() { echo 'quiet splash lockdown=integrity'; }
         put_file() { cat > "$1"; }
         sudo() {
           if [[ $1 == update-grub ]]; then echo updated >> "$SETUP_DIR/grub-updates"; return 0; fi
@@ -133,7 +138,8 @@ for os in fedora cachyos ubuntu; do
         eval "$(declare -f eac_change | sed "s|/etc/default/grub|$SETUP_DIR/mock/grub|g;s|/proc/cmdline|$SETUP_DIR/mock/cmdline|g;s|/sys/kernel/security/lsm|$SETUP_DIR/mock/lsm|g")"
         eac_change <<< y
         [[ -f $UBUNTU_EAC_CFG && -f $EAC_STATE ]]
-        grep -q 'lockdown=integrity' "$UBUNTU_EAC_CFG"
+        if grep -q 'lockdown=integrity' "$UBUNTU_EAC_CFG"; then exit 1; fi
+        grep -q 'iommu.passthrough=0' "$UBUNTU_EAC_CFG"
         grep -q 'lsm=landlock,lockdown,yama,integrity,apparmor,bpf' "$UBUNTU_EAC_CFG"
         [[ $(wc -l < "$SETUP_DIR/grub-updates") == 1 ]]
         # Modifying the drop-in must block --undo-eac and preserve state.

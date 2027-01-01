@@ -256,11 +256,11 @@ Section 'SetupAPI-display' {
     $log = Join-Path $env:SystemRoot 'INF\setupapi.dev.log'
     $tail = (Get-Content -LiteralPath $log -Tail 60000) -join [Environment]::NewLine
     $sections = @([regex]::Split($tail,'(?m)(?=^>>>\s+\[)') | Where-Object {
-        $_ -match 'VEN_1002|4d36e968-e325-11ce-bfc1-08002be10318|amdkmd|amdwddm|Radeon|u0\d{5,}\.inf|BasicDisplay\.inf|C:\\AMD\\'
+        $_ -match 'VEN_1002|VEN_10DE|VEN_8086|4d36e968-e325-11ce-bfc1-08002be10318|amdkmd|amdwddm|Radeon|nvlddmkm|NVIDIA|igdkmd|u0\d{5,}\.inf|BasicDisplay\.inf|C:\\AMD\\'
     } | Select-Object -Last 35)
     foreach ($block in $sections) {
         $block -split '\r?\n' | Where-Object {
-            $_ -notmatch '^\s*cmd\s*:' -and $_ -match '^(>>>|<<<|!!!|!)|VEN_1002|amdkmd|amdwddm|Radeon|C:\\AMD\\|\.inf\b|Driver (Date|Version|Rank)|Signer|Problem|Error|Failure|Reboot|Restart|4d36e968-e325-11ce-bfc1-08002be10318'
+            $_ -notmatch '^\s*cmd\s*:' -and $_ -match '^(>>>|<<<|!!!|!)|VEN_1002|VEN_10DE|VEN_8086|amdkmd|amdwddm|Radeon|nvlddmkm|NVIDIA|igdkmd|C:\\AMD\\|\.inf\b|Driver (Date|Version|Rank)|Signer|Problem|Error|Failure|Reboot|Restart|4d36e968-e325-11ce-bfc1-08002be10318'
         } | Select-Object -Last 180
     }
 }

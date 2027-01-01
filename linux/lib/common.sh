@@ -753,8 +753,8 @@ Profiles and maintenance
 PROFILE_HELP
     printf 'Check the system:   bash%s\n' "$VERIFY"
     echo 'NVIDIA module versions must match the installed driver before reboot.'
-    if [[ $OS_ID == fedora ]]; then
-      echo 'EAC undo keeps its record if any recorded boot entry is missing.'
+    if [[ $OS_ID == fedora || $OS_ID == bazzite || $OS_ID == ubuntu ]]; then
+      echo 'EAC undo keeps its record if verification fails.'
     fi
     echo 'Diagnostics omit boot command lines. Review the archive before sharing.'
     printf 'Written for: %s, graphics: %s\n' "$(cpu_name)" "$GPU_LABEL"

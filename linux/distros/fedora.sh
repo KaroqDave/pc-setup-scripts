@@ -92,7 +92,7 @@ sb_key_ok()    { have mokutil && { ! secure_boot_on || mok_enrolled; }; }
 
 fedora_needs_rpmfusion() {
   $CODECS || $STEAM || { ! $FLATPAK && { app_selected obs || app_selected vlc; }; } ||
-    { ! $ONLY_APPS && [[ $GPU == nvidia ]]; }
+    { [[ $GPU == nvidia ]] && { ! $ONLY_APPS || $GAMING_DEPS; }; }
 }
 
 needs_flatpak_gl() {

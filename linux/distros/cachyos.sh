@@ -210,6 +210,10 @@ cachyos_eac_nvidia_ok() {
 }
 
 eac_check() {
+  if [[ -e /var/lib/pacman/db.lck ]]; then
+    echo "pacman is locked. Wait for the active package transaction to finish." >&2
+    exit 1
+  fi
   reset_counts
   group "Easy Anti-Cheat Linux v2 (CachyOS)"
   item "UEFI boot mode" test -d /sys/firmware/efi
@@ -235,6 +239,10 @@ eac_change() {
     echo "To remove the EAC kernel packages, run:  sudo pacman -Rns linux-cachyos-eac"
     echo "See https://wiki.cachyos.org/configuration/easy_anti_cheat/ for EFI boot entry cleanup."
     return 0
+  fi
+  if [[ -e /var/lib/pacman/db.lck ]]; then
+    echo "pacman is locked. Wait for the active package transaction to finish." >&2
+    exit 1
   fi
   reset_counts
   group "Easy Anti-Cheat Linux v2 prerequisites (CachyOS)"
@@ -310,7 +318,7 @@ distro_report_base_and_gpu() {
         fi
       done < <(kernels)
       item "CUDA and OpenCL" pkg_ok nvidia-utils opencl-nvidia
-      item "Vulkan diagnostic tools" pkg_ok vulkan-tools
+      item "Vulkan loader and tools" pkg_ok vulkan-icd-loader vulkan-tools
       item "Video acceleration (VA-API)" pkg_ok libva-nvidia-driver
       ;;
     amd)
@@ -515,7 +523,7 @@ install_cachyos_nvidia_driver() {
   local k ver owner base nv_dkms nv_pkg
   local -a kernels_list=() nv_prebuilt=()
   step "Checking the NVIDIA driver"
-  need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver vulkan-tools
+  need_pkgs nvidia-utils opencl-nvidia libva-nvidia-driver vulkan-icd-loader vulkan-tools
   mapfile -t kernels_list < <(kernels)
   (( ${#kernels_list[@]} )) || die "No installed kernel found. Check /usr/lib/modules before rebooting."
   nv_dkms="$(pacman -Qq 2>/dev/null | grep -E '^nvidia.*-dkms$' | head -n1 || true)"

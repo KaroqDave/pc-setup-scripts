@@ -4,6 +4,12 @@
 # Homebrew pre-installed in its immutable image. Setup skips image-managed
 # packages and only installs missing user-space apps (Flatpak, Homebrew, rustup).
 
+# Bazzite ships Homebrew under /home/linuxbrew/.linuxbrew/bin; add it if present
+# so non-login shells still detect brew and installed CLI dev tools.
+if [[ -d /home/linuxbrew/.linuxbrew/bin && ":$PATH:" != *":/home/linuxbrew/.linuxbrew/bin:"* ]]; then
+  export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+fi
+
 distro_title() { echo BAZZITE; }
 
 pkg_ok() {
@@ -89,16 +95,18 @@ bazzite_brew_ok() {
 
 bazzite_brew_install() {
   local pkg missing=()
+  if ! have brew; then
+    note "Homebrew (brew) not found. Enable Homebrew on Bazzite to install: $*"
+    mark_manual
+    return 0
+  fi
   for pkg in "$@"; do
     brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
   done
   if (( ${#missing[@]} == 0 )); then
     skip "Homebrew packages ($*)"
-  elif have brew; then
-    brew install "${missing[@]}"
   else
-    note "Homebrew (brew) not found. Enable Homebrew on Bazzite to install: ${missing[*]}"
-    mark_manual
+    brew install "${missing[@]}"
   fi
 }
 
