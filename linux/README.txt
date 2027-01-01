@@ -76,10 +76,14 @@ What setup intentionally leaves alone
   controller defaults are left untouched so the system stays clean.
 
 Easy Anti-Cheat Linux v2 (opt-in, separate commands)
-  bash linux-setup.sh --check --eac
-  bash linux-setup.sh --eac          (Fedora edits grubby entries; Bazzite,
-                                      CachyOS and Ubuntu run a read-only check)
-  bash linux-setup.sh --undo-eac     (Fedora only, requires fedora-eac-args.txt)
+  bash linux-setup.sh --check --eac  (all distros; runs ujust check-anticheat
+                                      on Bazzite and checks eac-setup/kernel
+                                      on CachyOS)
+  bash linux-setup.sh --eac          (Fedora: grubby per-entry; Bazzite:
+                                      rpm-ostree kargs; CachyOS: linux-cachyos-eac
+                                      + eac-setup; Ubuntu/Kubuntu: GRUB drop-in)
+  bash linux-setup.sh --undo-eac     (Fedora, Bazzite, Ubuntu: verified rollback
+                                      using <distro>-eac-args.txt)
 
 Verification, health and diagnostics
   --check        Inspect system against your selections without changes
@@ -90,5 +94,6 @@ Verification, health and diagnostics
 Files the script writes, all in this folder:
   <distro>-setup-guide.txt       guide and current --check report
   <distro>-diagnostics-*.tar.gz  optional local report from --diagnostics
-  fedora-eac-args.txt            Fedora EAC boot arg record for --undo-eac
+  <distro>-eac-args.txt          EAC boot arg record for --undo-eac (Fedora,
+                                 Bazzite, Ubuntu)
   .installer-* / .aur-*          temporary caches, removed after use

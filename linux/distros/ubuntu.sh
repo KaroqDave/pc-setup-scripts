@@ -156,7 +156,7 @@ distro_init_gpu() {
       GPU_LABEL="NVIDIA (${NVIDIA_PCI[*]})"
       branch="$(ubuntu_nvidia_branch)"
       if [[ -n $branch ]]; then
-        STEAM_GPU=("libnvidia-gl-${branch}:i386")
+        STEAM_GPU=("libnvidia-gl-${branch}:i386" libvulkan1:i386)
       else
         STEAM_GPU=("libnvidia-gl-i386-unconfigured")
       fi
@@ -164,16 +164,16 @@ distro_init_gpu() {
     amd)
       GPU_LABEL="AMD"
       if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
-      STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386)
+      STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386 libvulkan1:i386)
       ROCM_PACKAGES=(rocminfo libamdhip64-dev)
       ;;
     intel)
       GPU_LABEL="Intel"
-      STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386)
+      STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386 libvulkan1:i386)
       ;;
     *)
       GPU_LABEL="no NVIDIA, AMD or Intel graphics found"
-      STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386)
+      STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386 libvulkan1:i386)
       ;;
   esac
 }
@@ -267,12 +267,17 @@ distro_report_flatpak_extra() {
   fi
 }
 
-# Ubuntu EAC v2 (read-only prerequisite check) -----------------------------
-eac_check() {
+# Ubuntu EAC v2 (guard-railed GRUB drop-in + verified rollback) ------------
+EAC_STATE="${SETUP_DIR:-.}/ubuntu-eac-args.txt"
+UBUNTU_EAC_CFG=/etc/default/grub.d/90-pc-setup-eac.cfg
+
+ubuntu_intel_va_ok() {
+  pkg_ok intel-media-va-driver-non-free || pkg_ok intel-media-va-driver
+}
+
+eac_prereqs() {
   local taint
-  reset_counts
-  group "Easy Anti-Cheat Linux v2 (current boot)"
-  item "Secure Boot enabled" secure_boot_on
+  item "Secure Boot enabled" eac_secure_boot_ok
   item "TPM 2.0 (AMD fTPM or Intel PTT)" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU (AMD-Vi or VT-d)" compgen -G '/sys/class/iommu/*'
   taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
@@ -282,17 +287,148 @@ eac_check() {
     absent "Cannot rule out unsigned modules. Check drivers before lockdown."
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
-    item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
+    if grep -qw bpf /sys/kernel/security/lsm; then
+      pass "BPF LSM active"
+    elif [[ $MODE == check ]]; then
+      absent "BPF LSM active"
+    else
+      row INFO "BPF LSM not yet active; --eac will append bpf to the active LSM list"
+    fi
+  elif [[ $MODE == check ]]; then
+    unverified "BPF LSM. Check sudo cat /sys/kernel/security/lsm"
   else
     row INFO "BPF LSM unavailable to this user. Check sudo cat /sys/kernel/security/lsm"
   fi
-  note "Setup does not edit Ubuntu GRUB boot arguments automatically."
+  row INFO "Epic verifies measured boot, trusted keys and modules separately."
+  if [[ $GPU == nvidia ]]; then
+    row INFO "Locally signed NVIDIA DKMS modules or custom MOK keys can prevent EAC approval."
+  fi
+}
+
+eac_check() {
+  reset_counts
+  group "Easy Anti-Cheat Linux v2 (Ubuntu/Kubuntu current boot)"
+  eac_prereqs
+  eac_runtime_verify
+  note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
 }
 
+ubuntu_grub_cmdline() {
+  local f
+  for f in /etc/default/grub /etc/default/grub.d/*.cfg; do
+    [[ -f $f && -r $f && $f != "$UBUNTU_EAC_CFG" ]] || continue
+    grep -E '^[[:space:]]*GRUB_CMDLINE_LINUX' "$f" 2>/dev/null |
+      sed -E 's/^[^=]*=//; s/["'"'"']//g; s/\$GRUB_CMDLINE_LINUX(_DEFAULT)?//g' || true
+  done
+}
+
+eac_change() {
+  local cmdline grub_args lsm_cur lsm_arg="" answer expected_hash actual_hash
+  local -a add_args=()
+  if ! have update-grub || [[ ! -f /etc/default/grub ]]; then
+    echo "Ubuntu EAC configuration requires a standard GRUB installation with update-grub." >&2
+    exit 1
+  fi
+  if [[ -L $EAC_STATE || ( -e $EAC_STATE && ! -f $EAC_STATE ) ]]; then
+    echo "Unsafe state path: $EAC_STATE" >&2
+    exit 1
+  fi
+
+  if [[ $EAC == undo ]]; then
+    if [[ ! -s $EAC_STATE ]]; then
+      echo "No recorded Ubuntu EAC changes in this folder." >&2
+      exit 1
+    fi
+    expected_hash="$(head -n 1 "$EAC_STATE")"
+    if [[ ! $expected_hash =~ ^[0-9a-f]{64}$ ]]; then
+      echo "Invalid EAC record. Review $EAC_STATE." >&2
+      exit 1
+    fi
+    if [[ -L $UBUNTU_EAC_CFG ]]; then
+      die "Unsafe symlink at $UBUNTU_EAC_CFG. Record kept."
+    fi
+    if [[ -e $UBUNTU_EAC_CFG ]]; then
+      actual_hash="$(sudo sha256sum "$UBUNTU_EAC_CFG" | awk '{print $1}')"
+      if [[ $actual_hash != "$expected_hash" ]]; then
+        die "Modified EAC drop-in at $UBUNTU_EAC_CFG. Review manually. Record kept."
+      fi
+    fi
+    echo "Will remove $UBUNTU_EAC_CFG and run sudo update-grub."
+    note "Have disk recovery keys and a working backup before changing boot settings."
+    if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
+      echo "Cancelled. No changes made."
+      exit 1
+    fi
+    if [[ -e $UBUNTU_EAC_CFG ]]; then
+      sudo rm -- "$UBUNTU_EAC_CFG" || die "Could not remove $UBUNTU_EAC_CFG. Record kept."
+    fi
+    sudo update-grub || die "update-grub failed. Review GRUB configuration before reboot."
+    rm -- "$EAC_STATE"
+    note "Reboot to finish undoing the recorded Ubuntu EAC changes."
+    return
+  fi
+
+  reset_counts
+  eac_prereqs
+  if (( N_MISSING )); then
+    echo "Resolve the missing prerequisites first. Boot settings left alone." >&2
+    exit 1
+  fi
+  if [[ -e $EAC_STATE || -e $UBUNTU_EAC_CFG ]]; then
+    echo "Review $EAC_STATE / $UBUNTU_EAC_CFG or run --undo-eac before making further changes." >&2
+    exit 1
+  fi
+
+  cmdline="$(cat /proc/cmdline 2>/dev/null || true)"
+  grub_args="$(ubuntu_grub_cmdline | tr '\n' ' ')"
+  eac_options "$cmdline" || die "Conflicting options in /proc/cmdline. Boot settings left alone."
+  add_args=("${EAC_MISSING[@]}")
+  if [[ -n $grub_args ]]; then
+    eac_options "$grub_args" || die "Conflicting options in /etc/default/grub. Boot settings left alone."
+  fi
+
+  if [[ -r /sys/kernel/security/lsm ]] && ! grep -qw bpf /sys/kernel/security/lsm; then
+    lsm_cur="$(tr -d '[:space:]' < /sys/kernel/security/lsm)"
+    if [[ ! $lsm_cur =~ ^[a-z0-9_,]+$ ]]; then
+      die "Cannot parse active LSM list from /sys/kernel/security/lsm."
+    fi
+    if [[ " $cmdline $grub_args " == *" lsm="* ]]; then
+      die "Existing lsm= boot parameter found. Add bpf to it manually so nothing is overridden."
+    fi
+    lsm_arg="lsm=${lsm_cur},bpf"
+    add_args+=("$lsm_arg")
+  fi
+
+  if (( ! ${#add_args[@]} )); then
+    skip "Ubuntu EAC boot arguments. Reboot and run --check --eac"
+    return
+  fi
+
+  printf 'Will write %s with: %s\n' "$UBUNTU_EAC_CFG" "${add_args[*]}"
+  note "Lockdown can block unsigned drivers (including unsigned DKMS modules), hibernation and some tuning tools."
+  note "Have disk recovery keys and a working backup before changing boot settings."
+  if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
+    echo "Cancelled. No changes made."
+    exit 1
+  fi
+
+  put_file "$UBUNTU_EAC_CFG" 0644 <<EOF || true
+# Added by linux-setup.sh --eac (remove with --undo-eac)
+GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT ${add_args[*]}"
+EOF
+  actual_hash="$(sudo sha256sum "$UBUNTU_EAC_CFG" | awk '{print $1}')"
+  [[ $actual_hash =~ ^[0-9a-f]{64}$ ]] || die "Could not hash $UBUNTU_EAC_CFG."
+  (umask 077; set -C; printf '%s\n%s\n' "$actual_hash" "${add_args[*]}" > "$EAC_STATE")
+  if ! sudo update-grub; then
+    die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
+  fi
+  note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
+}
+
 distro_handle_eac() {
-  eac_check
+  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
 }
 
 # Ubuntu report hooks ------------------------------------------------------
@@ -311,6 +447,8 @@ distro_report_base_and_gpu() {
   group "Base system"
   if amd_cpu; then
     item "AMD CPU microcode package" pkg_ok amd64-microcode
+  elif intel_cpu; then
+    item "Intel CPU microcode package" pkg_ok intel-microcode
   fi
   if $GAMING_DEPS; then
     item "32-bit (i386) architecture enabled" ubuntu_i386_enabled
@@ -327,7 +465,7 @@ distro_report_base_and_gpu() {
       else row INFO "NVIDIA module proprietary or unavailable"; fi
       item "Matching module for the newest kernel" kmod_for_newest
       item "CUDA and OpenCL runtime" ubuntu_nvidia_compute_ok
-      item "Vulkan diagnostic tools" pkg_ok vulkan-tools
+      item "Vulkan loader and tools" pkg_ok libvulkan1 vulkan-tools
       if $CODECS; then item "Video acceleration (VA-API)" pkg_ok nvidia-vaapi-driver; fi
       ;;
     amd)
@@ -339,14 +477,17 @@ distro_report_base_and_gpu() {
       fi
       item "System firmware" pkg_ok linux-firmware
       item "Mesa OpenGL" pkg_ok libgl1-mesa-dri
-      item "Vulkan diagnostic tools" pkg_ok vulkan-tools
+      item "Vulkan loader and tools" pkg_ok libvulkan1 vulkan-tools
       item "Vulkan driver (RADV)" pkg_ok mesa-vulkan-drivers
       if $CODECS; then item "Video acceleration (VA-API)" pkg_ok mesa-va-drivers; fi
       ;;
     intel)
       group "Intel graphics (Mesa $(mesa_version))"
+      item "System firmware" pkg_ok linux-firmware
+      item "Mesa OpenGL" pkg_ok libgl1-mesa-dri
       item "Vulkan driver (ANV)" pkg_ok mesa-vulkan-drivers
-      item "Vulkan diagnostic tools" pkg_ok vulkan-tools
+      item "Vulkan loader and tools" pkg_ok libvulkan1 vulkan-tools
+      if $CODECS; then item "Video acceleration (VA-API)" ubuntu_intel_va_ok; fi
       ;;
     *)
       group "Graphics"
@@ -443,11 +584,15 @@ EOF
 
 distro_guide_eac() {
   cat <<'EOF'
-Run a read-only prerequisite check on Ubuntu/Kubuntu with:
-  bash linux-setup.sh --check --eac
-Setup does not edit Ubuntu GRUB defaults automatically. Check Secure Boot,
-TPM 2.0 and IOMMU in firmware first, and follow Epic's Linux setup article for
-current kernel lockdown requirements.
+On Ubuntu/Kubuntu with GRUB, run separately:
+  bash linux-setup.sh --check --eac   (verify Secure Boot, TPM 2.0, IOMMU, LSM, kargs)
+  bash linux-setup.sh --eac           (write /etc/default/grub.d/90-pc-setup-eac.cfg + update-grub)
+  bash linux-setup.sh --undo-eac      (verify hash, remove drop-in + update-grub)
+Setup checks hardware prerequisites and conflicts before writing the drop-in,
+preserves AppArmor while adding bpf to lsm= if needed, and keeps
+ubuntu-eac-args.txt for verified rollback.
+Note: locally signed NVIDIA DKMS modules or custom MOK keys can still fail
+Epic's remote attestation even when local kernel checks pass.
 EOF
 }
 
@@ -550,9 +695,11 @@ install_ubuntu_nvidia_driver() {
   step "Checking the NVIDIA driver"
   if [[ -z "$(nv_installed_version)" ]]; then
     need_pkgs ubuntu-drivers-common
-    rec="$(ubuntu-drivers list --gpgpu 2>/dev/null | grep -E '^nvidia-driver-[0-9]+' | sort -V | tail -1 || true)"
+    # Prefer the newest desktop open kernel module driver for Turing+ cards,
+    # falling back to the newest desktop proprietary driver (never -server).
+    rec="$(ubuntu-drivers list 2>/dev/null | grep -E '^nvidia-driver-[0-9]+-open$' | sort -V | tail -1 || true)"
     if [[ -z $rec ]]; then
-      rec="$(ubuntu-drivers list 2>/dev/null | grep -E '^nvidia-driver-[0-9]+' | sort -V | tail -1 || true)"
+      rec="$(ubuntu-drivers list 2>/dev/null | grep -E '^nvidia-driver-[0-9]+$' | sort -V | tail -1 || true)"
     fi
     ensure_apt_lists
     if [[ -n $rec ]]; then
@@ -563,7 +710,7 @@ install_ubuntu_nvidia_driver() {
   else
     skip "NVIDIA driver ($(nv_installed_version))"
   fi
-  need_pkgs vulkan-tools
+  need_pkgs libvulkan1 vulkan-tools
 
   if ! kmod_for_newest; then
     target_kernel="$(newest_kernel)"
@@ -583,8 +730,9 @@ install_ubuntu_nvidia_driver() {
   branch="$(ubuntu_nvidia_branch)"
   if [[ -n $branch ]]; then
     need_pkgs "libnvidia-compute-$branch"
-    STEAM_GPU=("libnvidia-gl-${branch}:i386")
+    STEAM_GPU=("libnvidia-gl-${branch}:i386" libvulkan1:i386)
   fi
+  enable_nvidia_power_services
   if kmod_for_newest; then
     echo "NVIDIA module ready: version $(modinfo -k "$(newest_kernel)" -F version nvidia)"
   else
@@ -632,6 +780,12 @@ distro_install_repos_and_gpu() {
     else
       need_pkgs amd64-microcode
     fi
+  elif intel_cpu; then
+    if pkg_ok intel-microcode; then
+      skip "Intel CPU microcode"
+    else
+      need_pkgs intel-microcode
+    fi
   fi
 
   case $GPU in
@@ -640,11 +794,11 @@ distro_install_repos_and_gpu() {
       ;;
     amd)
       step "Installing AMD firmware, Mesa and Vulkan"
-      need_pkgs linux-firmware libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools
+      need_pkgs linux-firmware libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 vulkan-tools
       ;;
     intel)
-      step "Installing Intel Mesa and Vulkan"
-      need_pkgs libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools
+      step "Installing Intel firmware, Mesa and Vulkan"
+      need_pkgs linux-firmware libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 vulkan-tools
       ;;
     *)
       step "Graphics driver"

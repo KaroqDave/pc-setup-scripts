@@ -42,13 +42,13 @@ distro_has_legacy_nvidia_pkg() {
 }
 
 distro_init_gpu() {
-  STEAM_GPU=(mesa-dri-drivers.i686 mesa-vulkan-drivers.i686)
+  STEAM_GPU=(mesa-dri-drivers.i686 mesa-vulkan-drivers.i686 vulkan-loader.i686)
   VA_PACKAGES=()
   ROCM_PACKAGES=()
   case $GPU in
     nvidia)
       GPU_LABEL="NVIDIA (${NVIDIA_PCI[*]})"
-      STEAM_GPU=(xorg-x11-drv-nvidia-libs.i686)
+      STEAM_GPU=(xorg-x11-drv-nvidia-libs.i686 vulkan-loader.i686)
       ;;
     amd)
       GPU_LABEL="AMD"
@@ -104,9 +104,6 @@ distro_flatpak_desktop_integration() { :; }
 distro_report_flatpak_extra() { :; }
 
 # Fedora EAC v2 (grubby per-entry arguments and rollback) ------------------
-# Epic's Fedora recipe includes intel_iommu=on on AMD as well.
-# https://www.easy.ac/support/articles#linux-setup
-EAC_ARGS=(lockdown=integrity iommu.passthrough=0 intel_iommu=on sysctl.kernel.kexec_load_disabled=1)
 EAC_STATE="${SETUP_DIR:-.}/fedora-eac-args.txt"
 
 eac_secure() {
@@ -140,58 +137,11 @@ eac_prereqs() {
   fi
 }
 
-# Parse the running command line and boot entries with the same rules.
-# grubby removes by key, so ambiguous keys must never be passed for removal.
-eac_options() {
-  local line=$1 arg word count
-  local -a words=()
-  EAC_MISSING=()
-  read -r -a words <<< "$line"
-  for arg in "${EAC_ARGS[@]}"; do
-    count=0
-    for word in "${words[@]}"; do
-      case "$word" in
-        "$arg") ((++count)); if (( count == 1 )); then continue; fi ;;
-        "${arg%%=*}"|"${arg%%=*}"=*|iommu=*|amd_iommu=*|kexec_load_disabled=*|--) ;;
-        *) continue ;;
-      esac
-      echo "Conflicting or duplicate boot option $word." >&2
-      return 1
-    done
-    if (( count == 0 )); then EAC_MISSING+=("$arg"); fi
-  done
-}
-
 eac_check() {
-  local arg cmdline lockdown=/sys/kernel/security/lockdown
-  local sig=/sys/module/module/parameters/sig_enforce
-  local -a types=(/sys/kernel/iommu_groups/*/type)
   reset_counts
   group "Easy Anti-Cheat Linux v2 (current boot)"
   eac_prereqs
-  if ! cmdline="$(cat /proc/cmdline)" || ! eac_options "$cmdline"; then
-    absent "Review conflicting options in /proc/cmdline"
-  else
-    for arg in "${EAC_ARGS[@]}"; do
-      if [[ " ${EAC_MISSING[*]} " == *" $arg "* ]]; then absent "$arg"; else pass "$arg"; fi
-    done
-  fi
-  item "kexec disabled" grep -qx 1 /proc/sys/kernel/kexec_load_disabled
-  if [[ -r $lockdown ]]; then
-    item "Lockdown in integrity mode" grep -F '[integrity]' "$lockdown"
-  else
-    unverified "Lockdown. Check sudo cat $lockdown"
-  fi
-  if grep -Fq '[integrity]' "$lockdown" 2>/dev/null || grep -qx Y "$sig" 2>/dev/null; then
-    pass "Module signature enforcement"
-  else
-    unverified "Check module signature enforcement and lockdown"
-  fi
-  if [[ -r ${types[0]} ]]; then
-    item "IOMMU has a translated DMA group" grep -qxE 'DMA(-FQ)?' "${types[@]}"
-  else
-    unverified "Cannot read IOMMU group types"
-  fi
+  eac_runtime_verify
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "See https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
@@ -586,6 +536,7 @@ install_fedora_nvidia_driver() {
     step "Building the NVIDIA kernel module (can take a few minutes)"
     sudo akmods --force --kernels "$target_kernel"
   fi
+  enable_nvidia_power_services
   if kmod_for_newest; then
     echo "NVIDIA module built: version $(modinfo -k "$(newest_kernel)" -F version nvidia)"
   else

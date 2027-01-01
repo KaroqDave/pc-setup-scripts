@@ -45,9 +45,9 @@
 #   --no-flatpak    keep optional Flatpak setup off (default)
 #   --rocm          AMD compute runtime (opt-in on AMD GPUs)
 #   --no-rocm       omit AMD ROCm
-#   --eac           Fedora: configure Epic's EAC v2 boot args; others: check only
-#   --undo-eac      Fedora only: remove boot arguments recorded by --eac
-#   --check --eac   only check EAC Linux v2 on the current boot
+#   --eac           configure EAC v2 (Fedora/Ubuntu/Bazzite kargs; CachyOS eac-setup)
+#   --undo-eac      remove recorded EAC v2 boot changes (Fedora, Bazzite, Ubuntu)
+#   --check --eac   check EAC Linux v2 readiness on the current boot
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "$0")"

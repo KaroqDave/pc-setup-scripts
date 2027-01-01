@@ -267,9 +267,13 @@ flatpak_has_flathub() {
   have flatpak && flatpak remotes --columns=name 2>/dev/null | grep -qx flathub
 }
 
+flatpak_has_user_flathub() {
+  have flatpak && flatpak remotes --user --columns=name 2>/dev/null | grep -qx flathub
+}
+
 flathub_ready() {
   if ! have flatpak; then need_pkgs flatpak; fi
-  if ! flatpak_has_flathub; then
+  if ! flatpak_has_user_flathub; then
     flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
   fi
   if $FLATPAK; then distro_flatpak_desktop_integration; fi
@@ -332,7 +336,7 @@ scan_nvidia() {
     name="$(LC_ALL=C lspci -s "$address" 2>/dev/null || true)"
     # Do not try a Turing-or-newer stack on a known older architecture.
     if [[ $name =~ (GP|GM|GK|GF|GT|G)[0-9]{2,3}([A-Z]*[[:space:]]|$) ||
-          $name =~ GeForce[[:space:]](GTX|GT)[[:space:]](10[0-9]{2}|[0-9]{3})[^0-9] ]]; then
+          $name =~ GeForce[[:space:]](GTX|GT)[[:space:]](10[0-9]{2}|[0-9]{3})([^0-9]|$) ]]; then
       NV_LEGACY="$address"
     fi
   done
@@ -362,12 +366,93 @@ detect_gpu() {
   else GPU=other; fi
 }
 
-cpu_name() { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
-amd_cpu()  { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
+cpu_name()  { grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//'; }
+amd_cpu()   { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD$' /proc/cpuinfo; }
+intel_cpu() { grep -q '^vendor_id[[:space:]]*:[[:space:]]*GenuineIntel$' /proc/cpuinfo; }
 
 efi_secure_boot_on() {
   local f=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-e98c0e7ce1d0
   [[ -r $f ]] && [[ "$(od -An -tu1 -j4 -N1 "$f" | tr -d ' ')" == 1 ]]
+}
+
+# Shared EAC Linux v2 helpers ----------------------------------------------
+# Epic's documented Linux v2 kernel parameters (intel_iommu=on is also included
+# on AMD per Epic's guide; iommu.passthrough=0 disables DMA passthrough).
+EAC_ARGS=(lockdown=integrity iommu.passthrough=0 intel_iommu=on sysctl.kernel.kexec_load_disabled=1)
+
+eac_secure_boot_ok() {
+  local state
+  if have mokutil; then
+    state="$(LC_ALL=C mokutil --sb-state 2>/dev/null)" || return 1
+    [[ $state == *"SecureBoot enabled"* && $state != *disabled* && $state != *"Setup Mode"* ]]
+  else
+    efi_secure_boot_on
+  fi
+}
+
+# Parse a kernel command line with strict conflict detection so setup never
+# produces duplicate or contradictory security options.
+eac_options() {
+  local line="${1//$'\n'/ }" arg word count
+  local -a words=()
+  EAC_MISSING=()
+  read -r -a words <<< "$line"
+  for arg in "${EAC_ARGS[@]}"; do
+    count=0
+    for word in "${words[@]}"; do
+      case "$word" in
+        "$arg") ((++count)); if (( count == 1 )); then continue; fi ;;
+        "${arg%%=*}"|"${arg%%=*}"=*|iommu=*|amd_iommu=*|kexec_load_disabled=*|--) ;;
+        *) continue ;;
+      esac
+      echo "Conflicting or duplicate boot option $word." >&2
+      return 1
+    done
+    if (( count == 0 )); then EAC_MISSING+=("$arg"); fi
+  done
+}
+
+eac_runtime_verify() {
+  local arg cmdline lockdown=/sys/kernel/security/lockdown
+  local sig=/sys/module/module/parameters/sig_enforce
+  local -a types=(/sys/kernel/iommu_groups/*/type)
+  if ! cmdline="$(cat /proc/cmdline)" || ! eac_options "$cmdline"; then
+    absent "Review conflicting options in /proc/cmdline"
+  else
+    for arg in "${EAC_ARGS[@]}"; do
+      if [[ " ${EAC_MISSING[*]} " == *" $arg "* ]]; then absent "$arg"; else pass "$arg"; fi
+    done
+  fi
+  item "kexec disabled" grep -qx 1 /proc/sys/kernel/kexec_load_disabled
+  if [[ -r $lockdown ]]; then
+    item "Lockdown in integrity mode" grep -F '[integrity]' "$lockdown"
+  else
+    unverified "Lockdown. Check sudo cat $lockdown"
+  fi
+  if grep -Fq '[integrity]' "$lockdown" 2>/dev/null || grep -qx Y "$sig" 2>/dev/null; then
+    pass "Module signature enforcement"
+  else
+    unverified "Check module signature enforcement and lockdown"
+  fi
+  if [[ -r ${types[0]} ]]; then
+    item "IOMMU has a translated DMA group" grep -qxE 'DMA(-FQ)?' "${types[@]}"
+  else
+    unverified "Cannot read IOMMU group types"
+  fi
+}
+
+enable_nvidia_power_services() {
+  local unit
+  for unit in nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service; do
+    if systemctl list-unit-files --no-legend "$unit" 2>/dev/null |
+       awk -v u="$unit" '$1 == u { found=1 } END { exit !found }'; then
+      if systemctl -q is-enabled "$unit" 2>/dev/null; then
+        skip "$unit"
+      else
+        sudo systemctl enable "$unit" || note "Could not enable $unit."
+      fi
+    fi
+  done
 }
 
 # Status report helpers ----------------------------------------------------
@@ -996,9 +1081,6 @@ MAINMENU
   if [[ $EAC != off ]]; then
     [[ -z $CONFIG$PROFILE_NAME && $# == 1 && ( $MODE == apply || ( $MODE == check && $EAC == enable ) ) ]] ||
       die "Use EAC mode separately. Only --eac accepts --check."
-    if [[ $EAC == undo && $OS_ID != fedora ]]; then
-      die "--undo-eac is only available on Fedora (grubby boot entries)."
-    fi
   fi
   if $ONLY_DRIVERS && [[ $# != 1 || -n $PROFILE_NAME && $PROFILE_NAME != minimal ]]; then die "Use --drivers-only alone."; fi
   if $EXPLICIT_APP || $ONLY_APPS || $ONLY_DRIVERS; then

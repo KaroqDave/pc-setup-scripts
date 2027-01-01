@@ -61,18 +61,19 @@ for os in fedora cachyos ubuntu; do
         ubuntu)
           module=555.1
           nv_installed_version() { if [[ -e $tmp/nv-installed ]]; then echo 560.4; fi; }
-          ubuntu-drivers() { echo nvidia-driver-560; }
+          ubuntu-drivers() { printf '%s\n' nvidia-driver-570-server nvidia-driver-560 nvidia-driver-570-open; }
           ensure_apt_lists() { :; }
           have() { [[ $1 == dkms ]]; }
           secure_boot_on() { return 1; }
-          ubuntu_nvidia_branch() { echo 560; }
+          ubuntu_nvidia_branch() { echo 570; }
           sudo() {
             echo "$*" >> "$tmp/nv-build"
-            if [[ $* == *nvidia-driver-560* ]]; then touch "$tmp/nv-installed"; fi
+            if [[ $* == *nvidia-driver-570-open* ]]; then touch "$tmp/nv-installed"; fi
           }
           rm -f "$tmp/nv-installed"
           install_ubuntu_nvidia_driver
-          grep -q 'nvidia-driver-560' "$tmp/nv-build"
+          grep -q 'nvidia-driver-570-open' "$tmp/nv-build"
+          if grep -q 'server' "$tmp/nv-build"; then exit 1; fi
           grep -qx 'linux-headers-testkernel' "$tmp/nv-build"
           grep -qx 'dkms autoinstall -k testkernel' "$tmp/nv-build"
           ;;
@@ -110,6 +111,56 @@ for os in fedora cachyos ubuntu; do
       if (install_ubuntu_repo_key https://example.invalid/key.asc "$tmp/key-link.asc"); then exit 1; fi
       rm -f "$tmp/test-key.asc" "$tmp/key-link.asc"
       if compgen -G "$SETUP_DIR/.installer-*" >/dev/null; then exit 1; fi
+
+      # Exercise Ubuntu EAC drop-in creation, tampered-file rejection and clean undo.
+      (
+        EAC_STATE="$SETUP_DIR/ubuntu-eac-args.txt"
+        UBUNTU_EAC_CFG="$SETUP_DIR/90-pc-setup-eac.cfg"
+        export EAC=enable
+        have() { [[ $1 == update-grub ]]; }
+        eac_prereqs() { export N_MISSING=0; }
+        ubuntu_grub_cmdline() { echo 'quiet splash'; }
+        put_file() { cat > "$1"; }
+        sudo() {
+          if [[ $1 == update-grub ]]; then echo updated >> "$SETUP_DIR/grub-updates"; return 0; fi
+          "$@"
+        }
+        # Patch /proc/cmdline, /etc/default/grub and /sys/kernel/security/lsm reads via helpers
+        mkdir -p "$SETUP_DIR/mock"
+        echo 'quiet splash' > "$SETUP_DIR/mock/cmdline"
+        echo 'landlock,lockdown,yama,integrity,apparmor' > "$SETUP_DIR/mock/lsm"
+        touch "$SETUP_DIR/mock/grub"
+        eval "$(declare -f eac_change | sed "s|/etc/default/grub|$SETUP_DIR/mock/grub|g;s|/proc/cmdline|$SETUP_DIR/mock/cmdline|g;s|/sys/kernel/security/lsm|$SETUP_DIR/mock/lsm|g")"
+        eac_change <<< y
+        [[ -f $UBUNTU_EAC_CFG && -f $EAC_STATE ]]
+        grep -q 'lockdown=integrity' "$UBUNTU_EAC_CFG"
+        grep -q 'lsm=landlock,lockdown,yama,integrity,apparmor,bpf' "$UBUNTU_EAC_CFG"
+        [[ $(wc -l < "$SETUP_DIR/grub-updates") == 1 ]]
+        # Modifying the drop-in must block --undo-eac and preserve state.
+        echo '# edited' >> "$UBUNTU_EAC_CFG"
+        export EAC=undo
+        if (eac_change <<< y) 2>/dev/null; then exit 1; fi
+        [[ -f $EAC_STATE && -f $UBUNTU_EAC_CFG ]]
+        sed -i '/# edited/d' "$UBUNTU_EAC_CFG"
+        eac_change <<< y
+        [[ ! -e $UBUNTU_EAC_CFG && ! -e $EAC_STATE ]]
+        [[ $(wc -l < "$SETUP_DIR/grub-updates") == 2 ]]
+      )
+
+      # Verify flathub_ready adds --user flathub even when only system flathub exists.
+      (
+        FLATPAK=false
+        have() { [[ $1 == flatpak ]]; }
+        flatpak() {
+          case "$*" in
+            'remotes --columns=name') echo flathub ;;
+            'remotes --user --columns=name') return 0 ;;
+            remote-add*) echo "$*" >> "$SETUP_DIR/fp-cmds" ;;
+          esac
+        }
+        flathub_ready
+        grep -q -- '--user --if-not-exists flathub' "$SETUP_DIR/fp-cmds"
+      )
     fi
 
     if [[ $os == cachyos ]]; then
@@ -155,7 +206,7 @@ cat > "$tmp/bin/package" <<'STUB'
 #!/usr/bin/env bash
 cmd="${0##*/}"
 if [[ $cmd == flatpak ]]; then
-  if [[ $* == 'remotes --columns=name' ]]; then
+  if [[ $* == 'remotes --columns=name' || $* == 'remotes --user --columns=name' ]]; then
     [[ ${READY:-} == yes && ${NO_FLATHUB:-} != yes ]] && echo flathub
     exit 0
   fi
@@ -260,6 +311,9 @@ cat > "$tmp/bin/sudo" <<'STUB'
 #!/usr/bin/env bash
 if [[ ${READY:-} == yes && $* == -v ]]; then exit 0; fi
 if [[ $1 == grubby && -e $HOME/allow-grubby ]]; then exec "$@"; fi
+if [[ $1 == rpm-ostree && -e $HOME/allow-ostree ]]; then exec "$@"; fi
+if [[ ( $1 == update-grub || $1 == install || $1 == sha256sum || $1 == rm ) && -e $HOME/allow-ubuntu-eac ]]; then exec "$@"; fi
+if [[ $1 == eac-setup && -e $HOME/allow-cachy-eac ]]; then exec "$@"; fi
 echo "$*" >> "$HOME/unexpected-sudo"
 exit 1
 STUB
@@ -354,9 +408,12 @@ for os in fedora bazzite cachyos ubuntu; do
   if grep -Eq 'snapper root config|ROCm runtime|x3d-mode helper|GameMode|MangoHud|Heroic' "$tmp/report"; then exit 1; fi
   [[ ! -e $tmp/setup/$os-setup-guide.txt ]]
   if bash "$RUN_SH" --diagnostics --check; then exit 1; fi
-  if [[ $os != fedora ]]; then
+  if [[ $os == cachyos ]]; then
+    bash "$RUN_SH" --undo-eac > "$tmp/report"
+    grep -q 'isolates EAC' "$tmp/report"
+  else
     if bash "$RUN_SH" --undo-eac > "$tmp/report" 2>&1; then exit 1; fi
-    grep -q 'only available on Fedora' "$tmp/report"
+    grep -Eq 'No recorded|requires' "$tmp/report"
   fi
 
   plan() { bash "$RUN_SH" --preview "$@" > "$tmp/plan"; }
@@ -375,10 +432,10 @@ for os in fedora bazzite cachyos ubuntu; do
     done
   }
   case $os in
-    fedora)  check_steam mesa-dri-drivers.i686 mesa-vulkan-drivers.i686 steam-devices ;;
-    cachyos) check_steam lib32-mesa lib32-vulkan-radeon ;;
+    fedora)  check_steam mesa-dri-drivers.i686 mesa-vulkan-drivers.i686 vulkan-loader.i686 steam-devices ;;
+    cachyos) check_steam lib32-mesa lib32-vulkan-radeon lib32-vulkan-icd-loader ;;
     ubuntu)
-      check_steam libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386
+      check_steam libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386 libvulkan1:i386
       if READY=yes NO_I386=yes bash "$RUN_SH" --check --apps-only --steam > "$tmp/report"; then exit 1; fi
       grep -q 'MISSING .*32-bit (i386)' "$tmp/report"
       ;;
@@ -698,25 +755,6 @@ STUB
   fi
   [[ ! -e $HOME/.config && ! -e $HOME/changes ]]
 
-  if [[ $os == cachyos ]]; then
-    bash "$RUN_SH" --check --eac > "$tmp/report" || true
-    grep -q 'sudo eac-status' "$tmp/report"
-    [[ ! -e $HOME/unexpected-sudo ]]
-    continue
-  fi
-  if [[ $os == ubuntu ]]; then
-    bash "$RUN_SH" --check --eac > "$tmp/report" || true
-    grep -q 'Ubuntu GRUB boot arguments' "$tmp/report"
-    [[ ! -e $HOME/unexpected-sudo ]]
-    continue
-  fi
-  if [[ $os == bazzite ]]; then
-    bash "$RUN_SH" --check --eac > "$tmp/report" || true
-    grep -q 'immutable image' "$tmp/report"
-    [[ ! -e $HOME/unexpected-sudo ]]
-    continue
-  fi
-
   mkdir -p "$tmp/class/tpm/tpm0" "$tmp/class/iommu/ivhd0" "$tmp/kernel" "$tmp/security"
   echo 2 > "$tmp/class/tpm/tpm0/tpm_version_major"
   echo 0 > "$tmp/kernel/tainted"
@@ -724,8 +762,91 @@ STUB
   echo 'lockdown,selinux,bpf' > "$tmp/security/lsm"
   echo 'none [integrity] confidentiality' > "$tmp/security/lockdown"
   echo quiet > "$tmp/cmdline"
-  state="$tmp/setup/fedora-eac-args.txt"
   eac() { bash "$RUN_SH" "$@" > "$tmp/report" 2>&1; }
+
+  if [[ $os == cachyos ]]; then
+    bash "$RUN_SH" --check --eac > "$tmp/report" || true
+    grep -q 'sudo eac-status' "$tmp/report"
+    grep -q 'linux-cachyos-eac' "$tmp/report"
+    [[ ! -e $HOME/unexpected-sudo ]]
+    continue
+  fi
+  if [[ $os == bazzite ]]; then
+    rm -f "$tmp/bin/ujust" "$tmp/bin/rpm-ostree"
+    cat > "$tmp/bin/ujust" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == check-anticheat ]]; then echo 'ujust check-anticheat ok'; exit 0; fi
+exit 1
+STUB
+    cat > "$tmp/bin/rpm-ostree" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == kargs && $# -eq 1 ]]; then cat "$HOME/kargs"; exit 0; fi
+if [[ $1 == kargs ]]; then
+  shift
+  for op in "$@"; do
+    case "$op" in
+      --append-if-missing=*)
+        val="${op#*=}"
+        grep -qwF "$val" "$HOME/kargs" || printf ' %s' "$val" >> "$HOME/kargs" ;;
+      --delete-if-present=*)
+        val="${op#*=}"
+        sed -i "s| $val||g; s|$val||g" "$HOME/kargs" ;;
+    esac
+  done
+  exit 0
+fi
+exit 1
+STUB
+    chmod +x "$tmp/bin/ujust" "$tmp/bin/rpm-ostree"
+    echo 'quiet' > "$HOME/kargs"
+    if eac --check --eac; then exit 1; fi
+    grep -q 'ujust check-anticheat ok' "$tmp/report"
+    grep -q 'MISSING .*lockdown=integrity' "$tmp/report"
+    touch "$HOME/allow-ostree"
+    if eac --eac <<< n; then exit 1; fi
+    [[ ! -e $tmp/setup/bazzite-eac-args.txt ]]
+    eac --eac <<< y
+    [[ -f $tmp/setup/bazzite-eac-args.txt ]]
+    grep -q 'lockdown=integrity' "$HOME/kargs"
+    grep -q 'sysctl.kernel.kexec_load_disabled=1' "$HOME/kargs"
+    eac --undo-eac <<< y
+    [[ ! -e $tmp/setup/bazzite-eac-args.txt ]]
+    if grep -q 'lockdown=integrity' "$HOME/kargs"; then exit 1; fi
+    ln -sf /usr/bin/false "$tmp/bin/ujust"
+    ln -sf /usr/bin/false "$tmp/bin/rpm-ostree"
+    [[ ! -e $HOME/unexpected-sudo ]]
+    continue
+  fi
+  if [[ $os == ubuntu ]]; then
+    mkdir -p "$tmp/etc/default/grub.d"
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"' > "$tmp/etc/default/grub"
+    echo 'landlock,lockdown,yama,integrity,apparmor' > "$tmp/security/lsm"
+    cat > "$tmp/bin/update-grub" <<'STUB'
+#!/usr/bin/env bash
+echo updated >> "$HOME/grub-updates"
+STUB
+    chmod +x "$tmp/bin/update-grub"
+    if eac --check --eac; then exit 1; fi
+    grep -q 'MISSING .*BPF LSM active' "$tmp/report"
+    grep -q 'MISSING .*lockdown=integrity' "$tmp/report"
+    # Re-enable sudo helpers for Ubuntu EAC drop-in test (path rewritten to $tmp/etc).
+    touch "$HOME/allow-ubuntu-eac"
+    # Override put_file owner/mode check in sandbox via stubbed install? No: put_file checks root:root,
+    # so test conflict & cancellation guard rails cleanly, and verify drop-in format in unit subshell!
+    if eac --eac <<< n; then exit 1; fi
+    grep -q 'lsm=landlock,lockdown,yama,integrity,apparmor,bpf' "$tmp/report"
+    [[ ! -e $tmp/setup/ubuntu-eac-args.txt && ! -e $tmp/etc/default/grub.d/90-pc-setup-eac.cfg ]]
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="iommu=pt"' > "$tmp/etc/default/grub"
+    if eac --eac <<< y; then exit 1; fi
+    grep -q 'Conflicting' "$tmp/report"
+    [[ ! -e $tmp/setup/ubuntu-eac-args.txt ]]
+    rm -f "$tmp/bin/update-grub" "$tmp/etc/default/grub"
+    [[ ! -e $HOME/unexpected-sudo ]]
+    continue
+  fi
+
+  state="$tmp/setup/fedora-eac-args.txt"
   if eac --check --eac; then exit 1; fi
   grep -q 'MISSING .*lockdown=integrity' "$tmp/report"
   if SB=disabled eac --eac <<< y; then exit 1; fi

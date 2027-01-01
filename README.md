@@ -179,12 +179,29 @@ bash linux/linux-setup.sh --eac
 
 Epic specifies `lockdown=integrity`, `iommu.passthrough=0`, `intel_iommu=on`
 (including on AMD) and `sysctl.kernel.kexec_load_disabled=1`. Setup updates
-current entries individually and keeps `fedora-eac-args.txt` beside the script
-for rollback via `bash linux/linux-setup.sh --undo-eac`.
+current Fedora entries individually with `grubby` and keeps `fedora-eac-args.txt`
+for verified rollback via `bash linux/linux-setup.sh --undo-eac`.
 
-**CachyOS** has a [dedicated signed EAC kernel and boot entry](https://wiki.cachyos.org/configuration/easy_anti_cheat/).
-**Bazzite** and **Ubuntu/Kubuntu** run read-only prerequisite checks with
-`bash linux/linux-setup.sh --check --eac` without altering boot entries.
+**CachyOS** uses its official [EAC kernel and tooling](https://wiki.cachyos.org/configuration/easy_anti_cheat/):
+`--check --eac` verifies UEFI, Secure Boot, TPM 2.0, IOMMU, `eac-setup`,
+`eac-status` and `linux-cachyos-eac` (plus prebuilt NVIDIA EAC module on NVIDIA);
+`--eac` checks hardware prerequisites, prompts for confirmation, installs
+`linux-cachyos-eac` and runs `sudo eac-setup` to create an isolated EAC boot
+entry without touching your normal kernel.
+
+**Bazzite** integrates Bazzite's own `ujust check-anticheat` and `rpm-ostree kargs`:
+`--check --eac` runs both runtime checks and `ujust check-anticheat`; `--eac`
+verifies prerequisites and conflicts, records added kargs in `bazzite-eac-args.txt`,
+and applies them via `rpm-ostree kargs --append-if-missing`; `--undo-eac` removes
+only the recorded kargs. (Avoid Secure Boot/lockdown on Steam Deck handhelds.)
+
+**Ubuntu and Kubuntu** use a guard-railed GRUB drop-in: `--check --eac` verifies
+Secure Boot, TPM 2.0, IOMMU, module taint, BPF LSM, kernel lockdown, `kexec`
+and DMA translation; `--eac` validates prerequisites and GRUB conflicts, preserves
+AppArmor while appending `bpf` to `lsm=` if needed, writes
+`/etc/default/grub.d/90-pc-setup-eac.cfg` with a SHA-256 record in
+`ubuntu-eac-args.txt`, and runs `update-grub`; `--undo-eac` verifies the file
+hash before removing the drop-in and running `update-grub`.
 
 ## Linux
 
@@ -223,7 +240,7 @@ bash linux/linux-setup.sh --profile minimal             # updates + drivers only
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
 | `--no-update` | Skip the full system upgrade at the start |
-| `--eac`, `--undo-eac` | Fedora: add or undo Epic's EAC v2 boot args (`--check --eac` checks read-only on all distros) |
+| `--eac`, `--undo-eac` | Configure or undo EAC v2 (`--check --eac` checks readiness; uses `grubby` on Fedora, `rpm-ostree kargs` + `ujust` on Bazzite, `eac-setup` on CachyOS, GRUB drop-in on Ubuntu/Kubuntu) |
 
 ### Distribution notes
 
@@ -360,7 +377,7 @@ own folders.
 
 | Script | Files |
 |---|---|
-| Linux | `<distro>-setup-guide.txt`: selections, driver notes and `--check` report<br>`<distro>-diagnostics-*.tar.gz`: optional local diagnostic archive<br>`fedora-eac-args.txt`: hashed Fedora entry IDs and boot additions until `--undo-eac`<br>`.installer-*` and `.aur-*` (CachyOS): temporary downloads and AUR caches removed after use |
+| Linux | `<distro>-setup-guide.txt`: selections, driver notes and `--check` report<br>`<distro>-diagnostics-*.tar.gz`: optional local diagnostic archive<br>`<distro>-eac-args.txt`: EAC boot change record for `--undo-eac` (Fedora, Bazzite, Ubuntu)<br>`.installer-*` and `.aur-*` (CachyOS): temporary downloads and AUR caches removed after use |
 | Windows | `windows-setup-guide.txt`: guide, BIOS checklist and `-check` report<br>`windows-diagnostics-*.zip`: optional local diagnostic archive<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: progress, checkpoints and restart recovery state<br>`backups\gaming-settings.json`: saved values for `-undotweaks`<br>`asus-drivers.txt`: verified ASUS package metadata cache<br>`downloads\`: temporary installers, cleaned up on exit |
 
 ## Checks

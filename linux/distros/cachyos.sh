@@ -110,21 +110,21 @@ distro_init_gpu() {
   case $GPU in
     nvidia)
       GPU_LABEL="NVIDIA (${NVIDIA_PCI[*]})"
-      STEAM_GPU=(lib32-nvidia-utils)
+      STEAM_GPU=(lib32-nvidia-utils lib32-vulkan-icd-loader)
       ;;
     amd)
       GPU_LABEL="AMD"
       if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
-      STEAM_GPU=(lib32-mesa lib32-vulkan-radeon)
+      STEAM_GPU=(lib32-mesa lib32-vulkan-radeon lib32-vulkan-icd-loader)
       ROCM_PACKAGES=(rocm-hip-runtime rocm-opencl-runtime rocminfo)
       ;;
     intel)
       GPU_LABEL="Intel"
-      STEAM_GPU=(lib32-mesa lib32-vulkan-intel)
+      STEAM_GPU=(lib32-mesa lib32-vulkan-intel lib32-vulkan-icd-loader)
       ;;
     *)
       GPU_LABEL="no NVIDIA, AMD or Intel graphics found"
-      STEAM_GPU=(vulkan-swrast lib32-mesa lib32-vulkan-swrast)
+      STEAM_GPU=(vulkan-swrast lib32-mesa lib32-vulkan-swrast lib32-vulkan-icd-loader)
       ;;
   esac
 }
@@ -204,24 +204,72 @@ distro_flatpak_desktop_ok() { return 0; }
 distro_flatpak_desktop_integration() { :; }
 distro_report_flatpak_extra() { :; }
 
-# CachyOS EAC v2 (read-only check) -----------------------------------------
+# CachyOS EAC v2 (official linux-cachyos-eac + eac-setup / eac-status) -----
+cachyos_eac_nvidia_ok() {
+  pkg_ok linux-cachyos-eac-nvidia-open || pkg_ok linux-cachyos-eac-nvidia
+}
+
 eac_check() {
   reset_counts
-  group "Easy Anti-Cheat Linux v2 (current boot)"
-  item "CachyOS EAC setup tool" have eac-setup
-  item "CachyOS EAC status tool" have eac-status
-  item "Dedicated EAC kernel installed" pkg_ok linux-cachyos-eac
-  item "Booted into CachyOS EAC" grep -qx linux-cachyos-eac "/usr/lib/modules/$(uname -r)/pkgbase"
-  item "Secure Boot enabled" secure_boot_on
+  group "Easy Anti-Cheat Linux v2 (CachyOS)"
+  item "UEFI boot mode" test -d /sys/firmware/efi
+  item "Secure Boot enabled" eac_secure_boot_ok
   item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU" compgen -G '/sys/class/iommu/*'
+  item "CachyOS EAC setup tool (eac-setup)" have eac-setup
+  item "CachyOS EAC status tool (eac-status)" have eac-status
+  item "Dedicated EAC kernel installed (linux-cachyos-eac)" pkg_ok linux-cachyos-eac
+  if [[ $GPU == nvidia ]]; then
+    item "Prebuilt NVIDIA module for EAC kernel" cachyos_eac_nvidia_ok
+  fi
+  item "Booted into CachyOS EAC" grep -qx linux-cachyos-eac "/usr/lib/modules/$(uname -r)/pkgbase"
   note "Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first."
-  note "Use sudo eac-status in the EAC boot entry for the full check."
+  note "Use sudo eac-status in the CachyOS EAC boot entry for the full check."
   (( N_MISSING == 0 ))
 }
 
+eac_change() {
+  local answer nv_eac=""
+  if [[ $EAC == undo ]]; then
+    echo "CachyOS isolates EAC in its own kernel and boot entry without changing your default kernel."
+    echo "To remove the EAC kernel packages, run:  sudo pacman -Rns linux-cachyos-eac"
+    echo "See https://wiki.cachyos.org/configuration/easy_anti_cheat/ for EFI boot entry cleanup."
+    return 0
+  fi
+  reset_counts
+  group "Easy Anti-Cheat Linux v2 prerequisites (CachyOS)"
+  item "UEFI boot mode" test -d /sys/firmware/efi
+  item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
+  item "IOMMU" compgen -G '/sys/class/iommu/*'
+  if (( N_MISSING )); then
+    echo "Enable UEFI, TPM 2.0 and IOMMU in firmware first. No changes made." >&2
+    exit 1
+  fi
+  if [[ $GPU == nvidia ]]; then
+    if pkg_avail linux-cachyos-eac-nvidia-open; then nv_eac=linux-cachyos-eac-nvidia-open
+    elif pkg_avail linux-cachyos-eac-nvidia; then nv_eac=linux-cachyos-eac-nvidia; fi
+  fi
+  echo "This will install CachyOS's dedicated EAC kernel (linux-cachyos-eac${nv_eac:+ and $nv_eac})"
+  echo "and run CachyOS's official sudo eac-setup tool to configure the separate EAC boot entry."
+  note "Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ (including motherboard Secure Boot notes)."
+  note "Have disk recovery keys and a backup ready before modifying Secure Boot or boot entries."
+  if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
+    echo "Cancelled. No changes made."
+    exit 1
+  fi
+  need_pkgs linux-cachyos-eac
+  if [[ -n $nv_eac ]]; then need_pkgs "$nv_eac"; fi
+  if ! have eac-setup; then need_pkgs cachyos-settings; fi
+  if ! have eac-setup; then
+    die "eac-setup not found. Update CachyOS and check https://wiki.cachyos.org/configuration/easy_anti_cheat/"
+  fi
+  sudo eac-setup
+  note "Boot into the EAC entry with: sudo eac-setup boot"
+  note "Then verify with: sudo eac-status  and  bash linux-setup.sh --check --eac"
+}
+
 distro_handle_eac() {
-  eac_check
+  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
 }
 
 # CachyOS report hooks -----------------------------------------------------
@@ -240,6 +288,8 @@ distro_report_base_and_gpu() {
     if [[ -r /sys/devices/system/cpu/amd_pstate/status ]]; then
       row INFO "AMD P-State: $(</sys/devices/system/cpu/amd_pstate/status)"
     fi
+  elif intel_cpu; then
+    item "Intel CPU microcode package" pkg_ok intel-ucode
   fi
   if running_kernel_ok; then pass "Running an installed kernel"
   else wait_reboot "Running an installed kernel (it was updated)"; fi
@@ -278,7 +328,9 @@ distro_report_base_and_gpu() {
       ;;
     intel)
       group "Intel graphics (Mesa $(pkg_ver mesa))"
+      item "Mesa OpenGL" pkg_ok mesa
       item "Vulkan driver (ANV)" pkg_ok vulkan-intel
+      item "Vulkan diagnostic tools" pkg_ok vulkan-tools
       item "Video acceleration (VA-API)" pkg_ok intel-media-driver
       ;;
     *)
@@ -400,14 +452,13 @@ EOF
 
 distro_guide_eac() {
   cat <<'EOF'
-CachyOS provides a dedicated signed kernel and a separate boot entry.
-  bash linux-setup.sh --check --eac
-This basic check changes nothing. Follow the distribution instructions at
-https://wiki.cachyos.org/configuration/easy_anti_cheat/
-Read the firmware notes for ASUS and Gigabyte. Update CachyOS first.
-The distro tool sudo eac-setup can enroll keys and create a boot entry.
-Setup never runs it automatically. After booting the CachyOS EAC entry,
-run sudo eac-status for a full check.
+CachyOS provides a dedicated signed kernel and official tooling (eac-setup and
+eac-status) that keeps your normal kernel untouched:
+  bash linux-setup.sh --check --eac   (check prerequisites, kernel and tools)
+  bash linux-setup.sh --eac           (install linux-cachyos-eac and run eac-setup)
+Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first (including
+motherboard Secure Boot instructions). After setup, reboot into the EAC entry
+with sudo eac-setup boot and verify with sudo eac-status.
 EOF
 }
 
@@ -507,6 +558,7 @@ install_cachyos_nvidia_driver() {
     echo "WARNING: a kernel has a missing or mismatched NVIDIA module. Don't boot it until --check says OK."
     echo "         Cards older than RTX 20 / GTX 16 need the legacy driver: sudo chwd -a"
   fi
+  enable_nvidia_power_services
 }
 
 distro_install_repos_and_gpu() {
@@ -519,6 +571,13 @@ distro_install_repos_and_gpu() {
     else
       skip "AMD CPU microcode"
     fi
+  elif intel_cpu; then
+    if ! pkg_ok intel-ucode; then
+      need_pkgs intel-ucode
+      if pkg_ok intel-ucode; then note "Reboot to load the Intel CPU microcode."; fi
+    else
+      skip "Intel CPU microcode"
+    fi
   fi
 
   case $GPU in
@@ -527,11 +586,11 @@ distro_install_repos_and_gpu() {
       ;;
     amd)
       step "Checking Radeon firmware, Mesa and RADV"
-      need_pkgs linux-firmware-amdgpu mesa vulkan-radeon vulkan-tools
+      need_pkgs linux-firmware-amdgpu mesa vulkan-radeon vulkan-icd-loader vulkan-tools
       ;;
     intel)
       step "Checking the Intel graphics stack"
-      need_pkgs mesa vulkan-intel intel-media-driver
+      need_pkgs mesa vulkan-intel vulkan-icd-loader intel-media-driver vulkan-tools
       ;;
     *)
       step "Graphics driver"

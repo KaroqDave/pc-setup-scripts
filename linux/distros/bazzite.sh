@@ -110,12 +110,12 @@ distro_flatpak_desktop_ok() { return 0; }
 distro_flatpak_desktop_integration() { :; }
 distro_report_flatpak_extra() { :; }
 
-# Bazzite EAC v2 (read-only prerequisite check) ----------------------------
-eac_check() {
+# Bazzite EAC v2 (ujust check-anticheat + guard-railed rpm-ostree kargs) ---
+EAC_STATE="${SETUP_DIR:-.}/bazzite-eac-args.txt"
+
+eac_prereqs() {
   local taint
-  reset_counts
-  group "Easy Anti-Cheat Linux v2 (current boot)"
-  item "Secure Boot enabled" secure_boot_on
+  item "Secure Boot enabled" eac_secure_boot_ok
   item "TPM 2.0 (AMD fTPM or Intel PTT)" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU (AMD-Vi or VT-d)" compgen -G '/sys/class/iommu/*'
   taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
@@ -126,16 +126,122 @@ eac_check() {
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
     item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
+  elif [[ $MODE == check ]]; then
+    unverified "BPF LSM. Check sudo cat /sys/kernel/security/lsm"
   else
     row INFO "BPF LSM unavailable to this user. Check sudo cat /sys/kernel/security/lsm"
   fi
-  note "Bazzite is an immutable image. Setup does not edit kernel boot arguments."
+  row INFO "Epic verifies measured boot, trusted keys and modules separately."
+}
+
+eac_check() {
+  reset_counts
+  group "Easy Anti-Cheat Linux v2 (Bazzite current boot)"
+  eac_prereqs
+  eac_runtime_verify
+  if have ujust; then
+    group "Bazzite ujust check-anticheat"
+    ujust check-anticheat || true
+  fi
+  note "Use ujust enroll-secure-boot-key if Bazzite Secure Boot keys are not enrolled."
+  note "Official Bazzite docs advise against Secure Boot / lockdown on Steam Deck."
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
 }
 
+eac_change() {
+  local current arg answer
+  local -a records=() cmd=()
+  if ! have rpm-ostree; then
+    echo "Bazzite EAC configuration requires rpm-ostree." >&2
+    exit 1
+  fi
+  if [[ -L $EAC_STATE || ( -e $EAC_STATE && ! -f $EAC_STATE ) ]]; then
+    echo "Unsafe state path: $EAC_STATE" >&2
+    exit 1
+  fi
+  if [[ $EAC == undo ]]; then
+    if [[ ! -s $EAC_STATE ]]; then
+      echo "No recorded Bazzite EAC changes in this folder." >&2
+      exit 1
+    fi
+    mapfile -t records < "$EAC_STATE"
+    for arg in "${records[@]}"; do
+      if [[ -z $arg || $arg == *[[:space:]]* || " ${EAC_ARGS[*]} " != *" $arg "* ]]; then
+        echo "Invalid EAC record. Review $EAC_STATE." >&2
+        exit 1
+      fi
+    done
+    current="$(rpm-ostree kargs)" || die "Cannot read current rpm-ostree kargs."
+    eac_options "$current" || die "Conflicting kargs found. Review rpm-ostree kargs manually."
+    for arg in "${records[@]}"; do
+      if [[ " ${EAC_MISSING[*]} " != *" $arg "* ]]; then
+        cmd+=("--delete-if-present=$arg")
+      fi
+    done
+    if (( ! ${#cmd[@]} )); then
+      rm -- "$EAC_STATE"
+      skip "Recorded EAC kargs already absent"
+      return
+    fi
+    printf 'Will remove Bazzite kargs: %s\n' "${records[*]}"
+    note "Have disk recovery keys and a working backup before changing boot settings."
+    if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
+      echo "Cancelled. No changes made."
+      exit 1
+    fi
+    sudo rpm-ostree kargs "${cmd[@]}" || die "rpm-ostree kargs failed. Keep $EAC_STATE."
+    current="$(rpm-ostree kargs)" || die "Cannot verify rpm-ostree kargs. Keep $EAC_STATE."
+    eac_options "$current" || die "Cannot verify kargs after removal. Keep $EAC_STATE."
+    for arg in "${records[@]}"; do
+      if [[ " ${EAC_MISSING[*]} " != *" $arg "* ]]; then
+        die "Rollback incomplete for $arg. Keep $EAC_STATE."
+      fi
+    done
+    rm -- "$EAC_STATE"
+    note "Reboot to finish undoing the recorded Bazzite EAC kargs."
+    return
+  fi
+
+  reset_counts
+  eac_prereqs
+  if (( N_MISSING )); then
+    echo "Resolve the missing prerequisites first. Boot settings left alone." >&2
+    exit 1
+  fi
+  if [[ -e $EAC_STATE ]]; then
+    echo "Review $EAC_STATE or run --undo-eac before making further changes." >&2
+    exit 1
+  fi
+  current="$(rpm-ostree kargs)" || die "Cannot read current rpm-ostree kargs."
+  eac_options "$current" || die "Conflicting kargs found. Review rpm-ostree kargs before retrying."
+  if (( ! ${#EAC_MISSING[@]} )); then
+    skip "Bazzite EAC kargs. Reboot and run --check --eac"
+    return
+  fi
+  for arg in "${EAC_MISSING[@]}"; do
+    cmd+=("--append-if-missing=$arg")
+  done
+  printf 'Will append Bazzite kargs: %s\n' "${EAC_MISSING[*]}"
+  note "Lockdown can block unsigned drivers, hibernation and some tuning tools."
+  note "Official Bazzite guidance advises against Secure Boot / lockdown on Steam Deck."
+  note "Have disk recovery keys and a working backup before changing boot settings."
+  if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
+    echo "Cancelled. No changes made."
+    exit 1
+  fi
+  (umask 077; set -C; printf '%s\n' "${EAC_MISSING[@]}" > "$EAC_STATE")
+  sudo rpm-ostree kargs "${cmd[@]}" || die "rpm-ostree kargs failed. Keep $EAC_STATE."
+  current="$(rpm-ostree kargs)" || die "Cannot verify rpm-ostree kargs. Keep $EAC_STATE."
+  eac_options "$current" || die "Cannot verify kargs after update. Keep $EAC_STATE."
+  if (( ${#EAC_MISSING[@]} )); then
+    die "Could not verify all kargs (${EAC_MISSING[*]}). Keep $EAC_STATE."
+  fi
+  note "Keep $EAC_STATE for --undo-eac. Reboot, then run ujust check-anticheat or --check --eac."
+}
+
 distro_handle_eac() {
-  eac_check
+  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
 }
 
 # Bazzite report hooks -----------------------------------------------------
@@ -165,7 +271,11 @@ distro_report_base_and_gpu() {
       ;;
     intel)
       group "Intel graphics (Bazzite image)"
-      pass "Intel Mesa and Vulkan included in Bazzite image"
+      if [[ -d /sys/module/xe || -d /sys/module/i915 ]]; then
+        pass "Intel kernel driver loaded (xe/i915)"
+      else
+        row INFO "Intel Mesa and Vulkan included in Bazzite image"
+      fi
       ;;
     *)
       group "Graphics"
@@ -230,9 +340,12 @@ EOF
 
 distro_guide_eac() {
   cat <<'EOF'
-Run a read-only prerequisite check on Bazzite with:
-  bash linux-setup.sh --check --eac
-Bazzite is an immutable image, so setup does not edit kernel boot arguments.
+Bazzite includes ujust check-anticheat and rpm-ostree kargs management:
+  bash linux-setup.sh --check --eac   (checks runtime state + ujust check-anticheat)
+  bash linux-setup.sh --eac           (appends missing EAC kargs via rpm-ostree)
+  bash linux-setup.sh --undo-eac      (removes recorded kargs in bazzite-eac-args.txt)
+Enroll Bazzite's Secure Boot key if needed with: ujust enroll-secure-boot-key
+Avoid enabling Secure Boot or kernel lockdown on Steam Deck handhelds.
 EOF
 }
 
