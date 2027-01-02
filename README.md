@@ -195,9 +195,12 @@ verifies prerequisites and conflicts, records added kargs in `bazzite-eac-args.t
 and applies them via `rpm-ostree kargs --append-if-missing`; `--undo-eac` removes
 only the recorded kargs. (Avoid Secure Boot/lockdown on Steam Deck handhelds.)
 
-**Ubuntu and Kubuntu** use a guard-railed GRUB drop-in: `--check --eac` verifies
-Secure Boot, TPM 2.0, IOMMU, module taint, BPF LSM, kernel lockdown, `kexec`
-and DMA translation; `--eac` validates prerequisites and GRUB conflicts, preserves
+**Ubuntu and Kubuntu** use Canonical's pre-signed kernel modules and a
+guard-railed GRUB drop-in: `--check --eac` verifies Secure Boot, TPM 2.0,
+IOMMU, official signed Ubuntu kernel, module taint, Canonical-signed NVIDIA
+module (no local DKMS), BPF LSM, kernel lockdown, `kexec` and DMA translation;
+`--eac` switches NVIDIA DKMS installs to Canonical's pre-signed
+`linux-modules-nvidia-*` package (so no custom MOK key is needed), preserves
 AppArmor while appending `bpf` to `lsm=` if needed, writes
 `/etc/default/grub.d/90-pc-setup-eac.cfg` with a SHA-256 record in
 `ubuntu-eac-args.txt`, and runs `update-grub`; `--undo-eac` verifies the file

@@ -67,6 +67,7 @@ for os in fedora cachyos ubuntu; do
               'nvidia-driver-560, (kernel modules provided by linux-modules-nvidia-560-generic)' \
               'nvidia-driver-570-open, (kernel modules provided by linux-modules-nvidia-570-open-generic)'
           }
+          pkg_avail() { return 0; }
           ensure_apt_lists() { :; }
           have() { [[ $1 == dkms ]]; }
           secure_boot_on() { return 1; }
@@ -78,6 +79,7 @@ for os in fedora cachyos ubuntu; do
           rm -f "$tmp/nv-installed"
           install_ubuntu_nvidia_driver
           grep -q 'nvidia-driver-570-open' "$tmp/nv-build"
+          grep -q 'linux-modules-nvidia-570-open-generic' "$tmp/nv-build"
           if grep -q 'server' "$tmp/nv-build"; then exit 1; fi
           grep -qx 'linux-headers-testkernel' "$tmp/nv-build"
           grep -qx 'dkms autoinstall -k testkernel' "$tmp/nv-build"
@@ -117,27 +119,51 @@ for os in fedora cachyos ubuntu; do
       rm -f "$tmp/test-key.asc" "$tmp/key-link.asc"
       if compgen -G "$SETUP_DIR/.installer-*" >/dev/null; then exit 1; fi
 
-      # Exercise Ubuntu EAC drop-in creation, tampered-file rejection and clean undo.
+      # Exercise Ubuntu EAC drop-in creation, Canonical pre-signed NVIDIA switch,
+      # tampered-file rejection and clean undo.
       (
         EAC_STATE="$SETUP_DIR/ubuntu-eac-args.txt"
         UBUNTU_EAC_CFG="$SETUP_DIR/90-pc-setup-eac.cfg"
-        export EAC=enable
-        have() { [[ $1 == update-grub ]]; }
-        eac_prereqs() { export N_MISSING=0; }
+        export EAC=enable GPU=nvidia
+        have() { [[ $1 == update-grub || $1 == ubuntu-drivers ]]; }
+        ensure_apt_lists() { :; }
+        pkg_avail() { return 0; }
+        pkg_ok() { [[ $1 == "linux-image-$(uname -r)" || $1 == nvidia-driver-570-open ]]; }
+        ubuntu_nvidia_branch() { echo 570; }
+        ubuntu-drivers() { echo 'nvidia-driver-570-open, (kernel modules provided by linux-modules-nvidia-570-open-generic)'; }
+        ubuntu_nvidia_dkms_pkgs() { if [[ ! -e $SETUP_DIR/dkms-removed ]]; then echo nvidia-dkms-570-open; fi; }
+        ubuntu_nvidia_signer_canonical() { [[ -e $SETUP_DIR/presigned-installed ]]; }
+        ubuntu_local_mok_enrolled() { return 1; }
+        eac_secure_boot_ok() { return 0; }
+        eac_prereqs() {
+          export N_MISSING=0
+          ubuntu_find_presigned_nvidia_pkgs
+        }
         ubuntu_grub_cmdline() { echo 'quiet splash lockdown=integrity'; }
         put_file() { cat > "$1"; }
         sudo() {
           if [[ $1 == update-grub ]]; then echo updated >> "$SETUP_DIR/grub-updates"; return 0; fi
+          if [[ $* == *'apt-get install'*linux-modules-nvidia-570-open-generic* ]]; then
+            touch "$SETUP_DIR/presigned-installed"
+            echo "$*" >> "$SETUP_DIR/apt-ops"
+            return 0
+          fi
+          if [[ $* == *'apt-get remove'*nvidia-dkms-570-open* ]]; then
+            touch "$SETUP_DIR/dkms-removed"
+            echo "$*" >> "$SETUP_DIR/apt-ops"
+            return 0
+          fi
           "$@"
         }
-        # Patch /proc/cmdline, /etc/default/grub and /sys/kernel/security/lsm reads via helpers
         mkdir -p "$SETUP_DIR/mock"
         echo 'quiet splash' > "$SETUP_DIR/mock/cmdline"
         echo 'landlock,lockdown,yama,integrity,apparmor' > "$SETUP_DIR/mock/lsm"
         touch "$SETUP_DIR/mock/grub"
         eval "$(declare -f eac_change | sed "s|/etc/default/grub|$SETUP_DIR/mock/grub|g;s|/proc/cmdline|$SETUP_DIR/mock/cmdline|g;s|/sys/kernel/security/lsm|$SETUP_DIR/mock/lsm|g")"
         eac_change <<< y
-        [[ -f $UBUNTU_EAC_CFG && -f $EAC_STATE ]]
+        [[ -f $UBUNTU_EAC_CFG && -f $EAC_STATE && -e $SETUP_DIR/presigned-installed && -e $SETUP_DIR/dkms-removed ]]
+        grep -q 'linux-modules-nvidia-570-open-generic' "$SETUP_DIR/apt-ops"
+        grep -q 'nvidia-dkms-570-open' "$SETUP_DIR/apt-ops"
         if grep -q 'lockdown=integrity' "$UBUNTU_EAC_CFG"; then exit 1; fi
         grep -q 'iommu.passthrough=0' "$UBUNTU_EAC_CFG"
         grep -q 'lsm=landlock,lockdown,yama,integrity,apparmor,bpf' "$UBUNTU_EAC_CFG"

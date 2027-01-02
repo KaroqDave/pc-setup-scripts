@@ -271,7 +271,7 @@ distro_report_flatpak_extra() {
   fi
 }
 
-# Ubuntu EAC v2 (guard-railed GRUB drop-in + verified rollback) ------------
+# Ubuntu EAC v2 (guard-railed GRUB drop-in + Canonical pre-signed NVIDIA) --
 EAC_STATE="${SETUP_DIR:-.}/ubuntu-eac-args.txt"
 UBUNTU_EAC_CFG=/etc/default/grub.d/90-pc-setup-eac.cfg
 
@@ -279,16 +279,126 @@ ubuntu_intel_va_ok() {
   pkg_ok intel-media-va-driver-non-free || pkg_ok intel-media-va-driver
 }
 
+ubuntu_kernel_official_ok() {
+  pkg_ok "linux-image-$(uname -r)"
+}
+
+ubuntu_nvidia_signer_canonical() {
+  local kver="${1:-$(uname -r)}" signer
+  signer="$(modinfo -k "$kver" -F signer nvidia 2>/dev/null || true)"
+  [[ $signer == *"Canonical Ltd."* ]]
+}
+
+ubuntu_nvidia_dkms_pkgs() {
+  dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'nvidia-dkms-*' 2>/dev/null |
+    awk '$1 == "installed" { print $2 }'
+}
+
+ubuntu_nvidia_no_dkms() {
+  [[ -z "$(ubuntu_nvidia_dkms_pkgs)" ]]
+}
+
+ubuntu_local_mok_enrolled() {
+  have mokutil && [[ -r /var/lib/shim-signed/mok/MOK.der ]] &&
+    mokutil --test-key /var/lib/shim-signed/mok/MOK.der >/dev/null 2>&1
+}
+
+ubuntu_kernel_flavor() {
+  local rel="${1:-$(uname -r)}"
+  if [[ -n ${OS_VERSION_ID:-} ]] && pkg_ok "linux-generic-hwe-$OS_VERSION_ID"; then
+    echo "generic-hwe-$OS_VERSION_ID"
+  elif [[ -n ${OS_VERSION_ID:-} ]] && pkg_ok "linux-lowlatency-hwe-$OS_VERSION_ID"; then
+    echo "lowlatency-hwe-$OS_VERSION_ID"
+  elif [[ $rel == *-lowlatency ]]; then
+    echo lowlatency
+  else
+    echo generic
+  fi
+}
+
+# Parse ubuntu-drivers list for the newest desktop driver and its Canonical
+# pre-signed linux-modules-nvidia-* package (avoiding -server and DKMS).
+ubuntu_select_nvidia_packages() {
+  local list line mod
+  UBUNTU_NV_DRIVER_PKG=""
+  UBUNTU_NV_MOD_PKG=""
+  list="$(ubuntu-drivers list 2>/dev/null || true)"
+  line="$(awk -F'[, ]' '$1 ~ /^nvidia-driver-[0-9]+-open$/ { print $0 }' <<< "$list" | sort -V | tail -1 || true)"
+  if [[ -z $line ]]; then
+    line="$(awk -F'[, ]' '$1 ~ /^nvidia-driver-[0-9]+$/ { print $0 }' <<< "$list" | sort -V | tail -1 || true)"
+  fi
+  [[ -n $line ]] || return 1
+  UBUNTU_NV_DRIVER_PKG="$(awk -F'[, ]' '{ print $1 }' <<< "$line")"
+  if [[ $line =~ kernel\ modules\ provided\ by\ ([a-zA-Z0-9._+-]+) ]]; then
+    mod="${BASH_REMATCH[1]}"
+    if [[ $mod == linux-modules-nvidia-* ]]; then
+      UBUNTU_NV_MOD_PKG="$mod"
+    fi
+  fi
+  return 0
+}
+
+# Find Canonical pre-signed linux-modules-nvidia-* package(s) matching the
+# installed NVIDIA branch and running Ubuntu kernel.
+ubuntu_find_presigned_nvidia_pkgs() {
+  local branch variant flavor kver line mod meta
+  UBUNTU_EAC_PRESIGNED_PKGS=()
+  branch="$(ubuntu_nvidia_branch)"
+  [[ -n $branch ]] || return 1
+  variant=""
+  if kmod_is_open || pkg_ok "nvidia-driver-${branch}-open" || pkg_ok "nvidia-dkms-${branch}-open"; then
+    variant="-open"
+  fi
+  kver="$(uname -r)"
+  flavor="$(ubuntu_kernel_flavor "$kver")"
+  if have ubuntu-drivers; then
+    line="$(ubuntu-drivers list 2>/dev/null |
+      awk -F'[, ]' -v d="nvidia-driver-${branch}${variant}" '$1 == d { print $0; exit }' || true)"
+    if [[ $line =~ kernel\ modules\ provided\ by\ ([a-zA-Z0-9._+-]+) ]]; then
+      mod="${BASH_REMATCH[1]}"
+      if [[ $mod == linux-modules-nvidia-* ]] && pkg_avail "$mod"; then
+        UBUNTU_EAC_PRESIGNED_PKGS+=("$mod")
+      fi
+    fi
+  fi
+  meta="linux-modules-nvidia-${branch}${variant}-${flavor}"
+  if (( ! ${#UBUNTU_EAC_PRESIGNED_PKGS[@]} )) && pkg_avail "$meta"; then
+    UBUNTU_EAC_PRESIGNED_PKGS+=("$meta")
+  fi
+  mod="linux-modules-nvidia-${branch}${variant}-${kver}"
+  if pkg_avail "$mod" && [[ " ${UBUNTU_EAC_PRESIGNED_PKGS[*]} " != *" $mod "* ]]; then
+    UBUNTU_EAC_PRESIGNED_PKGS+=("$mod")
+  fi
+  (( ${#UBUNTU_EAC_PRESIGNED_PKGS[@]} > 0 ))
+}
+
 eac_prereqs() {
   local taint
+  UBUNTU_EAC_PRESIGNED_PKGS=()
   item "Secure Boot enabled" eac_secure_boot_ok
   item "TPM 2.0 (AMD fTPM or Intel PTT)" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU (AMD-Vi or VT-d)" compgen -G '/sys/class/iommu/*'
+  item "Official signed Ubuntu kernel (linux-image-$(uname -r))" ubuntu_kernel_official_ok
   taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
   if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
     pass "No unsigned module taint"
   else
     absent "Cannot rule out unsigned modules. Check drivers before lockdown."
+  fi
+  if [[ $GPU == nvidia ]]; then
+    if [[ $MODE == check ]]; then
+      item "Canonical-signed NVIDIA kernel module (not local DKMS)" ubuntu_nvidia_signer_canonical
+      item "No local NVIDIA DKMS package installed" ubuntu_nvidia_no_dkms
+    elif ubuntu_nvidia_signer_canonical && ubuntu_nvidia_no_dkms; then
+      pass "Canonical-signed NVIDIA kernel module (not local DKMS)"
+    elif ubuntu_find_presigned_nvidia_pkgs; then
+      row INFO "Will switch NVIDIA module from DKMS to Canonical pre-signed: ${UBUNTU_EAC_PRESIGNED_PKGS[*]}"
+    else
+      absent "No Canonical pre-signed NVIDIA module found for kernel $(uname -r). Boot a standard Ubuntu kernel first."
+    fi
+    if ubuntu_local_mok_enrolled; then
+      row INFO "Local DKMS MOK (/var/lib/shim-signed/mok/MOK.der) is enrolled. Remove it after switching to Canonical pre-signed modules: sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der"
+    fi
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
     if grep -qw bpf /sys/kernel/security/lsm; then
@@ -304,9 +414,6 @@ eac_prereqs() {
     row INFO "BPF LSM unavailable to this user. Check sudo cat /sys/kernel/security/lsm"
   fi
   row INFO "Epic verifies measured boot, trusted keys and modules separately."
-  if [[ $GPU == nvidia ]]; then
-    row INFO "Locally signed NVIDIA DKMS modules or custom MOK keys can prevent EAC approval."
-  fi
 }
 
 eac_check() {
@@ -405,12 +512,17 @@ eac_change() {
     add_args+=("$lsm_arg")
   fi
 
-  if (( ! ${#add_args[@]} )); then
+  if (( ! ${#add_args[@]} && ! ${#UBUNTU_EAC_PRESIGNED_PKGS[@]} )); then
     skip "Ubuntu EAC boot arguments. Reboot and run --check --eac"
     return
   fi
 
-  printf 'Will write %s with: %s\n' "$UBUNTU_EAC_CFG" "${add_args[*]}"
+  if (( ${#UBUNTU_EAC_PRESIGNED_PKGS[@]} )); then
+    printf 'Will switch NVIDIA driver to Canonical pre-signed module(s): %s\n' "${UBUNTU_EAC_PRESIGNED_PKGS[*]}"
+  fi
+  if (( ${#add_args[@]} )); then
+    printf 'Will write %s with: %s\n' "$UBUNTU_EAC_CFG" "${add_args[*]}"
+  fi
   note "Lockdown can block unsigned drivers (including unsigned DKMS modules), hibernation and some tuning tools."
   note "Have disk recovery keys and a working backup before changing boot settings."
   if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
@@ -418,17 +530,40 @@ eac_change() {
     exit 1
   fi
 
-  put_file "$UBUNTU_EAC_CFG" 0644 <<EOF
+  if (( ${#UBUNTU_EAC_PRESIGNED_PKGS[@]} )); then
+    local -a dkms_pkgs=()
+    mapfile -t dkms_pkgs < <(ubuntu_nvidia_dkms_pkgs)
+    ensure_apt_lists
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${UBUNTU_EAC_PRESIGNED_PKGS[@]}" \
+      || die "Failed to install Canonical pre-signed NVIDIA module(s). Boot settings left alone."
+    if (( ${#dkms_pkgs[@]} )); then
+      sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y "${dkms_pkgs[@]}" \
+        || note "Could not remove old DKMS package(s): ${dkms_pkgs[*]}"
+    fi
+    if ! ubuntu_nvidia_signer_canonical; then
+      die "NVIDIA module for $(uname -r) is still not Canonical-signed. Boot settings left alone."
+    fi
+  fi
+
+  if (( ${#add_args[@]} )); then
+    put_file "$UBUNTU_EAC_CFG" 0644 <<EOF
 # Added by linux-setup.sh --eac (remove with --undo-eac)
 GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT ${add_args[*]}"
 EOF
-  actual_hash="$(sudo sha256sum "$UBUNTU_EAC_CFG" | awk '{print $1}')"
-  [[ $actual_hash =~ ^[0-9a-f]{64}$ ]] || die "Could not hash $UBUNTU_EAC_CFG."
-  (umask 077; set -C; printf '%s\n%s\n' "$actual_hash" "${add_args[*]}" > "$EAC_STATE")
-  if ! sudo update-grub; then
-    die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
+    actual_hash="$(sudo sha256sum "$UBUNTU_EAC_CFG" | awk '{print $1}')"
+    [[ $actual_hash =~ ^[0-9a-f]{64}$ ]] || die "Could not hash $UBUNTU_EAC_CFG."
+    (umask 077; set -C; printf '%s\n%s\n' "$actual_hash" "${add_args[*]}" > "$EAC_STATE")
+    if ! sudo update-grub; then
+      die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
+    fi
+    note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
+  else
+    note "Reboot and run --check --eac to verify the Canonical-signed NVIDIA module."
   fi
-  note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
+  if ubuntu_local_mok_enrolled; then
+    note "After confirming boot works with Canonical's pre-signed NVIDIA module, remove your old DKMS MOK:"
+    note "  sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der"
+  fi
 }
 
 distro_handle_eac() {
@@ -467,6 +602,11 @@ distro_report_base_and_gpu() {
       nvidia_runtime
       if kmod_is_open; then row INFO "Open NVIDIA kernel module on disk"
       else row INFO "NVIDIA module proprietary or unavailable"; fi
+      if ubuntu_nvidia_signer_canonical "$(newest_kernel)"; then
+        row INFO "Canonical-signed prebuilt NVIDIA kernel module (no MOK required)"
+      else
+        row INFO "NVIDIA kernel module is locally built (DKMS) or unsigned"
+      fi
       item "Matching module for the newest kernel" kmod_for_newest
       item "CUDA and OpenCL runtime" ubuntu_nvidia_compute_ok
       item "Vulkan loader and tools" pkg_ok libvulkan1 vulkan-tools
@@ -589,14 +729,13 @@ EOF
 distro_guide_eac() {
   cat <<'EOF'
 On Ubuntu/Kubuntu with GRUB, run separately:
-  bash linux-setup.sh --check --eac   (verify Secure Boot, TPM 2.0, IOMMU, LSM, kargs)
-  bash linux-setup.sh --eac           (write /etc/default/grub.d/90-pc-setup-eac.cfg + update-grub)
+  bash linux-setup.sh --check --eac   (verify Secure Boot, TPM 2.0, IOMMU, LSM, Canonical NVIDIA signing, kargs)
+  bash linux-setup.sh --eac           (ensure Canonical pre-signed NVIDIA module, write GRUB drop-in + update-grub)
   bash linux-setup.sh --undo-eac      (verify hash, remove drop-in + update-grub)
-Setup checks hardware prerequisites and conflicts before writing the drop-in,
-preserves AppArmor while adding bpf to lsm= if needed, and keeps
-ubuntu-eac-args.txt for verified rollback.
-Note: locally signed NVIDIA DKMS modules or custom MOK keys can still fail
-Epic's remote attestation even when local kernel checks pass.
+On NVIDIA systems, setup prefers Canonical's pre-signed linux-modules-nvidia-*
+packages over local DKMS builds so Secure Boot and kernel lockdown work without
+a custom MOK key. If an old local DKMS MOK is still enrolled, remove it after
+rebooting with: sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der
 EOF
 }
 
@@ -695,20 +834,20 @@ install_ubuntu_repo_key() {
 }
 
 install_ubuntu_nvidia_driver() {
-  local rec target_kernel branch
+  local target_kernel branch
+  local -a install_pkgs=()
   step "Checking the NVIDIA driver"
   if [[ -z "$(nv_installed_version)" ]]; then
     need_pkgs ubuntu-drivers-common
-    # Prefer the newest desktop open kernel module driver for Turing+ cards,
-    # falling back to the newest desktop proprietary driver (never -server).
-    # ubuntu-drivers list may append ", (kernel modules provided by ...)" text.
-    rec="$(ubuntu-drivers list 2>/dev/null | awk -F'[, ]' '{print $1}' | grep -E '^nvidia-driver-[0-9]+-open$' | sort -V | tail -1 || true)"
-    if [[ -z $rec ]]; then
-      rec="$(ubuntu-drivers list 2>/dev/null | awk -F'[, ]' '{print $1}' | grep -E '^nvidia-driver-[0-9]+$' | sort -V | tail -1 || true)"
-    fi
     ensure_apt_lists
-    if [[ -n $rec ]]; then
-      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$rec"
+    if ubuntu_select_nvidia_packages; then
+      install_pkgs=("$UBUNTU_NV_DRIVER_PKG")
+      if [[ -n $UBUNTU_NV_MOD_PKG ]] && pkg_avail "$UBUNTU_NV_MOD_PKG"; then
+        # Explicitly include Canonical's pre-signed linux-modules-nvidia-* package
+        # so APT does not fall back to locally compiled DKMS + MOK signing.
+        install_pkgs+=("$UBUNTU_NV_MOD_PKG")
+      fi
+      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${install_pkgs[@]}"
     else
       sudo DEBIAN_FRONTEND=noninteractive ubuntu-drivers install || mark_manual
     fi
@@ -727,7 +866,8 @@ install_ubuntu_nvidia_driver() {
       fi
     fi
   fi
-  if secure_boot_on && [[ -f /var/lib/shim-signed/mok/MOK.der ]] && have mokutil; then
+  if secure_boot_on && ! ubuntu_nvidia_signer_canonical "$(newest_kernel)" &&
+     [[ -f /var/lib/shim-signed/mok/MOK.der ]] && have mokutil; then
     if ! mokutil --test-key /var/lib/shim-signed/mok/MOK.der >/dev/null 2>&1; then
       note "Secure Boot is ON: if Ubuntu queued a MOK key for DKMS, enroll it at the blue MOK screen on reboot."
     fi

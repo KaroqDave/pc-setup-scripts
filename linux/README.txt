@@ -65,11 +65,12 @@ What each distribution backend sets up
            checks/installs missing 32-bit gaming libs, Steam, Lutris and
            ProtonPlus, and uses CachyOS repos first with AUR fallback via paru.
   Ubuntu   Enables universe, multiverse and i386 multiarch (for gaming), uses
-           ubuntu-drivers for NVIDIA or Mesa RADV/ANV for AMD/Intel, installs
-           amd64-microcode, native Steam/Lutris + ProtonPlus, official APT
-           repos for VS Code, Cursor and Mozilla Firefox (avoiding Snap browser
-           stubs), and --flatpak adds Flatpak + Flathub + Discover/GNOME
-           Software integration.
+           Canonical pre-signed linux-modules-nvidia-* packages with desktop
+           open drivers for NVIDIA (avoiding local DKMS/MOK where supported) or
+           Mesa RADV/ANV for AMD/Intel, installs CPU microcode, native
+           Steam/Lutris + ProtonPlus, official APT repos for VS Code, Cursor
+           and Mozilla Firefox (avoiding Snap browser stubs), and --flatpak
+           adds Flatpak + Flathub + Discover/GNOME Software integration.
 
 What setup intentionally leaves alone
   Network, firewall, memory, audio, Btrfs snapshots, GameMode/X3D configs and
