@@ -1,5 +1,77 @@
 # PC setup scripts
 
+## v2.0.0
+
+### Unified Linux and Windows experience
+
+- Both platforms now open the same interactive menu by default when run with
+  no arguments. Explicit CLI flags continue to bypass the menu.
+- Menu selections are organized into matching categories (`System & Drivers /
+  Extras`, `Gaming`, `Browsers & Apps`, `Hardware & Tuning` on Windows, and
+  `Development`) with consistent profile names (`minimal`, `gaming`,
+  `developer`, `workstation`, `custom`).
+- `--gaming` / `-gaming` is now a lean, universal gaming stack:
+  - **Windows:** installs only the required game runtimes (Visual C++, DirectX
+    legacy, .NET 10 Desktop Runtime) and Steam. Battle.net, Epic, EA, Ubisoft,
+    GOG and 7-Zip remain optional toggles. Replaced `-nobase` with `-nogaming`
+    and added `-nodev`.
+  - **Linux:** installs the needed GPU 32-bit/Vulkan gaming dependencies for
+    NVIDIA, AMD or Intel, plus Steam, Lutris and ProtonPlus — skipping
+    components already pre-installed on gaming distros. Added `--discord`,
+    `--obs` and `--vlc` for cross-platform app parity.
+
+### Unified Linux script, Ubuntu/Kubuntu and Bazzite
+
+- Replaced separate Linux scripts with one modular `linux/linux-setup.sh`
+  (`lib/common.sh` + `distros/`) that auto-detects **Fedora 44/45+**,
+  **Bazzite**, **CachyOS**, and **Ubuntu/Kubuntu (24.04 LTS, 26.04 LTS,
+  26.10+)**.
+- **Bazzite:** skips image-managed GPU drivers, 32-bit gaming libs, codecs and
+  pre-installed gaming apps; updates via `ujust update` (or `rpm-ostree
+  upgrade` + `flatpak update`); installs missing desktop apps from Flathub and
+  CLI dev tools via Homebrew (`brew`) without `rpm-ostree` layering.
+- **Ubuntu and Kubuntu:** enables `universe`, `multiverse` and `i386`
+  multiarch, installs desktop NVIDIA open drivers with Canonical pre-signed
+  `linux-modules-nvidia-*` packages (avoiding local DKMS/MOK where supported),
+  avoids Canonical's Snap browser stubs via Mozilla's official APT repo or
+  Flathub, and configures Flatpak + Flathub + KDE Discover / GNOME Software
+  integration with `--flatpak`.
+- Removed unneeded Linux system tweaks and gaming extras (`--x3d`,
+  `--undo-x3d`, `--snapshots`, `--lan`, `--no-tuning`, `--sunshine`, `--lact`,
+  `--containers`, GameMode, MangoHud, gamescope, GOverlay, Heroic, ProtonUp-Qt,
+  Protontricks, GPU Screen Recorder and `dlss-swapper`).
+
+### EAC Linux v2 and GPU/Flatpak hardening
+
+- **CachyOS:** `--eac` verifies UEFI/TPM 2.0/IOMMU, installs
+  `linux-cachyos-eac` (+ prebuilt NVIDIA EAC module on NVIDIA) and runs
+  CachyOS's official `eac-setup`.
+- **Bazzite:** `--check --eac` integrates `ujust check-anticheat`; `--eac` and
+  `--undo-eac` apply and roll back verified `rpm-ostree kargs` using
+  `bazzite-eac-args.txt`.
+- **Ubuntu/Kubuntu:** `--eac` verifies official signed Ubuntu kernel and
+  switches NVIDIA DKMS installs to Canonical pre-signed
+  `linux-modules-nvidia-*` modules before writing a guard-railed GRUB drop-in
+  (`/etc/default/grub.d/90-pc-setup-eac.cfg`, preserving AppArmor and adding
+  `bpf` to `lsm=` if needed) with SHA-256 verified `--undo-eac` rollback.
+- **Fedora:** retains verified per-entry `grubby` EAC v2 setup and rollback.
+- Hardened NVIDIA, AMD and Intel stacks across Linux: 64/32-bit Vulkan loaders
+  for Steam and Lutris, Intel CPU microcode (`intel-ucode` / `intel-microcode`)
+  and Intel VA-API checks, NVIDIA suspend/hibernate/resume services, and fixed
+  system-vs-user Flathub remote checks in `flathub_ready()`.
+- Updated Windows diagnostics `SetupAPI-display` collection to include NVIDIA
+  and Intel display install logs alongside AMD.
+
+### Upgrading
+
+- Extract the v2.0.0 download into a fresh folder. On Linux, replace old
+  `fedora/` or `cachyos/` copies with the unified `linux/` archive (keeping
+  `lib/` and `distros/` beside `linux-setup.sh`).
+- Saved v1.x profiles that reference removed flags (`--x3d`, `--no-heroic`,
+  `-nobase`, etc.) should be recreated or edited before running. Keep any old
+  rollback files (`*-x3d-files.txt`, `fedora-eac-args.txt`,
+  `backups\gaming-settings.json`) with the script version that created them.
+
 ## v1.9.1
 
 ### Windows

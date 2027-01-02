@@ -59,7 +59,7 @@ jobs:
           v="$VERSION"
           mkdir -p dist
 
-          # Linux (Fedora, CachyOS, Ubuntu/Kubuntu): tar.gz keeps executable bits.
+          # Linux (Fedora, Bazzite, CachyOS, Ubuntu/Kubuntu): tar.gz keeps executable bits.
           mkdir -p "dist/linux-setup-$v/lib" "dist/linux-setup-$v/distros"
           cp linux/linux-setup.sh linux/README.txt "dist/linux-setup-$v/"
           cp linux/lib/*.sh "dist/linux-setup-$v/lib/"
