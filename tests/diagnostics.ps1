@@ -37,6 +37,7 @@ try {
         '     inf: C:\AMD\known.inf')
     $setup = Join-Path $root 'windows-setup.ps1'
     Copy-Item (Join-Path $source 'windows-setup.ps1') $setup
+    Copy-Item (Join-Path $source 'lib') (Join-Path $root 'lib') -Recurse
     $collector = Get-Content -LiteralPath (Join-Path $source 'windows-diagnostics.ps1') -Raw
     foreach ($var in 'SystemRoot','SystemDrive','ProgramData','ProgramFiles') {
         $collector = $collector.Replace('$env:' + $var, '$fixture')
