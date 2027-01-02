@@ -81,7 +81,8 @@ Easy Anti-Cheat Linux v2 (opt-in, separate commands or Menu > E)
                                       log, Steam EAC runtime, ujust/sbctl)
   bash linux-setup.sh --eac          (Fedora: grubby per-entry; Atomic:
                                       rpm-ostree kargs; CachyOS: eac-setup;
-                                      Ubuntu/Mint: global or dedicated entry)
+                                      Ubuntu/Mint: global or dedicated entry
+                                      + 'Reboot into EAC v2' Start Menu app)
   bash linux-setup.sh --eac-boot     (one-shot cold reboot into dedicated EAC
                                       entry on CachyOS or Ubuntu/Mint)
   bash linux-setup.sh --undo-eac     (Fedora, Atomic, Ubuntu/Mint: verified

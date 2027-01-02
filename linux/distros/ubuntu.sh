@@ -286,6 +286,8 @@ EAC_STATE="${SETUP_DIR:-.}/${OS_ID:-ubuntu}-eac-args.txt"
 UBUNTU_EAC_CFG=/etc/default/grub.d/90-pc-setup-eac.cfg
 UBUNTU_EAC_ENTRY=/etc/grub.d/42_pc_setup_eac
 UBUNTU_EAC_SAVED_CFG=/etc/default/grub.d/90-pc-setup-eac-saved.cfg
+UBUNTU_EAC_BOOT_BIN=/usr/local/sbin/pc-setup-eac-boot
+UBUNTU_EAC_DESKTOP=/usr/local/share/applications/pc-setup-eac-boot.desktop
 UBUNTU_EAC_ENTRY_ID=pc-setup-eac
 
 ubuntu_bpf_lsm_supported() {
@@ -462,7 +464,12 @@ eac_check() {
   if [[ $OS_ID == pop ]]; then
     note "Pop!_OS uses systemd-boot (kernelstub) and a System76 kernel rather than GRUB."
   elif [[ -f $UBUNTU_EAC_ENTRY ]]; then
-    note "Dedicated EAC GRUB entry installed ($UBUNTU_EAC_ENTRY). Use --eac-boot (or Menu > E > 3) to reboot into it."
+    if [[ -f $UBUNTU_EAC_DESKTOP && -x $UBUNTU_EAC_BOOT_BIN ]]; then
+      pass "Start Menu EAC reboot launcher ($UBUNTU_EAC_DESKTOP)"
+    else
+      row INFO "Start Menu EAC reboot launcher not found ($UBUNTU_EAC_DESKTOP)"
+    fi
+    note "Dedicated EAC GRUB entry installed ($UBUNTU_EAC_ENTRY). Click 'Reboot into EAC v2' in your Start Menu or run --eac-boot."
   fi
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
@@ -538,7 +545,8 @@ eac_change() {
         rec_path="${rec_line#file=}"
         rec_hash="${rec_path##*:}"
         rec_path="${rec_path%:*}"
-        if [[ ( $rec_path != "$UBUNTU_EAC_ENTRY" && $rec_path != "$UBUNTU_EAC_SAVED_CFG" ) ||
+        if [[ ( $rec_path != "$UBUNTU_EAC_ENTRY" && $rec_path != "$UBUNTU_EAC_SAVED_CFG" &&
+                $rec_path != "$UBUNTU_EAC_BOOT_BIN" && $rec_path != "$UBUNTU_EAC_DESKTOP" ) ||
               ! $rec_hash =~ ^[0-9a-f]{64}$ ]]; then
           echo "Invalid EAC record. Review $EAC_STATE." >&2
           exit 1
@@ -570,6 +578,9 @@ eac_change() {
         sudo rm -- "$rec_path" || die "Could not remove $rec_path. Record kept."
       done
       sudo update-grub || die "update-grub failed. Review GRUB configuration before reboot."
+      if have update-desktop-database && [[ -d /usr/local/share/applications ]]; then
+        sudo update-desktop-database /usr/local/share/applications 2>/dev/null || true
+      fi
       rm -- "$EAC_STATE"
       note "Reboot to finish undoing the recorded $(distro_title) EAC changes."
       return
@@ -610,7 +621,8 @@ eac_change() {
     echo "Resolve the missing prerequisites first. Boot settings left alone." >&2
     exit 1
   fi
-  if [[ -e $EAC_STATE || -e $UBUNTU_EAC_CFG || -e $UBUNTU_EAC_ENTRY || -e $UBUNTU_EAC_SAVED_CFG ]]; then
+  if [[ -e $EAC_STATE || -e $UBUNTU_EAC_CFG || -e $UBUNTU_EAC_ENTRY ||
+        -e $UBUNTU_EAC_SAVED_CFG || -e $UBUNTU_EAC_BOOT_BIN || -e $UBUNTU_EAC_DESKTOP ]]; then
     echo "Review $EAC_STATE or run --undo-eac before making further changes." >&2
     exit 1
   fi
@@ -649,7 +661,7 @@ eac_change() {
     echo "Choose $(distro_title) EAC boot mode:"
     echo "  1 Global (default)      Apply to standard GRUB boot (no extra boot entry)"
     echo "  2 Dedicated EAC entry   Keep normal boot untouched; add [EAC v2] GRUB entry"
-    echo "                          (reboot into it via --eac-boot or Menu > E > 3)"
+    echo "                          + 'Reboot into EAC v2' Start Menu shortcut"
     if ! read -r -p "Select mode [1=global, 2=dedicated entry, N=cancel] (default 1): " mode_choice; then
       echo "Cancelled. No changes made."
       exit 1
@@ -665,8 +677,11 @@ eac_change() {
         exit 1 ;;
     esac
     if $entry_mode; then
-      printf 'Will create dedicated GRUB entry %s (+ %s) with: %s\n' \
-        "$UBUNTU_EAC_ENTRY" "$UBUNTU_EAC_SAVED_CFG" "${add_args[*]}"
+      printf 'Will create dedicated GRUB entry %s (+ %s),\n' \
+        "$UBUNTU_EAC_ENTRY" "$UBUNTU_EAC_SAVED_CFG"
+      printf 'Start Menu launcher %s (+ %s)\n' \
+        "$UBUNTU_EAC_DESKTOP" "$UBUNTU_EAC_BOOT_BIN"
+      printf 'with kernel arguments: %s\n' "${add_args[*]}"
     else
       printf 'Will write %s with: %s\n' "$UBUNTU_EAC_CFG" "${add_args[*]}"
     fi
@@ -739,13 +754,40 @@ EOF
 GRUB_DEFAULT=saved
 GRUB_SAVEDEFAULT=false
 EOF
-      local entry_hash saved_hash
+      put_file "$UBUNTU_EAC_BOOT_BIN" 0755 <<EOF
+#!/bin/sh
+# Added by linux-setup.sh --eac (remove with --undo-eac)
+set -eu
+grub-reboot "$UBUNTU_EAC_ENTRY_ID"
+exec systemctl reboot
+EOF
+      sh -n "$UBUNTU_EAC_BOOT_BIN" || die "Generated EAC reboot helper failed syntax check."
+      put_file "$UBUNTU_EAC_DESKTOP" 0644 <<EOF
+[Desktop Entry]
+Type=Application
+Name=Reboot into EAC v2
+GenericName=Easy Anti-Cheat Boot
+Comment=One-shot cold reboot into the dedicated EAC v2 GRUB boot entry
+Exec=pkexec $UBUNTU_EAC_BOOT_BIN
+Icon=system-reboot
+Terminal=false
+Categories=Game;System;
+Keywords=EAC;Easy Anti-Cheat;Fortnite;Reboot;Gaming;
+EOF
+      local entry_hash saved_hash boot_hash desktop_hash
       entry_hash="$(sudo sha256sum "$UBUNTU_EAC_ENTRY" | awk '{print $1}')"
       saved_hash="$(sudo sha256sum "$UBUNTU_EAC_SAVED_CFG" | awk '{print $1}')"
-      [[ $entry_hash =~ ^[0-9a-f]{64}$ && $saved_hash =~ ^[0-9a-f]{64}$ ]] \
+      boot_hash="$(sudo sha256sum "$UBUNTU_EAC_BOOT_BIN" | awk '{print $1}')"
+      desktop_hash="$(sudo sha256sum "$UBUNTU_EAC_DESKTOP" | awk '{print $1}')"
+      [[ $entry_hash =~ ^[0-9a-f]{64}$ && $saved_hash =~ ^[0-9a-f]{64}$ &&
+         $boot_hash =~ ^[0-9a-f]{64}$ && $desktop_hash =~ ^[0-9a-f]{64}$ ]] \
         || die "Could not hash dedicated EAC entry files."
-      (umask 077; set -C; printf 'mode=entry\nfile=%s:%s\nfile=%s:%s\nargs=%s\n' \
-        "$UBUNTU_EAC_ENTRY" "$entry_hash" "$UBUNTU_EAC_SAVED_CFG" "$saved_hash" "${add_args[*]}" > "$EAC_STATE")
+      (umask 077; set -C; printf 'mode=entry\nfile=%s:%s\nfile=%s:%s\nfile=%s:%s\nfile=%s:%s\nargs=%s\n' \
+        "$UBUNTU_EAC_ENTRY" "$entry_hash" \
+        "$UBUNTU_EAC_SAVED_CFG" "$saved_hash" \
+        "$UBUNTU_EAC_BOOT_BIN" "$boot_hash" \
+        "$UBUNTU_EAC_DESKTOP" "$desktop_hash" \
+        "${add_args[*]}" > "$EAC_STATE")
       if ! sudo update-grub; then
         die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
       fi
@@ -755,9 +797,15 @@ EOF
       if have grub-set-default && ! { have grub-editenv && grub-editenv list 2>/dev/null | grep -q '^saved_entry='; }; then
         sudo grub-set-default 0 || note "Could not initialize grub-set-default 0."
       fi
+      if have update-desktop-database && [[ -d /usr/local/share/applications ]]; then
+        sudo update-desktop-database /usr/local/share/applications 2>/dev/null || true
+      fi
+      if ! have pkexec; then
+        note "pkexec not found: install polkit for the Start Menu shortcut, or use bash linux-setup.sh --eac-boot."
+      fi
       note "Keep $EAC_STATE for --undo-eac."
-      note "Reboot into the dedicated EAC entry with: bash linux-setup.sh --eac-boot (or Menu > E > 3)"
-      note "Always use --eac-boot (or pick the entry on a cold boot) so UEFI/TPM measured boot checks run cleanly."
+      note "Click 'Reboot into EAC v2' in your Start Menu (or run: bash linux-setup.sh --eac-boot)."
+      note "Always use the shortcut or --eac-boot so UEFI/TPM measured boot checks run cleanly."
     else
       put_file "$UBUNTU_EAC_CFG" 0644 <<EOF
 # Added by linux-setup.sh --eac (remove with --undo-eac)
@@ -954,8 +1002,8 @@ EOF
     cat <<EOF
 On $(distro_title) with GRUB, run separately (or use Menu > E):
   bash linux-setup.sh --check --eac   (verify Secure Boot, TPM 2.0, IOMMU, LSM, Canonical NVIDIA signing, kargs)
-  bash linux-setup.sh --eac           (choose Global [default] or Dedicated [EAC v2] GRUB entry + update-grub)
-  bash linux-setup.sh --eac-boot      (one-shot cold reboot into Dedicated [EAC v2] GRUB entry)
+  bash linux-setup.sh --eac           (choose Global [default] or Dedicated [EAC v2] GRUB entry + Start Menu launcher)
+  bash linux-setup.sh --eac-boot      (one-shot cold reboot into Dedicated [EAC v2] GRUB entry; also via Start Menu)
   bash linux-setup.sh --undo-eac      (verify SHA-256 hash(es), remove EAC file(s) + update-grub)
 On NVIDIA systems, setup prefers Canonical's pre-signed linux-modules-nvidia-*
 packages over local DKMS builds so Secure Boot and kernel lockdown work without

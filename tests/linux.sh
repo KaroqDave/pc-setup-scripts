@@ -161,6 +161,8 @@ for os in fedora cachyos ubuntu; do
         touch "$SETUP_DIR/mock/grub"
         UBUNTU_EAC_ENTRY="$SETUP_DIR/42_pc_setup_eac"
         UBUNTU_EAC_SAVED_CFG="$SETUP_DIR/90-pc-setup-eac-saved.cfg"
+        UBUNTU_EAC_BOOT_BIN="$SETUP_DIR/pc-setup-eac-boot"
+        UBUNTU_EAC_DESKTOP="$SETUP_DIR/pc-setup-eac-boot.desktop"
         eval "$(declare -f eac_change | sed "s|/etc/default/grub|$SETUP_DIR/mock/grub|g;s|/proc/cmdline|$SETUP_DIR/mock/cmdline|g;s|/sys/kernel/security/lsm|$SETUP_DIR/mock/lsm|g")"
         # 1) Global mode (choice 1, then y)
         printf '1\ny\n' | eac_change
@@ -194,9 +196,13 @@ for os in fedora cachyos ubuntu; do
           "$@"
         }
         printf '2\ny\n' | eac_change
-        [[ -f $UBUNTU_EAC_ENTRY && -f $UBUNTU_EAC_SAVED_CFG && -f $EAC_STATE ]]
+        [[ -f $UBUNTU_EAC_ENTRY && -f $UBUNTU_EAC_SAVED_CFG && -f $UBUNTU_EAC_BOOT_BIN && -f $UBUNTU_EAC_DESKTOP && -f $EAC_STATE ]]
         grep -qx 'mode=entry' "$EAC_STATE"
         grep -q 'GRUB_DEFAULT=saved' "$UBUNTU_EAC_SAVED_CFG"
+        grep -qx 'Name=Reboot into EAC v2' "$UBUNTU_EAC_DESKTOP"
+        grep -q "Exec=pkexec $UBUNTU_EAC_BOOT_BIN" "$UBUNTU_EAC_DESKTOP"
+        grep -q 'grub-reboot "pc-setup-eac"' "$UBUNTU_EAC_BOOT_BIN"
+        grep -q 'exec systemctl reboot' "$UBUNTU_EAC_BOOT_BIN"
         grep -qx 'grub-set-default 0' "$SETUP_DIR/boot-ops"
         # Execute generated 42_pc_setup_eac against realistic Ubuntu 10_linux output.
         cat > "$SETUP_DIR/mock-10_linux" <<'MOCK10'
@@ -224,14 +230,14 @@ MOCK10
         eac_boot <<< y
         grep -qx 'grub-reboot pc-setup-eac' "$SETUP_DIR/boot-ops"
         grep -qx 'systemctl reboot' "$SETUP_DIR/boot-ops"
-        # Tampering with either file blocks --undo-eac; untampered removes both cleanly.
-        echo '# tampered' >> "$UBUNTU_EAC_SAVED_CFG"
+        # Tampering with any dedicated entry or launcher file blocks --undo-eac; untampered removes all 4 cleanly.
+        echo '# tampered' >> "$UBUNTU_EAC_DESKTOP"
         export EAC=undo
         if (eac_change <<< y) 2>/dev/null; then exit 1; fi
-        [[ -f $EAC_STATE && -f $UBUNTU_EAC_ENTRY && -f $UBUNTU_EAC_SAVED_CFG ]]
-        sed -i '/# tampered/d' "$UBUNTU_EAC_SAVED_CFG"
+        [[ -f $EAC_STATE && -f $UBUNTU_EAC_ENTRY && -f $UBUNTU_EAC_SAVED_CFG && -f $UBUNTU_EAC_BOOT_BIN && -f $UBUNTU_EAC_DESKTOP ]]
+        sed -i '/# tampered/d' "$UBUNTU_EAC_DESKTOP"
         eac_change <<< y
-        [[ ! -e $UBUNTU_EAC_ENTRY && ! -e $UBUNTU_EAC_SAVED_CFG && ! -e $EAC_STATE ]]
+        [[ ! -e $UBUNTU_EAC_ENTRY && ! -e $UBUNTU_EAC_SAVED_CFG && ! -e $UBUNTU_EAC_BOOT_BIN && ! -e $UBUNTU_EAC_DESKTOP && ! -e $EAC_STATE ]]
       )
 
       # Verify flathub_ready adds --user flathub even when only system flathub exists.

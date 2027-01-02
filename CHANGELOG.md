@@ -1,5 +1,29 @@
 # PC setup scripts
 
+## v2.2.8
+
+### Start Menu launcher for dedicated Ubuntu / Kubuntu / Linux Mint EAC boot
+
+- **One-click Start Menu shortcut ("Reboot into EAC v2"):** when choosing
+  **2 Dedicated EAC entry** during `bash linux-setup.sh --eac` on Ubuntu,
+  Kubuntu or Linux Mint, setup now installs a desktop application entry
+  (`/usr/local/share/applications/pc-setup-eac-boot.desktop`) and a root-owned
+  helper (`/usr/local/sbin/pc-setup-eac-boot`) invoked via `pkexec`.
+- Clicking **Reboot into EAC v2** in KDE Plasma Application Launcher, GNOME
+  App Grid or Cinnamon/MATE/XFCE Start Menu prompts once via polkit, queues
+  `grub-reboot pc-setup-eac` and runs `systemctl reboot` for a clean cold
+  UEFI/TPM measured boot into the EAC v2 entry (returning automatically to your
+  normal boot on the next restart).
+- **Verified rollback:** both `/usr/local/share/applications/pc-setup-eac-boot.desktop`
+  and `/usr/local/sbin/pc-setup-eac-boot` are SHA-256 recorded in
+  `<distro>-eac-args.txt`, verified by `--check --eac`, and automatically
+  removed by `--undo-eac` alongside the GRUB entry files.
+
+### Upgrading
+
+- Extract v2.2.8 into a fresh folder. Existing v2.x profiles and EAC rollback
+  records remain compatible.
+
 ## v2.2.7
 
 ### Deep EAC Linux v2 attestation, Ubuntu/Mint entry choice and `--eac-boot`

@@ -214,11 +214,15 @@ modules and let you choose between two GRUB modes during `--eac`:
 - **Global (default):** writes `/etc/default/grub.d/90-pc-setup-eac.cfg` (no
   extra boot entry).
 - **Dedicated `[EAC v2]` GRUB boot entry:** keeps your normal boot untouched,
-  adds `/etc/grub.d/42_pc_setup_eac` (`--id pc-setup-eac`) and
-  `/etc/default/grub.d/90-pc-setup-eac-saved.cfg`, and lets you reboot once into
-  EAC via `bash linux/linux-setup.sh --eac-boot` (or **Menu > E > 3**), which
-  uses `sudo grub-reboot pc-setup-eac` + a full cold UEFI reboot so Secure Boot
-  and TPM 2.0 measured boot checks stay intact.
+  adds `/etc/grub.d/42_pc_setup_eac` (`--id pc-setup-eac`),
+  `/etc/default/grub.d/90-pc-setup-eac-saved.cfg`, a one-click Start Menu
+  launcher (**Reboot into EAC v2**,
+  `/usr/local/share/applications/pc-setup-eac-boot.desktop`) backed by
+  `pkexec /usr/local/sbin/pc-setup-eac-boot`, and CLI `--eac-boot` (**Menu >
+  E > 3**). Clicking the Start Menu shortcut or running `--eac-boot` performs
+  a clean one-shot cold UEFI reboot (`grub-reboot pc-setup-eac` +
+  `systemctl reboot`) so Secure Boot and TPM 2.0 measured boot checks stay
+  intact.
 
 On both modes, `--eac` verifies `CONFIG_BPF_LSM=y`, switches NVIDIA DKMS
 installs to Canonical's pre-signed `linux-modules-nvidia-*` package (no custom
