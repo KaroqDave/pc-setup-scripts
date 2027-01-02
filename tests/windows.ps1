@@ -1,13 +1,15 @@
 # Load only the functions under test. Never invoke setup on a runner.
 $ErrorActionPreference = 'Stop'
-$files = @((Resolve-Path (Join-Path $PSScriptRoot '../windows/windows-setup.ps1')).Path) +
+$file = Join-Path $PSScriptRoot '../windows/windows-setup.ps1'
+$files = @((Resolve-Path $file).Path) +
     @(Get-ChildItem (Join-Path $PSScriptRoot '../windows/lib/*.ps1') | Sort-Object Name | ForEach-Object { $_.FullName })
-$asts = foreach ($f in $files) {
+$asts = @(foreach ($f in $files) {
     $errors = $null
     $parsed = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors)
     if ($errors) { throw ($errors -join "`n") }
     $parsed
-}
+})
+$ast = $asts[0]
 $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish-InstallRecord',
     'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Get-LocalConfigPath','Read-SetupConfig','Get-AppParents','Get-SingleApps','Get-AppSelection','Get-SetupSwitches','Resolve-SetupOptions','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
     'Read-NvidiaSmi','Get-ReBarState','Get-NvidiaCard','Get-NvidiaInstalled','Get-GeForceModel','Get-NvidiaLatest','Install-NvidiaDriver',
@@ -27,8 +29,8 @@ $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish
     'Get-GraphicsPreference','Test-SkipDisplayUpdate','Get-MainGpuVendor','Test-AmdCompletion','Complete-AmdStage',
     'Invoke-AmdInstaller','Test-DriverInstallerBusy','Wait-DriverInstaller','Clear-RunDownloads','Get-WuPendingCached','Install-UpdateBatch',
     'Register-UpdateResume', 'Read-UpdateProgress', 'Remove-UpdateResume', 'Request-UpdateRestart'
-foreach ($ast in $asts) {
-    foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
+foreach ($parsedAst in $asts) {
+    foreach ($fn in $parsedAst.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
         if ($names -contains $fn.Name) { . ([scriptblock]::Create($fn.Extent.Text)) }
     }
 }
@@ -378,10 +380,12 @@ function Get-OptionalInstalls([switch]$nvidiaapp,[switch]$appsonly,[switch]$node
                               [switch]$lghub, [switch]$gaming, [switch]$all, [switch]$noapps, [switch]$offline) {
     $flags = ($PSBoundParameters.Keys | ForEach-Object { "-$_" }) -join ' '
     $scope = Resolve-SetupScope $flags
-    foreach ($stmt in $ast.EndBlock.Statements) {
-        if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-            $stmt.Left.Extent.Text -in '$Apps', '$AppGroups', '$ArmouryApp') {
-            . ([scriptblock]::Create($stmt.Extent.Text))
+    foreach ($parsedAst in $asts) {
+        foreach ($stmt in $parsedAst.EndBlock.Statements) {
+            if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $stmt.Left.Extent.Text -in '$Apps', '$AppGroups', '$ArmouryApp') {
+                . ([scriptblock]::Create($stmt.Extent.Text))
+            }
         }
     }
     function Step {}
@@ -447,10 +451,12 @@ function Test-CorsairInstall {
         Assert-Equal $id 'Corsair.Aura'
         Assert-Equal $result 'finish'
     }
-    foreach ($stmt in $ast.EndBlock.Statements) {
-        if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-            $stmt.Left.Extent.Text -in '$CorsairAura', '$ArmouryApp') {
-            . ([scriptblock]::Create($stmt.Extent.Text))
+    foreach ($parsedAst in $asts) {
+        foreach ($stmt in $parsedAst.EndBlock.Statements) {
+            if ($stmt -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $stmt.Left.Extent.Text -in '$CorsairAura', '$ArmouryApp') {
+                . ([scriptblock]::Create($stmt.Extent.Text))
+            }
         }
     }
     $InstallerOk = @(0, 3010, 1641)
@@ -711,9 +717,11 @@ function Test-InterruptedInstall {
     Assert-Throws { Get-MainGpuVendor } '*Cannot query display*'
     function Get-CimInstance {}
     Assert-Equal (Get-MainGpuVendor) 'None'
-    foreach ($stmt in $ast.EndBlock.Statements) {
-        if ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
-            $stmt.Left.Extent.Text -eq '$SelfUpdating') { . ([scriptblock]::Create($stmt.Extent.Text)) }
+    foreach ($parsedAst in $asts) {
+        foreach ($stmt in $parsedAst.EndBlock.Statements) {
+            if ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
+                $stmt.Left.Extent.Text -eq '$SelfUpdating') { . ([scriptblock]::Create($stmt.Extent.Text)) }
+        }
     }
     foreach ($id in 'Mozilla.Firefox','Google.Chrome') {
         Assert-Equal ($SelfUpdating -contains $id) $true
