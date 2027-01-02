@@ -161,7 +161,7 @@ try {
     Expect ($menuSaved -match '-nocursor' -and $menuSaved -notmatch 'INSTALL +Cursor') $menuSaved
     foreach ($answer in '5','p','q') { $answers.Enqueue($answer) }
     $empty = (& $testScript -menu 6>&1 | Out-String)
-    Expect ($empty -match 'Choose at least one app' -and $empty -notmatch 'INSTALL') $empty
+    Expect ($empty -match 'Choose at least one app' -and $empty -cnotmatch 'INSTALL') $empty
     & $testScript -exportconfig my-pc.json -profile gaming -tweaks -armoury -firefox
     $first = (& $testScript -preview -profile custom 6>&1 | Out-String)
     $second = (& $testScript -preview -profile gaming -tweaks -armoury -firefox 6>&1 | Out-String)

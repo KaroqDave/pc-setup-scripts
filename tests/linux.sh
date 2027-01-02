@@ -230,8 +230,10 @@ for device in "$tmp"/pci/devices/*; do
   echo 0x164e > "$device/device"
 done
 echo 0x7550 > "$tmp/pci/devices/0000:03:00.0/device"
-for tool in systemctl dnf findmnt getent fuser kscreen-doctor ujust rpm-ostree; do
-  ln -s /usr/bin/false "$tmp/bin/$tool"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/bin/stub-false"
+chmod +x "$tmp/bin/stub-false"
+for tool in systemctl dnf findmnt getent fuser kscreen-doctor ujust rpm-ostree pgrep; do
+  ln -s stub-false "$tmp/bin/$tool"
 done
 
 cat > "$tmp/bin/package" <<'STUB'
@@ -360,7 +362,6 @@ echo 'Filesystem Size Used Available Use% Mounted'
 echo "stub 3000000 1 ${FREE_SPACE:-2999999} 0% /"
 STUB
 chmod +x "$tmp/bin/journalctl" "$tmp/bin/df"
-ln -s /usr/bin/false "$tmp/bin/pgrep"
 cat > "$tmp/bin/lspci" <<'STUB'
 #!/usr/bin/env bash
 echo "${NV_CARD_NAME:-}"
@@ -555,10 +556,10 @@ for os in fedora bazzite cachyos ubuntu; do
 
   # Run on an empty Apps menu must leave the selection open.
   apps_screen="$(printf '5\nq\n' | bash "$RUN_SH" --menu)"
-  node_apps_idx="$(menu_idx "$apps_screen" node)"
-  printf '5\nr\n%s\np\nq\n' "$node_apps_idx" | bash "$RUN_SH" --menu > "$tmp/menu"
+  discord_apps_idx="$(menu_idx "$apps_screen" discord)"
+  printf '5\nr\n%s\np\nq\n' "$discord_apps_idx" | bash "$RUN_SH" --menu > "$tmp/menu"
   grep -q 'Choose at least one app' "$tmp/menu"
-  grep -q 'MISSING .*Node.js' "$tmp/menu"
+  grep -q 'MISSING .*Discord' "$tmp/menu"
   [[ ! -e $HOME/unexpected-sudo ]]
 
   # Isolate the profile manager from all other test exports.
@@ -845,8 +846,8 @@ STUB
     eac --undo-eac <<< y
     [[ ! -e $tmp/setup/bazzite-eac-args.txt ]]
     if grep -q 'lockdown=integrity' "$HOME/kargs"; then exit 1; fi
-    ln -sf /usr/bin/false "$tmp/bin/ujust"
-    ln -sf /usr/bin/false "$tmp/bin/rpm-ostree"
+    ln -sf stub-false "$tmp/bin/ujust"
+    ln -sf stub-false "$tmp/bin/rpm-ostree"
     [[ ! -e $HOME/unexpected-sudo ]]
     continue
   fi
