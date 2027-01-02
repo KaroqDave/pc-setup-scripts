@@ -515,7 +515,8 @@ EOF
 }
 
 distro_guide_eac() {
-  cat <<'EOF'
+  if is_cachyos; then
+    cat <<'EOF'
 CachyOS provides a dedicated signed kernel and official tooling (eac-setup and
 eac-status) that keeps your normal kernel untouched:
   bash linux-setup.sh --check --eac   (check prerequisites, kernel and tools)
@@ -524,21 +525,39 @@ Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first (including
 motherboard Secure Boot instructions). After setup, reboot into the EAC entry
 with sudo eac-setup boot and verify with sudo eac-status.
 EOF
+  else
+    cat <<EOF
+On $(distro_title), run bash linux-setup.sh --check --eac to inspect UEFI,
+Secure Boot, TPM 2.0, IOMMU, BPF LSM and kernel lockdown. Stock Arch kernels
+are not pre-signed for Secure Boot, so setup does not modify boot entries
+automatically; follow Arch Secure Boot docs and Epic's Linux v2 guide.
+EOF
+  fi
 }
 
 distro_guide_undo() {
-  cat <<'EOF'
-CachyOS packages and settings remain standard. Uninstall any added package with
-sudo pacman -Rns <package> or flatpak uninstall <id>.
+  cat <<EOF
+$(distro_title) packages and settings remain standard. Uninstall any added
+package with sudo pacman -Rns <package> or flatpak uninstall <id>.
 EOF
 }
 
 distro_guide_dev() {
-  cat <<'EOF'
+  if is_cachyos; then
+    cat <<'EOF'
 VS Code and Cursor come from CachyOS's repos when they have them, otherwise
 from the AUR (built by paru). Run paru to update AUR packages with the system.
 The script gives each AUR install a temporary cache next to the script and
 removes it on exit.
+EOF
+  else
+    cat <<EOF
+On $(distro_title), VS Code and Cursor use paru or yay from the AUR when
+installed (VS Code falls back to Flathub if no AUR helper is present).
+Each AUR build uses a temporary cache next to the script and removes it on exit.
+EOF
+  fi
+  cat <<'EOF'
 
 Python: pip refuses to install into the system Python (Arch protects it). Use
 uv instead:
@@ -622,7 +641,11 @@ install_cachyos_nvidia_driver() {
     echo "    NVIDIA module $(nv_ver) present for: $(kernel_names)"
   else
     echo "WARNING: a kernel has a missing or mismatched NVIDIA module. Don't boot it until --check says OK."
-    echo "         Cards older than RTX 20 / GTX 16 need the legacy driver: sudo chwd -a"
+    if is_cachyos; then
+      echo "         Cards older than RTX 20 / GTX 16 need the legacy driver: sudo chwd -a"
+    else
+      echo "         Cards older than RTX 20 / GTX 16 need a legacy NVIDIA branch from the Arch Wiki."
+    fi
   fi
   enable_nvidia_power_services
 }
@@ -673,6 +696,10 @@ distro_install_codecs() {
 distro_install_gaming() {
   if ! $GAMING_DEPS; then return 0; fi
   step "Checking gaming dependencies and apps"
+  if ! is_cachyos && ! arch_multilib_ok; then
+    note "Enable [multilib] in /etc/pacman.conf and run sudo pacman -Sy for 32-bit gaming libraries and Steam."
+    mark_manual
+  fi
   need_pkgs "${STEAM_GPU[@]}"
   if $STEAM; then need_pkgs steam; fi
   if $LUTRIS; then need_pkgs lutris; fi

@@ -1094,6 +1094,8 @@ start_setup_log() {
   LOG_TEE_PID=$!
   exec 1>"$LOG_FIFO" 2>&1
   trap stop_setup_log EXIT
+  trap 'stop_setup_log; exit 130' INT
+  trap 'stop_setup_log; exit 143' TERM
 }
 
 # Planning allowances, not download sizes. A rerun may already have the packages.

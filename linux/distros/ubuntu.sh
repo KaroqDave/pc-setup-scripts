@@ -314,10 +314,15 @@ ubuntu_local_mok_enrolled() {
 }
 
 ubuntu_kernel_flavor() {
-  local rel="${1:-$(uname -r)}"
-  if [[ -n ${OS_VERSION_ID:-} ]] && pkg_ok "linux-generic-hwe-$OS_VERSION_ID"; then
+  local rel="${1:-$(uname -r)}" hwe
+  hwe="$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'linux-generic-hwe-*' 'linux-lowlatency-hwe-*' 2>/dev/null |
+    awk '$1 == "installed" && $2 ~ /^linux-(generic|lowlatency)-hwe-[0-9]+\.[0-9]+$/ { sub(/^linux-/, "", $2); print $2 }' |
+    sort -V | tail -1 || true)"
+  if [[ -n $hwe ]]; then
+    echo "$hwe"
+  elif [[ -n ${OS_VERSION_ID:-} && $OS_ID == ubuntu ]] && pkg_ok "linux-generic-hwe-$OS_VERSION_ID"; then
     echo "generic-hwe-$OS_VERSION_ID"
-  elif [[ -n ${OS_VERSION_ID:-} ]] && pkg_ok "linux-lowlatency-hwe-$OS_VERSION_ID"; then
+  elif [[ -n ${OS_VERSION_ID:-} && $OS_ID == ubuntu ]] && pkg_ok "linux-lowlatency-hwe-$OS_VERSION_ID"; then
     echo "lowlatency-hwe-$OS_VERSION_ID"
   elif [[ $rel == *-lowlatency ]]; then
     echo lowlatency
@@ -745,8 +750,16 @@ EOF
 }
 
 distro_guide_eac() {
-  cat <<'EOF'
-On Ubuntu/Kubuntu with GRUB, run separately:
+  if [[ $OS_ID == pop ]]; then
+    cat <<'EOF'
+Pop!_OS uses systemd-boot (kernelstub) and a System76 kernel rather than GRUB
+and Canonical-signed Ubuntu kernels. Run bash linux-setup.sh --check --eac to
+inspect hardware prerequisites, and review Epic's Linux v2 guide before making
+manual boot changes.
+EOF
+  else
+    cat <<EOF
+On $(distro_title) with GRUB, run separately:
   bash linux-setup.sh --check --eac   (verify Secure Boot, TPM 2.0, IOMMU, LSM, Canonical NVIDIA signing, kargs)
   bash linux-setup.sh --eac           (ensure Canonical pre-signed NVIDIA module, write GRUB drop-in + update-grub)
   bash linux-setup.sh --undo-eac      (verify hash, remove drop-in + update-grub)
@@ -755,15 +768,17 @@ packages over local DKMS builds so Secure Boot and kernel lockdown work without
 a custom MOK key. If an old local DKMS MOK is still enrolled, remove it after
 rebooting with: sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der
 EOF
+  fi
 }
 
 distro_guide_undo() {
-  cat <<'EOF'
-On Ubuntu/Kubuntu, setup avoids Canonical's Snap browser stubs:
-  - With --flatpak, setup installs Flatpak, adds Flathub, installs the KDE
-    Discover or GNOME Software Flatpak plugin when applicable, and installs
-    selected apps/browsers from Flathub.
-  - Without --flatpak, --firefox uses Mozilla's official APT repository:
+  cat <<EOF
+On $(distro_title), setup avoids transitional Snap browser stubs:
+  - With --flatpak, setup installs Flatpak, adds Flathub, enables desktop
+    software store integration on Ubuntu/Kubuntu (Mint and Pop!_OS already
+    include native Flatpak store support), and prefers Flathub for browsers.
+  - Without --flatpak, --firefox uses Mozilla's official APT repository when
+    Ubuntu only provides a Snap stub:
       /etc/apt/keyrings/packages.mozilla.org.asc
       /etc/apt/sources.list.d/mozilla.sources
       /etc/apt/preferences.d/mozilla-firefox
@@ -777,11 +792,20 @@ EOF
 }
 
 distro_guide_dev() {
-  cat <<'EOF'
+  if [[ $OS_ID == ubuntu ]]; then
+    cat <<'EOF'
 Ubuntu/Kubuntu ships Snap by default and leaves Flatpak unconfigured. Adding
 --flatpak installs Flatpak, registers Flathub, enables desktop software store
 integration (KDE Discover on Kubuntu or GNOME Software on Ubuntu) and prefers
 Flathub for browsers so setup does not pull in Snap wrappers.
+EOF
+  else
+    cat <<EOF
+$(distro_title) already includes native Flatpak store support. Adding --flatpak
+verifies Flatpak and the user Flathub remote and prefers Flathub for browsers.
+EOF
+  fi
+  cat <<'EOF'
 
 Python: Ubuntu 24.04+ marks the system Python externally managed (PEP 668).
 Create virtual environments with python3 -m venv .venv for project packages.

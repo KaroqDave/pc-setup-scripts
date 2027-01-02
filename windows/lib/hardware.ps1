@@ -320,9 +320,10 @@ function Show-IntelDisplays {
   } catch { $known = $false; Warn "Cannot read Intel display driver signatures. $($_.Exception.Message)" }
   foreach ($g in $devices) {
     $row = $records[$g.Id]
-    $provider = "$($row.DriverProviderName)"
-    $version = "$($g.DriverVersion)"
-    $label = "Intel graphics - $($g.Name) ($provider $version)"
+    $provider = "$($row.DriverProviderName)".Trim()
+    $version = "$($g.DriverVersion)".Trim()
+    $detail = (@($provider, $version) | Where-Object { $_ }) -join ' '
+    $label = if ($detail) { "Intel graphics - $($g.Name) ($detail)" } else { "Intel graphics - $($g.Name)" }
     if ($g.Problem -and $g.Problem -ne 28) {
       Unverified "$label Device Manager code $($g.Problem). Check Device Manager."
     } elseif (-not $known) {

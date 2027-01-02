@@ -701,6 +701,8 @@ Profiles and maintenance
   -appsonly accepts individual choices such as -steam -battlenet -epic -ea
   -ubisoft -gog -discord -obs -vlc -runtimes -sevenzip -vscode -cursor
   -aitools. Use -nogaming to skip gaming apps or -noaura to omit Aura Sync.
+  -upgrade updates only already-installed selected apps (implies -appsonly
+  and never installs missing apps; run alone to upgrade all installed apps).
   Choose one of -chipsetonly -gpuonly -boardonly -bluetoothonly for a
   driver task without Windows Update, other apps or scripted restarts.
   -gpuonly includes Adrenalin unless you add -noapps. Type YES only if you
@@ -829,7 +831,7 @@ In this order, skipping everything that is already up to date:
     For the default setup plus both tools, run windows-setup.cmd -hwinfo -magician
   - Gaming settings, only with -tweaks, see section 8.
 
-The app list sits at the top of windows-setup.ps1. Add or remove lines
+The app list sits in windows\lib\catalog.ps1. Add or remove lines
 there; find package ids with:  winget search <name>
 After driver setup, restart when prompted. Verify with -check and your flags.
 
@@ -1013,7 +1015,7 @@ a preference, use Graphics settings.
   An app fails to install
       Run the line by hand to see the reason:
         winget install --id <Id> --exact --source winget
-      The ids are in the app list at the top of the script.
+      The ids are in the app list in windows\lib\catalog.ps1.
   Bluetooth still reports Code 43
       Restart and check Device Manager. If the error remains, download the
       Bluetooth package for your adapter from the board support page.
@@ -1031,8 +1033,9 @@ a preference, use Graphics settings.
       Check that "AMD 3D V-Cache Performance Optimizer" exists in services.msc,
       the power plan is Balanced, and Game Bar is installed. Restore Game Bar
       from Microsoft Store and repair AMD Chipset Software if needed.
-  Samsung 990 PRO drives
-      Check both firmware versions and drive health in Samsung Magician.
+  NVMe / SSD drives
+      Check firmware versions and drive health in the drive vendor's tool
+      (for example Samsung Magician) or with windows-setup.cmd -health.
       Back up before firmware changes. Setup does not flash SSD firmware.
   Everything the script printed is in the log: $LogFile
 

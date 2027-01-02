@@ -1,44 +1,6 @@
 # PC setup scripts
 
-## v2.2.0
-
-### Modular Windows architecture and app upgrade mode
-
-- **Modular Windows codebase:** split `windows/windows-setup.ps1` into a lean
-  orchestrator plus six Windows PowerShell 5.1 modules under `windows/lib/`
-  (`options.ps1`, `catalog.ps1`, `hardware.ps1`, `updates.ps1`, `report.ps1`,
-  `install.ps1`), packaged inside `windows-setup-vX.Y.Z.zip`.
-- **Windows `-upgrade` mode:** added `-upgrade` (and Main Menu `U Update apps`)
-  to upgrade already-installed apps without installing missing apps or running
-  Windows Update/drivers.
-- **Interactive run confirmation:** pressing **R (Run)** inside the interactive
-  selection menu on both Linux and Windows now shows a short summary and asks
-  for confirmation (`Proceed with setup? [y/N]`) before starting setup.
-  Explicit CLI runs remain non-interactive.
-
-### Expanded Linux distribution support
-
-- **Arch Linux and EndeavourOS:** share the Arch/pacman backend with CachyOS,
-  checking `[multilib]` for 32-bit gaming, detecting `systemd-boot`, falling
-  back to Flathub for VS Code when no AUR helper is installed, and reporting
-  Arch Secure Boot EAC prerequisites cleanly without modifying boot entries.
-- **Linux Mint (22+, Ubuntu-based) and Pop!_OS (24.04+):** share the APT
-  backend with Ubuntu/Kubuntu, keeping Mint and Pop!_OS's native Flatpak
-  stores intact, supporting `system76-driver-nvidia` on Pop!_OS, declining
-  GRUB EAC edits on `kernelstub`-based Pop!_OS, and cleanly rejecting
-  Debian-based LMDE.
-- **Fedora Silverblue and Fedora Kinoite (Fedora Atomic):** share the
-  immutable `rpm-ostree` / Flathub / Homebrew backend with Bazzite, updating
-  via `rpm-ostree upgrade` + `flatpak update`, installing desktop/gaming apps
-  from Flathub, and supporting `rpm-ostree kargs` EAC v2 setup and rollback.
-
-### Upgrading
-
-- Extract v2.2.0 into a fresh folder, keeping `lib/` next to
-  `windows-setup.ps1` (Windows) and `lib/` + `distros/` next to
-  `linux-setup.sh` (Linux). Existing v2.x JSON profiles work unchanged.
-
-## v2.1.0
+## v2.2.1
 
 ### Hardware generalization and `--health` parity
 
@@ -51,28 +13,57 @@
   (`xe`/`i915` module, PCI binding, temperature, Intel Vulkan ICD) alongside
   `nvidia_runtime`, plus a dual-boot RTC check via `timedatectl`.
 - **Windows hardware checks:** `-health` now reports health and temperature for
-  all NVMe/SSD drives (no longer limited to Samsung 990 PRO) and summarizes
-  active AMD and Intel GPUs alongside NVIDIA; `-check` verifies signed Intel
-  display drivers; AMD chipset lookup now covers AM4 boards (`B550`, `X570`,
-  `B450`, etc.) in addition to AM5, and AMD GPU role detection covers RX 7000
-  and Radeon 780M/890M iGPUs.
+  all physical NVMe/SSD drives (no longer limited to Samsung 990 PRO) and
+  summarizes active AMD and Intel GPUs alongside NVIDIA; `-check` verifies
+  signed Intel display drivers; AMD chipset lookup covers AM4 boards (`X570`,
+  `B550`, `A520`, `X470`, `B450`, etc.) in addition to AM5, and AMD GPU role
+  detection covers RX 7000 and Radeon 780M/890M iGPUs.
 
-### Menu, EAC discoverability and Linux logging
+### Expanded Linux distribution support
 
-- **Linux EAC v2 menu:** added `E Anti-Cheat (EAC v2)` to the Linux Main Menu
-  with Check readiness, Enable EAC v2 and Undo EAC v2 actions.
-- **Linux persistent setup log:** setup apply runs now append to a private
-  `<distro>-setup.log` (`0600`, rotated above 5 MiB) in the setup folder;
-  `--diagnostics` includes a redacted tail (`setup-log.txt`) when present.
-- **Menu polish across both platforms:** `9 Resume` now returns cleanly to the
-  menu with a clear message when no resume state or `my-pc.json` exists;
-  invalid menu inputs re-prompt instead of exiting; Windows `4 Drivers only`
-  accepts numbered choices (`1`-`5`) as well as flag names.
+- **Arch Linux and EndeavourOS:** share the Arch/pacman backend with CachyOS,
+  checking `[multilib]` for 32-bit gaming, detecting `systemd-boot`, falling
+  back to Flathub for VS Code when no AUR helper is installed, reporting Arch
+  Secure Boot EAC prerequisites cleanly without modifying boot entries, and
+  tailoring guide and NVIDIA messages per distro.
+- **Linux Mint (22+, Ubuntu-based) and Pop!_OS (24.04+):** share the APT
+  backend with Ubuntu/Kubuntu, keeping Mint and Pop!_OS's native Flatpak
+  stores intact, detecting HWE kernel flavors directly from installed packages
+  on Mint, supporting `system76-driver-nvidia` and `kernelstub` EAC guardrails
+  on Pop!_OS, and cleanly rejecting Debian-based LMDE.
+- **Fedora Silverblue and Fedora Kinoite (Fedora Atomic):** share the
+  immutable `rpm-ostree` / Flathub / Homebrew backend with Bazzite, updating
+  via `rpm-ostree upgrade` + `flatpak update`, installing desktop and gaming
+  apps from Flathub, supporting `rpm-ostree kargs` EAC v2 setup and rollback,
+  and generating Silverblue/Kinoite-specific setup guides.
+
+### Modular Windows architecture, `-upgrade` mode and menu parity
+
+- **Modular Windows codebase:** split `windows/windows-setup.ps1` into a lean
+  orchestrator plus six Windows PowerShell 5.1 modules under `windows/lib/`
+  (`options.ps1`, `catalog.ps1`, `hardware.ps1`, `updates.ps1`, `report.ps1`,
+  `install.ps1`), packaged with CRLF line endings inside
+  `windows-setup-vX.Y.Z.zip`.
+- **Windows `-upgrade` mode:** added `-upgrade` (and Main Menu `U Update apps`)
+  to upgrade already-installed selected apps without installing missing apps or
+  running Windows Update/drivers.
+- **Linux EAC v2 menu and persistent setup log:** added `E Anti-Cheat (EAC v2)`
+  to the Linux Main Menu (Check readiness / Enable / Undo), and added private
+  local logging (`<distro>-setup.log`, mode `0600`, rotated above 5 MiB, with
+  `INT`/`TERM` FIFO cleanup) for apply runs plus a redacted `setup-log.txt`
+  tail in `--diagnostics`.
+- **Interactive run confirmation and menu polish:** pressing **R (Run)** inside
+  the selection menu on both Linux and Windows shows a short summary and asks
+  for confirmation (`Proceed with setup? [y/N]`) before starting setup
+  (explicit CLI flags stay non-interactive); `9 Resume` handles missing state
+  gracefully; invalid inputs re-prompt instead of exiting; Windows `4 Drivers
+  only` accepts numbered choices (`1`-`5`) as well as flag names.
 
 ### Upgrading
 
-- Extract v2.1.0 into a fresh folder. Existing v2.0.0 JSON profiles work
-  unchanged on both Linux and Windows.
+- Extract v2.2.1 into a fresh folder, keeping `lib/` next to
+  `windows-setup.ps1` (Windows) and `lib/` + `distros/` next to
+  `linux-setup.sh` (Linux). Existing v2.0.0 JSON profiles work unchanged.
 
 ## v2.0.0
 

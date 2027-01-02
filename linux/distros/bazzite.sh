@@ -368,17 +368,28 @@ distro_report_apps_and_dev() {
 
 # Bazzite guide hooks ------------------------------------------------------
 distro_guide_drivers() {
-  cat <<'EOF'
+  if is_bazzite; then
+    cat <<'EOF'
 Bazzite ships graphics drivers (NVIDIA, AMD or Intel), Vulkan, 32-bit gaming
 libraries and codecs directly in the OS image. Keep everything updated with:
   ujust update
 Reboot after image updates to activate the new deployment. Use rpm-ostree
 rollback if you ever need the previous deployment.
 EOF
+  else
+    cat <<'EOF'
+Fedora Atomic (Silverblue / Kinoite) manages the base OS image with rpm-ostree
+and includes AMD and Intel Mesa/Vulkan drivers in the image. Update with:
+  rpm-ostree upgrade && flatpak update
+On NVIDIA GPUs, layer RPM Fusion drivers if needed and reboot. Use rpm-ostree
+rollback if you ever need the previous deployment.
+EOF
+  fi
 }
 
 distro_guide_eac() {
-  cat <<'EOF'
+  if is_bazzite; then
+    cat <<'EOF'
 Bazzite includes ujust check-anticheat and rpm-ostree kargs management:
   bash linux-setup.sh --check --eac   (checks runtime state + ujust check-anticheat)
   bash linux-setup.sh --eac           (appends missing EAC kargs via rpm-ostree)
@@ -386,20 +397,28 @@ Bazzite includes ujust check-anticheat and rpm-ostree kargs management:
 Enroll Bazzite's Secure Boot key if needed with: ujust enroll-secure-boot-key
 Avoid enabling Secure Boot or kernel lockdown on Steam Deck handhelds.
 EOF
+  else
+    cat <<EOF
+$(distro_title) manages kernel arguments through rpm-ostree kargs:
+  bash linux-setup.sh --check --eac   (checks Secure Boot, TPM 2.0, IOMMU and kargs)
+  bash linux-setup.sh --eac           (appends missing EAC kargs via rpm-ostree)
+  bash linux-setup.sh --undo-eac      (removes recorded kargs in ${OS_ID}-eac-args.txt)
+EOF
+  fi
 }
 
 distro_guide_dev() {
-  cat <<'EOF'
-On Bazzite, setup installs CLI dev tools through Homebrew (brew) and desktop
-apps through Flathub (Flatpak) so the immutable base image stays clean without
-rpm-ostree package layering.
+  cat <<EOF
+On $(distro_title), setup installs CLI dev tools through Homebrew (brew) and
+desktop apps through Flathub (Flatpak) so the immutable base image stays clean
+without rpm-ostree package layering.
 EOF
 }
 
 distro_guide_undo() {
-  cat <<'EOF'
+  cat <<EOF
 Remove Flatpak apps with flatpak uninstall <id> and Homebrew packages with
-brew uninstall <formula>. The base Bazzite OS image is untouched.
+brew uninstall <formula>. The base $(distro_title) OS image is untouched.
 EOF
 }
 
