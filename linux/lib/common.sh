@@ -322,8 +322,8 @@ install_flatpak_nvidia_gl() {
 
 # Hardware detection -------------------------------------------------------
 # The card to set up, from PCI display devices (class 03xx). NVIDIA wins over
-# AMD or Intel iGPUs; discrete Navi 48 wins over an iGPU; AMD + Intel picks
-# boot_vga. Never choose a GPU assigned to vfio-pci as the host driver target.
+# AMD or Intel iGPUs; a discrete AMD Radeon card wins over an iGPU; AMD + Intel
+# iGPUs pick boot_vga. Never choose a GPU assigned to vfio-pci.
 scan_nvidia() {
   local d address name
   NVIDIA_PCI=()
@@ -345,24 +345,74 @@ scan_nvidia() {
   fi
 }
 
+is_known_amd_igpu_id() {
+  case "${1,,}" in
+    0x13c0|0x1506|0x150e|0x1586|0x15bf|0x15c8|0x1636|0x1638|0x164c|0x164e|0x1681) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_discrete_amd_pci() {
+  local dir="$1" addr="$2" dev="" name="" vram=""
+  [[ -r $dir/device ]] && dev="$(<"$dir/device")"
+  if [[ ${dev,,} == 0x7550 ]]; then return 0; fi
+  if is_known_amd_igpu_id "$dev"; then return 1; fi
+  if have lspci; then
+    name="$(LC_ALL=C lspci -s "$addr" 2>/dev/null || true)"
+    if [[ $name =~ (Radeon[[:space:]]+(RX|PRO|VII|R9|R7)|Navi[[:space:]]+[0-9]|RDNA) ]] &&
+       [[ ! $name =~ (Raphael|Granite[[:space:]]Ridge|Phoenix|Hawk[[:space:]]Point|Strix|Rembrandt|Cezanne|Renoir|Picasso|Raven|Integrated) ]]; then
+      return 0
+    fi
+  fi
+  if [[ -r $dir/mem_info_vram_total ]]; then
+    vram="$(<"$dir/mem_info_vram_total")"
+    if [[ $vram =~ ^[0-9]+$ ]] && (( vram >= 4294967296 )); then return 0; fi
+  fi
+  return 1
+}
+
 detect_gpu() {
-  local d v ids="" boot=""
+  local d v addr boot="" max_vram=0 vram=""
+  AMD_PCI=()
+  INTEL_PCI=()
   RADEON_PCI=""
   for d in /sys/bus/pci/devices/*; do
     [[ -r $d/class && $(<"$d/class") == 0x03* ]] || continue
+    [[ ! -L $d/driver || $(readlink "$d/driver") != */vfio-pci ]] || continue
     v="$(<"$d/vendor")"
-    ids+=" $v"
+    addr="${d##*/}"
     if [[ -r $d/boot_vga && $(<"$d/boot_vga") == 1 ]]; then boot="$v"; fi
-    if [[ $v == 0x1002 && $(<"$d/device") == 0x7550 ]]; then
-      RADEON_PCI="${d##*/}"
-    fi
+    case "$v" in
+      0x1002)
+        AMD_PCI+=("$addr")
+        if [[ -z $RADEON_PCI ]] && is_discrete_amd_pci "$d" "$addr"; then
+          RADEON_PCI="$addr"
+        fi ;;
+      0x8086)
+        INTEL_PCI+=("$addr") ;;
+    esac
   done
+  if [[ -z $RADEON_PCI ]] && (( ${#AMD_PCI[@]} > 1 )); then
+    for addr in "${AMD_PCI[@]}"; do
+      d="/sys/bus/pci/devices/$addr"
+      [[ -r $d/device ]] && is_known_amd_igpu_id "$(<"$d/device")" && continue
+      if [[ -r $d/mem_info_vram_total ]]; then
+        vram="$(<"$d/mem_info_vram_total")"
+        if [[ $vram =~ ^[0-9]+$ ]] && (( vram > max_vram )); then
+          max_vram=$vram
+          RADEON_PCI="$addr"
+        fi
+      elif [[ -z $RADEON_PCI ]]; then
+        RADEON_PCI="$addr"
+      fi
+    done
+  fi
   if (( ${#NVIDIA_PCI[@]} )); then GPU=nvidia
   elif [[ -n $RADEON_PCI ]]; then GPU=amd
-  elif [[ $ids == *0x1002* && $ids == *0x8086* ]]; then
+  elif (( ${#AMD_PCI[@]} && ${#INTEL_PCI[@]} )); then
     if [[ $boot == 0x8086 ]]; then GPU=intel; else GPU=amd; fi
-  elif [[ $ids == *0x1002* ]]; then GPU=amd
-  elif [[ $ids == *0x8086* ]]; then GPU=intel
+  elif (( ${#AMD_PCI[@]} )); then GPU=amd
+  elif (( ${#INTEL_PCI[@]} )); then GPU=intel
   else GPU=other; fi
 }
 
@@ -542,8 +592,91 @@ nvidia_runtime() {
   esac
 }
 
+amd_runtime() {
+  local address binding vram="" temp_file temp="" info=""
+  local -a targets=()
+  if [[ -d /sys/module/amdgpu ]]; then
+    pass "amdgpu kernel module loaded"
+  elif [[ -d /sys/module/radeon ]]; then
+    row INFO "Legacy radeon kernel module loaded"
+  else
+    absent "amdgpu kernel module not loaded"
+  fi
+  if [[ -n $RADEON_PCI ]]; then
+    targets=("$RADEON_PCI")
+  else
+    targets=("${AMD_PCI[@]}")
+  fi
+  for address in "${targets[@]}"; do
+    binding="$(readlink "/sys/bus/pci/devices/$address/driver" 2>/dev/null || true)"
+    binding="${binding##*/}"
+    if [[ $binding == amdgpu || -d /sys/bus/pci/drivers/amdgpu/$address ]]; then
+      pass "AMD $address bound to amdgpu"
+    elif [[ $binding == radeon ]]; then
+      row INFO "AMD $address uses legacy radeon driver"
+    else
+      absent "AMD $address uses ${binding:-no driver} (expected amdgpu)"
+      continue
+    fi
+    info=""
+    if [[ -r /sys/bus/pci/devices/$address/mem_info_vram_total ]]; then
+      vram="$(<"/sys/bus/pci/devices/$address/mem_info_vram_total")"
+      if [[ $vram =~ ^[0-9]+$ ]] && (( vram > 0 )); then
+        info="$((vram / 1048576)) MiB VRAM"
+      fi
+    fi
+    for temp_file in /sys/bus/pci/devices/"$address"/hwmon/hwmon*/temp1_input; do
+      if [[ -r $temp_file ]]; then
+        temp="$(awk '{printf "%.1f C", $1/1000}' "$temp_file" 2>/dev/null || true)"
+        if [[ -n $temp ]]; then info="${info:+$info, }$temp"; fi
+        break
+      fi
+    done
+    if [[ -n $info ]]; then row INFO "AMD $address telemetry: $info"; fi
+  done
+  if compgen -G '/usr/share/vulkan/icd.d/radeon_icd*.json' >/dev/null; then
+    pass "RADV Vulkan ICD present"
+  else
+    row INFO "RADV Vulkan ICD not found in /usr/share/vulkan/icd.d"
+  fi
+}
+
+intel_runtime() {
+  local address binding temp_file temp=""
+  if [[ -d /sys/module/xe ]]; then
+    pass "Intel xe kernel module loaded"
+  elif [[ -d /sys/module/i915 ]]; then
+    pass "Intel i915 kernel module loaded"
+  else
+    absent "Intel graphics kernel module (xe/i915) not loaded"
+  fi
+  for address in "${INTEL_PCI[@]}"; do
+    binding="$(readlink "/sys/bus/pci/devices/$address/driver" 2>/dev/null || true)"
+    binding="${binding##*/}"
+    if [[ $binding == xe || $binding == i915 ||
+          -d /sys/bus/pci/drivers/xe/$address || -d /sys/bus/pci/drivers/i915/$address ]]; then
+      pass "Intel $address bound to ${binding:-xe/i915}"
+    else
+      absent "Intel $address uses ${binding:-no driver} (expected xe or i915)"
+      continue
+    fi
+    for temp_file in /sys/bus/pci/devices/"$address"/hwmon/hwmon*/temp1_input; do
+      if [[ -r $temp_file ]]; then
+        temp="$(awk '{printf "%.1f C", $1/1000}' "$temp_file" 2>/dev/null || true)"
+        if [[ -n $temp ]]; then row INFO "Intel $address temperature: $temp"; fi
+        break
+      fi
+    done
+  done
+  if compgen -G '/usr/share/vulkan/icd.d/intel*icd*.json' >/dev/null; then
+    pass "Intel Vulkan ICD present"
+  else
+    row INFO "Intel Vulkan ICD not found in /usr/share/vulkan/icd.d"
+  fi
+}
+
 run_health() {
-  local sensor
+  local sensor rtc_local=""
   overview
   if command -v mokutil >/dev/null; then mokutil --sb-state || echo "Secure Boot unverified"
   elif efi_secure_boot_on; then echo "SecureBoot enabled"
@@ -551,6 +684,14 @@ run_health() {
   if [[ -r /sys/class/tpm/tpm0/tpm_version_major ]]; then
     echo "TPM version $(cat /sys/class/tpm/tpm0/tpm_version_major)"
   else echo "TPM unverified"; fi
+  if have timedatectl; then
+    rtc_local="$(timedatectl show -p LocalRTC --value 2>/dev/null || true)"
+    if [[ $rtc_local == yes ]]; then
+      row INFO "Hardware clock (RTC) is in local time. For Windows dual-boot, prefer UTC (windows-setup.cmd -utc and sudo timedatectl set-local-rtc 0)."
+    elif [[ $rtc_local == no ]]; then
+      echo "Hardware clock (RTC): UTC"
+    fi
+  fi
   if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] && command -v kscreen-doctor >/dev/null; then
     kscreen-doctor -o || echo "Displays unverified"
   else
@@ -565,10 +706,17 @@ run_health() {
     if [[ -r $sensor ]]; then awk '{printf "NVMe temperature %.1f C\n",$1/1000}' "$sensor"; fi
   done
   echo "Verify memory speed, EXPO and preferred cores in firmware."
-  if [[ $GPU == nvidia ]]; then
-    nvidia_runtime
-    (( N_MISSING == 0 )) || exit 1
-  fi
+  case $GPU in
+    nvidia)
+      nvidia_runtime
+      (( N_MISSING == 0 )) || exit 1 ;;
+    amd)
+      amd_runtime
+      (( N_MISSING == 0 )) || exit 1 ;;
+    intel)
+      intel_runtime
+      (( N_MISSING == 0 )) || exit 1 ;;
+  esac
   exit 0
 }
 
@@ -728,7 +876,9 @@ Profiles and maintenance
   In the menu, [x] marks included items. Enter space-separated numbers to
   toggle items or groups. P previews, C checks, D collects diagnostics,
   S saves a profile, R runs setup and B goes back.
-  Choose M on the main menu to edit, rename or delete saved JSON profiles.
+  Choose M on the main menu to edit, rename or delete saved JSON profiles,
+  or E for Easy Anti-Cheat (EAC v2) checks, setup and rollback.
+  Setup runs append a local log to <distro>-setup.log in this folder.
   --profile minimal selects updates and drivers.
   --profile gaming adds codecs, GPU gaming dependencies, Steam, Lutris and
   ProtonPlus (skipping what the distribution already pre-installs).
@@ -843,7 +993,8 @@ EOF
 # Collect a local archive with the current checks. No privilege elevation.
 diagnostics() (
   umask 077
-  local dir tmp archive file
+  local dir tmp archive file log_src
+  local -a entries=(system.txt setup-check.txt kernel.txt)
   dir="$(dirname "$SCRIPT_PATH")"
   tmp="$(mktemp -d "$dir/.diagnostics-XXXXXXXX")"
   trap 'rm -rf -- "$tmp"' EXIT
@@ -863,9 +1014,14 @@ diagnostics() (
   } > "$tmp/system.txt" 2>/dev/null
   report > "$tmp/setup-check.txt"
   if ! have journalctl || ! journalctl --quiet --no-pager -k -b -o short-monotonic \
-      --no-hostname -n 5000 2>/dev/null | grep -Ei 'amdgpu|radeon|nvidia|nouveau|i915|drm|pcie.*error|machine check|hardware error|gpu.*(reset|timeout)' |
+      --no-hostname -n 5000 2>/dev/null | grep -Ei 'amdgpu|radeon|nvidia|nouveau|i915|xe|drm|pcie.*error|machine check|hardware error|gpu.*(reset|timeout)' |
       sed -E 's#(/home/)[^/ ]+#\1[user]#g; s/([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}/[address]/g' > "$tmp/kernel.txt"; then
     echo 'No matching kernel messages available to this account.' > "$tmp/kernel.txt"
+  fi
+  log_src="$dir/$OS_ID-setup.log"
+  if [[ -f $log_src && -r $log_src && ! -L $log_src ]]; then
+    tail -n 500 "$log_src" | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' > "$tmp/setup-log.txt" 2>/dev/null || :
+    if [[ -s $tmp/setup-log.txt ]]; then entries+=(setup-log.txt); fi
   fi
   # GPU options can cause the entire kernel command line to match.
   for file in "$tmp"/*.txt; do
@@ -878,12 +1034,60 @@ diagnostics() (
       s#(/home/)[^/ ]+#\1[user]#g
       s/[[:alnum:]_.+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[email]/g' "$file"
   done
-  tar -C "$tmp" -czf "$tmp/report.tar.gz" system.txt setup-check.txt kernel.txt
+  tar -C "$tmp" -czf "$tmp/report.tar.gz" "${entries[@]}"
   mv -n "$tmp/report.tar.gz" "$archive"
   [[ ! -e $tmp/report.tar.gz ]] || exit 1
   echo "Created $archive"
   echo "Review the text for private details before sharing it."
 )
+
+LOG_FILE=""
+LOG_TEE_PID=""
+LOG_FIFO=""
+stop_setup_log() {
+  if [[ -n ${LOG_TEE_PID:-} ]]; then
+    exec 1>&3 2>&4 3>&- 4>&-
+    wait "$LOG_TEE_PID" 2>/dev/null || true
+    LOG_TEE_PID=""
+  fi
+  if [[ -n ${LOG_FIFO:-} ]]; then
+    rm -f -- "$LOG_FIFO"
+    LOG_FIFO=""
+  fi
+}
+
+start_setup_log() {
+  local size=0
+  LOG_FILE="$SETUP_DIR/$OS_ID-setup.log"
+  if [[ -L $LOG_FILE ]]; then
+    note "Skipping setup log ($LOG_FILE is a symlink)."
+    LOG_FILE=""
+    return 0
+  fi
+  if [[ -f $LOG_FILE ]]; then
+    size="$(stat -c '%s' "$LOG_FILE" 2>/dev/null || echo 0)"
+    if [[ $size =~ ^[0-9]+$ ]] && (( size > 5242880 )); then
+      mv -f -- "$LOG_FILE" "$LOG_FILE.prev" 2>/dev/null || true
+    fi
+  fi
+  if ! (umask 077 && touch -- "$LOG_FILE" && chmod 600 -- "$LOG_FILE") 2>/dev/null; then
+    note "Could not open setup log $LOG_FILE."
+    LOG_FILE=""
+    return 0
+  fi
+  LOG_FIFO="$(mktemp -u "$SETUP_DIR/.log-fifo-XXXXXXXX")"
+  if ! (umask 077 && mkfifo "$LOG_FIFO") 2>/dev/null; then
+    LOG_FIFO=""
+    return 0
+  fi
+  printf '\n=== linux-setup.sh (%s) %s started %s ===\n' \
+    "$OS_ID" "$SETUP_VERSION" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG_FILE"
+  exec 3>&1 4>&2
+  tee -a "$LOG_FILE" < "$LOG_FIFO" >&3 &
+  LOG_TEE_PID=$!
+  exec 1>"$LOG_FIFO" 2>&1
+  trap stop_setup_log EXIT
+}
 
 # Planning allowances, not download sizes. A rerun may already have the packages.
 space_plan() {
@@ -954,6 +1158,28 @@ set_mode() {
   MODE=$1
 }
 
+eac_menu() {
+  local eac_choice
+  while true; do
+    cat <<'EACMENU'
+
+Anti-Cheat (EAC v2)
+  1 Check readiness       Verify UEFI, Secure Boot, TPM 2.0, IOMMU and boot args
+  2 Enable EAC v2         Configure EAC v2 for this distribution
+  3 Undo EAC v2           Remove recorded EAC v2 boot changes
+  B Back
+EACMENU
+    read -r -p 'Choose: ' eac_choice || exit 0
+    case $eac_choice in
+      1) exec bash "$SCRIPT_PATH" --check --eac ;;
+      2) exec bash "$SCRIPT_PATH" --eac ;;
+      3) exec bash "$SCRIPT_PATH" --undo-eac ;;
+      b|B) return 0 ;;
+      *) echo "Choose a listed option." ;;
+    esac
+  done
+}
+
 run_linux_setup() {
   local choice raw arg name
   MENU=false
@@ -962,7 +1188,8 @@ run_linux_setup() {
     (( $# <= 1 )) || die "Use --menu alone."
     echo "PC setup $SETUP_VERSION"
     overview
-    cat <<'MAINMENU'
+    while true; do
+      cat <<'MAINMENU'
 
 Main Menu
   1 Recommended gaming    Updates, drivers, gaming stack
@@ -973,28 +1200,48 @@ Main Menu
   6 Check                 Inspect system without changes
   7 Diagnostics           Collect local diagnostic archive
   8 Guide                 Write setup guide
-  9 Resume                Resume saved profile (my-pc.json)
+  9 Resume                Load saved profile (my-pc.json)
+  E Anti-Cheat (EAC v2)   Check readiness, enable or undo EAC v2
   M Saved profiles        Edit, rename or delete saved JSON profiles
   H Health                Hardware and GPU status check
   Q Exit
 MAINMENU
-    read -r -p 'Choose: ' choice || exit 0
-    case $choice in
-      1) set -- --profile gaming ;;
-      2) read -r -p 'minimal, gaming, developer, workstation or custom: ' choice
-         set -- --profile "$choice" ;;
-      3) set -- --profile minimal ;;
-      4) set -- --drivers-only ;;
-      5) set -- --apps-only ;;
-      6) exec bash "$SCRIPT_PATH" --check ;;
-      7) exec bash "$SCRIPT_PATH" --diagnostics ;;
-      8) exec bash "$SCRIPT_PATH" --guide ;;
-      9) set -- --profile custom ;;
-      m|M) manage_profiles || exec bash "$SCRIPT_PATH" --menu
-            set -- --config "$PROFILE_FILE" ;;
-      h|H) exec bash "$SCRIPT_PATH" --health ;;
-      *) exit 0 ;;
-    esac
+      read -r -p 'Choose: ' choice || exit 0
+      case $choice in
+        1) set -- --profile gaming; break ;;
+        2) read -r -p 'minimal, gaming, developer, workstation or custom: ' choice || exit 0
+           case $choice in
+             minimal|gaming|developer|workstation) set -- --profile "$choice"; break ;;
+             custom)
+               if [[ ! -f $SETUP_DIR/my-pc.json ]]; then
+                 echo "No saved my-pc.json found. Use M to pick a profile or S in the selection menu to save one."
+                 continue
+               fi
+               set -- --profile custom; break ;;
+             *) echo "Unknown profile. Choose minimal, gaming, developer, workstation or custom." ;;
+           esac ;;
+        3) set -- --profile minimal; break ;;
+        4) set -- --drivers-only; break ;;
+        5) set -- --apps-only; break ;;
+        6) exec bash "$SCRIPT_PATH" --check ;;
+        7) exec bash "$SCRIPT_PATH" --diagnostics ;;
+        8) exec bash "$SCRIPT_PATH" --guide ;;
+        9)
+          if [[ ! -f $SETUP_DIR/my-pc.json ]]; then
+            echo "No saved my-pc.json found in $SETUP_DIR. Use M to pick a saved profile or S in the selection menu to save one."
+            continue
+          fi
+          set -- --profile custom; break ;;
+        e|E) eac_menu ;;
+        m|M)
+          if manage_profiles; then
+            set -- --config "$PROFILE_FILE"; break
+          fi ;;
+        h|H) exec bash "$SCRIPT_PATH" --health ;;
+        q|Q) exit 0 ;;
+        *) echo "Choose a listed option." ;;
+      esac
+    done
   fi
 
   # Read data only. The same allowlist and conflicts apply to files and CLI.
@@ -1189,6 +1436,7 @@ PYSAVE
 
   step "Pre-install checks"
   preflight
+  start_setup_log
   START_SECONDS=$SECONDS
   PKG_BEFORE="$(package_inventory)" || PKG_BEFORE=""
   distro_pre_apply
@@ -1234,6 +1482,7 @@ PYSAVE
     "$INITIAL_MISSING" "$N_MISSING" "$SKIPS" "$((SECONDS - START_SECONDS))"
   echo " Verified checks $N_OK. Reboot checks $N_REBOOT. Manual attention $MANUAL."
   echo " Instructions: $GUIDE_FILE"
+  if [[ -n ${LOG_FILE:-} ]]; then echo " Log: $LOG_FILE"; fi
   printf ' Check again anytime: bash%s\n' "$VERIFY"
   if $MOK_PENDING; then
     echo " Next: reboot. At the blue MOK screen: Enroll MOK > Continue > Yes > enter your password."

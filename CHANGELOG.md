@@ -1,5 +1,41 @@
 # PC setup scripts
 
+## v2.1.0
+
+### Hardware generalization and `--health` parity
+
+- **Linux discrete AMD GPU detection:** generalized beyond `0x7550` (Navi 48)
+  to detect discrete Radeon RX/PRO cards via PCI metadata, `lspci` and sysfs
+  VRAM alongside AMD or Intel iGPUs, skipping `vfio-pci`-bound devices across
+  all GPU vendors.
+- **Linux `--health` for AMD and Intel:** added `amd_runtime` (`amdgpu` module,
+  PCI binding, VRAM/temperature telemetry, RADV ICD) and `intel_runtime`
+  (`xe`/`i915` module, PCI binding, temperature, Intel Vulkan ICD) alongside
+  `nvidia_runtime`, plus a dual-boot RTC check via `timedatectl`.
+- **Windows hardware checks:** `-health` now reports health and temperature for
+  all NVMe/SSD drives (no longer limited to Samsung 990 PRO) and summarizes
+  active AMD and Intel GPUs alongside NVIDIA; `-check` verifies signed Intel
+  display drivers; AMD chipset lookup now covers AM4 boards (`B550`, `X570`,
+  `B450`, etc.) in addition to AM5, and AMD GPU role detection covers RX 7000
+  and Radeon 780M/890M iGPUs.
+
+### Menu, EAC discoverability and Linux logging
+
+- **Linux EAC v2 menu:** added `E Anti-Cheat (EAC v2)` to the Linux Main Menu
+  with Check readiness, Enable EAC v2 and Undo EAC v2 actions.
+- **Linux persistent setup log:** setup apply runs now append to a private
+  `<distro>-setup.log` (`0600`, rotated above 5 MiB) in the setup folder;
+  `--diagnostics` includes a redacted tail (`setup-log.txt`) when present.
+- **Menu polish across both platforms:** `9 Resume` now returns cleanly to the
+  menu with a clear message when no resume state or `my-pc.json` exists;
+  invalid menu inputs re-prompt instead of exiting; Windows `4 Drivers only`
+  accepts numbered choices (`1`-`5`) as well as flag names.
+
+### Upgrading
+
+- Extract v2.1.0 into a fresh folder. Existing v2.0.0 JSON profiles work
+  unchanged on both Linux and Windows.
+
 ## v2.0.0
 
 ### Unified Linux and Windows experience

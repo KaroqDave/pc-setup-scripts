@@ -414,7 +414,7 @@ menu_idx() {
 for os in fedora bazzite cachyos ubuntu; do
   export HOME="$tmp/home/$os" READY=""
   mkdir -p "$HOME"
-  rm -f "$tmp/setup"/*.json "$tmp/setup"/*-diagnostics-*.tar.gz "$tmp/setup"/*-setup-guide.txt
+  rm -f "$tmp/setup"/*.json "$tmp/setup"/*-diagnostics-*.tar.gz "$tmp/setup"/*-setup-guide.txt "$tmp/setup"/*-setup.log "$tmp/setup"/*-setup.log.prev
   case $os in
     fedora)  printf 'ID=fedora\nPRETTY_NAME="Fedora Linux 45"\n' > "$tmp/etc/os-release" ;;
     bazzite) printf 'ID=bazzite\nVARIANT_ID=bazzite-kde\nPRETTY_NAME="Bazzite 44 (KDE)"\n' > "$tmp/etc/os-release" ;;
@@ -423,9 +423,13 @@ for os in fedora bazzite cachyos ubuntu; do
   esac
 
   # Running with no arguments opens the unified interactive menu.
-  printf 'q\n' | bash "$RUN_SH" > "$tmp/menu"
+  printf '9\nz\ne\nb\nq\n' | bash "$RUN_SH" > "$tmp/menu"
   grep -q 'Main Menu' "$tmp/menu"
   grep -q '1 Recommended gaming' "$tmp/menu"
+  grep -q 'E Anti-Cheat (EAC v2)' "$tmp/menu"
+  grep -q 'No saved my-pc.json found' "$tmp/menu"
+  grep -q 'Choose a listed option.' "$tmp/menu"
+  grep -q 'Anti-Cheat (EAC v2)' "$tmp/menu"
   [[ ! -e $HOME/unexpected-sudo ]]
 
   if [[ $os != bazzite ]]; then
@@ -437,7 +441,7 @@ for os in fedora bazzite cachyos ubuntu; do
     bash "$RUN_SH" --check --no-gaming > "$tmp/report"
     grep -q 'managed by the Bazzite image' "$tmp/report"
   fi
-  grep -q 'OK .*Navi 48 bound to amdgpu' "$tmp/report"
+  grep -q 'OK .*Discrete AMD GPU (0000:03:00.0) bound to amdgpu' "$tmp/report"
   if grep -Eq 'snapper root config|ROCm runtime|x3d-mode helper|GameMode|MangoHud|Heroic' "$tmp/report"; then exit 1; fi
   [[ ! -e $tmp/setup/$os-setup-guide.txt ]]
   if bash "$RUN_SH" --diagnostics --check; then exit 1; fi
@@ -544,9 +548,41 @@ for os in fedora bazzite cachyos ubuntu; do
   grep -q 'Legacy NVIDIA' "$tmp/report"
   ln -sfn ../../drivers/vfio-pci "$nv/driver"
   plan --drivers-only
-  grep -q 'Navi 48 bound to amdgpu' "$tmp/plan"
+  grep -q 'Discrete AMD GPU (0000:03:00.0) bound to amdgpu' "$tmp/plan"
   echo 0x040300 > "$nv/class"
   unset NV_FIXTURE NV_CARD_NAME
+
+  # Generic discrete AMD GPU (RX 7900 XTX / 0x744c) and AMD/Intel --health + RTC check.
+  mkdir -p "$tmp/module/amdgpu" "$tmp/pci/devices/0000:03:00.0/hwmon/hwmon0"
+  echo 0x744c > "$tmp/pci/devices/0000:03:00.0/device"
+  echo 25769803776 > "$tmp/pci/devices/0000:03:00.0/mem_info_vram_total"
+  echo 47000 > "$tmp/pci/devices/0000:03:00.0/hwmon/hwmon0/temp1_input"
+  cat > "$tmp/bin/timedatectl" <<'STUB'
+#!/usr/bin/env bash
+if [[ $* == *LocalRTC* ]]; then echo yes; exit 0; fi
+exit 0
+STUB
+  chmod +x "$tmp/bin/timedatectl"
+  bash "$RUN_SH" --health > "$tmp/report"
+  grep -q 'OK .*amdgpu kernel module loaded' "$tmp/report"
+  grep -q 'OK .*AMD 0000:03:00.0 bound to amdgpu' "$tmp/report"
+  grep -q '24576 MiB VRAM, 47.0 C' "$tmp/report"
+  grep -q 'Hardware clock (RTC) is in local time' "$tmp/report"
+  rm -f "$tmp/bin/timedatectl"
+  echo 0x7550 > "$tmp/pci/devices/0000:03:00.0/device"
+  rm -rf "$tmp/pci/devices/0000:03:00.0/hwmon" "$tmp/pci/devices/0000:03:00.0/mem_info_vram_total"
+
+  # Intel-only GPU detection and --health (xe module).
+  mkdir -p "$tmp/pci/devices/0000:00:02.0" "$tmp/module/xe" "$tmp/pci/drivers/xe/0000:00:02.0"
+  echo 0x030000 > "$tmp/pci/devices/0000:00:02.0/class"
+  echo 0x8086 > "$tmp/pci/devices/0000:00:02.0/vendor"
+  echo 0x56a0 > "$tmp/pci/devices/0000:00:02.0/device"
+  ln -sfn ../../drivers/vfio-pci "$tmp/pci/devices/0000:03:00.0/driver"
+  ln -sfn ../../drivers/vfio-pci "$tmp/pci/devices/igpu/driver"
+  bash "$RUN_SH" --health > "$tmp/report"
+  grep -q 'OK .*Intel xe kernel module loaded' "$tmp/report"
+  grep -q 'OK .*Intel 0000:00:02.0 bound to' "$tmp/report"
+  rm -rf "$tmp/pci/devices/0000:00:02.0" "$tmp/module/xe" "$tmp/pci/drivers/xe" "$tmp/pci/devices/0000:03:00.0/driver" "$tmp/pci/devices/igpu/driver"
 
   cp tests/fixtures/linux-v1.8.0.json "$tmp/setup/upgrade.json"
   plan --config upgrade.json
@@ -602,7 +638,7 @@ for os in fedora bazzite cachyos ubuntu; do
   grep -q 'ProtonPlus' "$tmp/plan"
   if grep -q 'Lutris' "$tmp/plan"; then exit 1; fi
   plan --drivers-only
-  grep -q 'Navi 48' "$tmp/plan"
+  grep -q 'AMD Radeon (0000:03:00.0)' "$tmp/plan"
 
   # Start from workstation in menu, toggle items & flatpak, save and reload.
   echo v2.0.0 > "$tmp/setup/VERSION.txt"
@@ -782,6 +818,18 @@ STUB
   grep -Fq 'linux-setup.sh --check --no-update --flatpak' "$tmp/report"
   grep -Fq 'linux-setup.sh --check --no-update --flatpak' "$tmp/setup/$os-setup-guide.txt"
   grep -q 'Checks missing or unverified' "$tmp/report"
+  [[ -f $tmp/setup/$os-setup.log && $(stat -c '%a' "$tmp/setup/$os-setup.log") == 600 ]]
+  grep -q "linux-setup.sh ($os)" "$tmp/setup/$os-setup.log"
+  grep -q 'Checks missing or unverified' "$tmp/setup/$os-setup.log"
+  printf 'password=secret123\npath /home/alice/file\n' >> "$tmp/setup/$os-setup.log"
+  rm -f "$tmp/setup/$os"-diagnostics-*.tar.gz
+  bash "$RUN_SH" --diagnostics
+  log_archive="$(find "$tmp/setup" -name "$os-diagnostics-*.tar.gz" -print -quit)"
+  [[ $(tar -tzf "$log_archive" | wc -l) == 4 ]]
+  tar -xOzf "$log_archive" setup-log.txt > "$tmp/diag-log"
+  grep -q "linux-setup.sh ($os)" "$tmp/diag-log"
+  grep -q 'path /home/\[user\]/file' "$tmp/diag-log"
+  if grep -q 'secret123' "$tmp/diag-log"; then exit 1; fi
   if [[ $os == bazzite ]]; then
     grep -q 'already done: Graphics drivers and system stack (managed by Bazzite image)' "$tmp/report"
     grep -q 'already done: Media codecs (included in Bazzite image)' "$tmp/report"
@@ -832,10 +880,13 @@ fi
 exit 1
 STUB
     chmod +x "$tmp/bin/ujust" "$tmp/bin/rpm-ostree"
-    echo 'quiet' > "$HOME/kargs"
+    printf 'quiet\nsplash\n' > "$HOME/kargs"
     if eac --check --eac; then exit 1; fi
     grep -q 'ujust check-anticheat ok' "$tmp/report"
     grep -q 'MISSING .*lockdown=integrity' "$tmp/report"
+    # Verify EAC submenu routes E -> 1 to --check --eac cleanly.
+    printf 'e\n1\n' | bash "$RUN_SH" --menu > "$tmp/eac-menu" 2>&1 || true
+    grep -q 'ujust check-anticheat ok' "$tmp/eac-menu"
     touch "$HOME/allow-ostree"
     if eac --eac <<< n; then exit 1; fi
     [[ ! -e $tmp/setup/bazzite-eac-args.txt ]]

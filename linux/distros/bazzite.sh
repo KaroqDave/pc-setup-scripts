@@ -50,11 +50,12 @@ distro_init_gpu() {
       GPU_LABEL="NVIDIA (${NVIDIA_PCI[*]})"
       ;;
     amd)
-      GPU_LABEL="AMD"
-      if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
+      if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Radeon ($RADEON_PCI)"
+      elif (( ${#AMD_PCI[@]} )); then GPU_LABEL="AMD (${AMD_PCI[*]})"
+      else GPU_LABEL="AMD"; fi
       ;;
     intel)
-      GPU_LABEL="Intel"
+      if (( ${#INTEL_PCI[@]} )); then GPU_LABEL="Intel (${INTEL_PCI[*]})"; else GPU_LABEL="Intel"; fi
       ;;
     *)
       GPU_LABEL="no NVIDIA, AMD or Intel card found"
@@ -272,7 +273,7 @@ distro_report_base_and_gpu() {
     amd)
       group "AMD graphics (Bazzite image)"
       if [[ -n $RADEON_PCI ]]; then
-        item "Navi 48 bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
+        item "Discrete AMD GPU ($RADEON_PCI) bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
       else
         item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
       fi

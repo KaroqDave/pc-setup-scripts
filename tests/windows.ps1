@@ -17,7 +17,7 @@ $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish
     'Test-App', 'Test-AppUpdate', 'Get-SetupExitCode', 'Install-App', 'Test-DesktopOwner',
     'Get-SelectedApps', 'Install-SelectedApps', 'Test-Magician', 'Install-Magician',
     'Get-CorsairAura', 'Test-CorsairMemory', 'Install-CorsairAura',
-    'Find-AmdLink','Get-AmdGpuPage','Get-AmdSoftwareLatest','Get-AmdSoftwareInstalled','Test-AmdSoftware',
+    'Find-AmdLink','Get-AmdGpuPage','Get-AmdChipsetPage','Get-AmdSoftwareLatest','Get-AmdSoftwareInstalled','Test-AmdSoftware',
     'Invoke-RadeonSetup','Wait-AmdVerification','Get-Gpus', 'Get-AmdRole', 'Get-AmdDisplays', 'Test-AmdSetupNeeded', 'Get-BiosChecklist',
     'New-UpdateProgress', 'Get-UpdateBatch', 'Select-WindowsUpdates', 'Invoke-UpdateRounds', 'Get-ResumeTaskName',
     'Wait-UpdateIdle', 'Get-ResumeTask', 'Test-ResumeReady', 'Save-UpdateProgress',
@@ -1647,5 +1647,24 @@ function Test-Nvidia {
     Assert-Throws { Get-NvidiaCard } '*2 active*'
 }
 Test-Nvidia
+
+function Test-HardwareGeneralization {
+    $AmdProducts = 'https://www.amd.com/en/support/downloads/drivers.html'
+    $AmdSupport = 'https://www.amd.com/en/support/download/drivers.html'
+    $board = @{ Maker='ASUS'; Model='ROG STRIX X870E-E' }
+    function Get-Board { $board }
+    Assert-Equal (Get-AmdChipsetPage) "$AmdProducts/chipsets/am5/x870e.html"
+    $board = @{ Maker='MSI'; Model='MAG B550 TOMAHAWK' }
+    Assert-Equal (Get-AmdChipsetPage) "$AmdProducts/chipsets/am4/b550.html"
+    $board = @{ Maker='Gigabyte'; Model='X570 AORUS ELITE' }
+    Assert-Equal (Get-AmdChipsetPage) "$AmdProducts/chipsets/am4/x570.html"
+    $board = @{ Maker='OEM'; Model='CustomBoard' }
+    Assert-Equal (Get-AmdChipsetPage) $AmdSupport
+    Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_744C'; Name='Microsoft Basic Display Adapter' }) 'dedicated'
+    Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_15BF'; Name='Microsoft Basic Display Adapter' }) 'integrated'
+    Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_9999'; Name='AMD Radeon 780M Graphics' }) 'integrated'
+    Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_9999'; Name='AMD Radeon RX 7900 XTX' }) 'dedicated'
+}
+Test-HardwareGeneralization
 $script:LASTEXITCODE = 0  # Clear the simulated WinGet exit code.
 Write-Host 'Windows behavior checks passed'

@@ -24,7 +24,7 @@
 #   --preview       plan only, no sudo, updates, installs or guide
 #   --check         show what is installed/active and change nothing (no sudo needed)
 #   --guide         only write the instructions file (no sudo needed)
-#   --health        hardware overview with NVIDIA runtime verification
+#   --health        hardware overview with NVIDIA, AMD and Intel GPU checks
 #   --diagnostics   save local setup, kernel and graphics details without sudo
 #   --drivers-only  essential driver stack without system upgrade or apps
 #   --apps-only     apps and dependencies only, including gaming graphics libs

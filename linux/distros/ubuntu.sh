@@ -162,13 +162,14 @@ distro_init_gpu() {
       fi
       ;;
     amd)
-      GPU_LABEL="AMD"
-      if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Navi 48 ($RADEON_PCI)"; fi
+      if [[ -n $RADEON_PCI ]]; then GPU_LABEL="AMD Radeon ($RADEON_PCI)"
+      elif (( ${#AMD_PCI[@]} )); then GPU_LABEL="AMD (${AMD_PCI[*]})"
+      else GPU_LABEL="AMD"; fi
       STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386 libvulkan1:i386)
       ROCM_PACKAGES=(rocminfo libamdhip64-dev)
       ;;
     intel)
-      GPU_LABEL="Intel"
+      if (( ${#INTEL_PCI[@]} )); then GPU_LABEL="Intel (${INTEL_PCI[*]})"; else GPU_LABEL="Intel"; fi
       STEAM_GPU=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386 libvulkan1:i386)
       ;;
     *)
@@ -615,7 +616,7 @@ distro_report_base_and_gpu() {
     amd)
       group "AMD graphics (Mesa $(mesa_version))"
       if [[ -n $RADEON_PCI ]]; then
-        item "Navi 48 bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
+        item "Discrete AMD GPU ($RADEON_PCI) bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
       else
         item "amdgpu kernel driver loaded" test -d /sys/module/amdgpu
       fi

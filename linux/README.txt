@@ -24,7 +24,8 @@ Profiles and menu
   The interactive menu uses the same layout and profiles as Windows setup:
     1 Recommended gaming   2 Choose profile   3 Customize   4 Drivers only
     5 Apps only            6 Check            7 Diagnostics 8 Guide
-    9 Resume               M Saved profiles   H Health      Q Exit
+    9 Resume               E Anti-Cheat       M Profiles    H Health
+    Q Exit
   Inside the selection screen, items are grouped into System & Extras, Gaming,
   Browsers & Apps, and Development. Enter space-separated numbers to toggle
   items or groups. Press P to preview, C to check, D for diagnostics, S to
@@ -81,19 +82,20 @@ Easy Anti-Cheat Linux v2 (opt-in, separate commands)
                                       on Bazzite and checks eac-setup/kernel
                                       on CachyOS)
   bash linux-setup.sh --eac          (Fedora: grubby per-entry; Bazzite:
-                                      rpm-ostree kargs; CachyOS: linux-cachyos-eac
-                                      + eac-setup; Ubuntu/Kubuntu: GRUB drop-in)
+                                      rpm-ostree kargs; CachyOS: eac-setup +
+                                      linux-cachyos-eac; Ubuntu: GRUB drop-in)
   bash linux-setup.sh --undo-eac     (Fedora, Bazzite, Ubuntu: verified rollback
                                       using <distro>-eac-args.txt)
 
 Verification, health and diagnostics
   --check        Inspect system against your selections without changes
-  --health       Hardware overview + NVIDIA PCI binding, nvidia-smi, DRM check
+  --health       Hardware overview + NVIDIA/AMD/Intel GPU runtime and RTC check
   --diagnostics  Save a local <distro>-diagnostics-*.tar.gz archive (no sudo)
   --guide        Write <distro>-setup-guide.txt without making system changes
 
 Files the script writes, all in this folder:
   <distro>-setup-guide.txt       guide and current --check report
+  <distro>-setup.log             private log (mode 600) of setup apply runs
   <distro>-diagnostics-*.tar.gz  optional local report from --diagnostics
   <distro>-eac-args.txt          EAC boot arg record for --undo-eac (Fedora,
                                  Bazzite, Ubuntu)

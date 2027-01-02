@@ -34,7 +34,12 @@ function Get-Service {}
 function Get-AppxPackage {}
 function Get-CorsairAura {}
 function Test-Magician { $false }
-function Get-PhysicalDisk {}
+function Get-PhysicalDisk {
+    [pscustomobject]@{ FriendlyName='WD_BLACK SN850X 2TB'; HealthStatus='Healthy' }
+}
+function Get-StorageReliabilityCounter {
+    [pscustomobject]@{ Temperature=39 }
+}
 function Get-WinEvent { @{ProviderName='Display'} }
 function Get-ItemProperty {}
 function Get-UpdateHistorySearcher { throw 'history unavailable' }
@@ -60,7 +65,7 @@ try {
     $small = (& $testScript -preview -profile gaming -nogaming -epic 6>&1 | Out-String)
     Expect ($small -match 'Epic Games' -and $small -notmatch 'Steam|Battle.net|Visual C\+\+') $small
     $status = (& $testScript -health 6>&1 | Out-String)
-    Expect ($status -match 'Display recovery events in 7 days: 1' -and $status -match 'history unverified') $status
+    Expect ($status -match 'Display recovery events in 7 days: 1' -and $status -match 'history unverified' -and $status -match 'WD_BLACK SN850X 2TB Healthy, 39 C') $status
     $answers = [Collections.Queue]::new()
     function MenuChoice($screen,$key) {
         $m = [regex]::Match($screen, "(\d+) \[[ x]\] $key\s")
@@ -72,6 +77,8 @@ try {
         & $testScript -menu 6>&1 | Out-String
     }
     $start = MenuRun @('5','q')
+    $menuEdge = MenuRun @('9','z','2','invalid','4','2','p','q')
+    Expect ($menuEdge -match 'No interrupted setup found' -and $menuEdge -match 'Choose a listed option' -and $menuEdge -match 'Unknown profile' -and $menuEdge -match 'No graphics card found') $menuEdge
     $allIndex = MenuChoice $start 'all'
     $allMenu = MenuRun @('5',$allIndex,'p','q')
     foreach ($key in 'dev','gaming','riot','other','tuning','buildtools','codex','nodejs') {
@@ -221,6 +228,21 @@ try {
 
     $gpuCheck = (& $testScript -check -gpuonly 6>&1 | Out-String)
     Expect ($LASTEXITCODE -eq 1 -and $gpuCheck -match 'check +No graphics card') $gpuCheck
+    $intelFixture = $text.Replace('function Get-Gpus { @() }', @'
+function Get-Gpus {
+    @([pscustomobject]@{ Vendor='Intel'; Name='Intel(R) Arc(TM) B580 Graphics'; Id='PCI\VEN_8086&DEV_E20B'; DriverVersion='32.0.101.6651'; Problem=0; HasDriver=$true; Hz=144; Width=2560; Height=1440 })
+}
+function Get-CimInstance($ClassName, $Filter) {
+    if ($ClassName -eq 'Win32_PnPSignedDriver') {
+        @([pscustomobject]@{ DeviceID='PCI\VEN_8086&DEV_E20B'; DriverProviderName='Intel Corporation'; DriverVersion='32.0.101.6651'; IsSigned=$true })
+    }
+}
+'@)
+    [IO.File]::WriteAllText($testScript, $intelFixture)
+    $intelHealth = (& $testScript -health 6>&1 | Out-String)
+    Expect ($intelHealth -match 'Intel GPU: Intel\(R\) Arc\(TM\) B580 Graphics, driver 32\.0\.101\.6651, 2560x1440 @ 144 Hz') $intelHealth
+    $intelCheck = (& $testScript -check -gpuonly 6>&1 | Out-String)
+    Expect ($intelCheck -match 'OK +Intel graphics - Intel\(R\) Arc\(TM\) B580 Graphics .*signed Intel driver loaded') $intelCheck
     [IO.File]::WriteAllText($testScript, $text.Replace("Maker='ASUS'", "Maker='MSI'"))
     $boardCheck = (& $testScript -check -boardonly 6>&1 | Out-String)
     Expect ($LASTEXITCODE -eq 1 -and $boardCheck -match 'check +Mainboard drivers') $boardCheck

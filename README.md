@@ -49,6 +49,7 @@ Main Menu
   7 Diagnostics           Collect local diagnostic archive
   8 Guide                 Write setup guide
   9 Resume                Resume saved / interrupted setup
+  E Anti-Cheat (EAC v2)   Check readiness, enable or undo EAC v2 (Linux)
   M Saved profiles        Edit, rename or delete saved JSON profiles
   H Health                Hardware and GPU status check
   Q Exit
@@ -136,10 +137,14 @@ On Linux, `--check --apps-only --rust` verifies the account's default rustup
 toolchain (`rustc`, `cargo`, `rust-analyzer`, `clippy`, `rustfmt`). Setup uses
 `stable` when there is no default and keeps any configured default.
 
-On Linux, `--health` checks each NVIDIA card's PCI binding, the loaded module,
-installed libraries and `nvidia-smi`, plus DRM modesetting and VRAM/temperature
-readings. Cards assigned to `vfio-pci` are ignored, and recognized legacy
-hardware stops automatic graphics setup for manual branch selection.
+On Linux, `--health` checks GPU PCI binding, loaded kernel modules, telemetry
+and Vulkan ICD status across NVIDIA (`nvidia-smi` + DRM modesetting), AMD
+(`amdgpu`, VRAM/temp, RADV ICD) and Intel (`xe`/`i915`, temp, Intel ICD), plus
+dual-boot RTC status. Cards assigned to `vfio-pci` are ignored, and recognized
+legacy NVIDIA hardware stops automatic graphics setup for manual branch
+selection. On Windows, `-health` checks all physical disks, active GPU status
+(NVIDIA, AMD or Intel), display recovery events and Windows Update driver
+history.
 
 Setup and check return zero when the selected steps are complete. A reboot
 notice alone is fine. Missing items, pending Windows updates, failed checks,
@@ -380,7 +385,7 @@ own folders.
 
 | Script | Files |
 |---|---|
-| Linux | `<distro>-setup-guide.txt`: selections, driver notes and `--check` report<br>`<distro>-diagnostics-*.tar.gz`: optional local diagnostic archive<br>`<distro>-eac-args.txt`: EAC boot change record for `--undo-eac` (Fedora, Bazzite, Ubuntu)<br>`.installer-*` and `.aur-*` (CachyOS): temporary downloads and AUR caches removed after use |
+| Linux | `<distro>-setup-guide.txt`: selections, driver notes and `--check` report<br>`<distro>-setup.log`: private log (`0600`) of setup apply runs (redacted tail included in `--diagnostics`)<br>`<distro>-diagnostics-*.tar.gz`: optional local diagnostic archive<br>`<distro>-eac-args.txt`: EAC boot change record for `--undo-eac` (Fedora, Bazzite, Ubuntu)<br>`.installer-*` and `.aur-*` (CachyOS): temporary downloads and AUR caches removed after use |
 | Windows | `windows-setup-guide.txt`: guide, BIOS checklist and `-check` report<br>`windows-diagnostics-*.zip`: optional local diagnostic archive<br>`windows-setup.log`: log across update restarts<br>`windows-setup-resume.json`: progress, checkpoints and restart recovery state<br>`backups\gaming-settings.json`: saved values for `-undotweaks`<br>`asus-drivers.txt`: verified ASUS package metadata cache<br>`downloads\`: temporary installers, cleaned up on exit |
 
 ## Checks

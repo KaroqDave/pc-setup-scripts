@@ -508,13 +508,27 @@ function Start-SetupMenu {
       '1' { $chosen = @{profile='gaming'} }
       '2' {
         $choice = Read-Host 'minimal, gaming, developer, workstation or custom'
-        if ($choice -notin 'minimal','gaming','developer','workstation','custom') { return }
+        if ($null -eq $choice) { return }
+        if ($choice -eq 'b' -or -not $choice) { continue mainMenu }
+        if ($choice -notin 'minimal','gaming','developer','workstation','custom') {
+          Write-Host 'Unknown profile. Choose minimal, gaming, developer, workstation or custom.'
+          continue mainMenu
+        }
         $chosen = @{profile=$choice}
       }
       '3' { $chosen = @{nogaming=$true} }
       '4' {
-        $driverTask = Read-Host 'driversonly, gpuonly, chipsetonly, boardonly or bluetoothonly'
-        if ($driverTask -notin 'driversonly','gpuonly','chipsetonly','boardonly','bluetoothonly') { return }
+        Write-Host '  1 All drivers (driversonly)   2 GPU (gpuonly)   3 Chipset (chipsetonly)'
+        Write-Host '  4 Board (boardonly)           5 Bluetooth (bluetoothonly)   B Back'
+        $driverPick = Read-Host 'Choose driver task'
+        if ($null -eq $driverPick) { return }
+        if ($driverPick -eq 'b' -or -not $driverPick) { continue mainMenu }
+        $driverMap = @{ '1'='driversonly'; '2'='gpuonly'; '3'='chipsetonly'; '4'='boardonly'; '5'='bluetoothonly' }
+        $driverTask = if ($driverMap.ContainsKey($driverPick)) { $driverMap[$driverPick] } else { $driverPick }
+        if ($driverTask -notin 'driversonly','gpuonly','chipsetonly','boardonly','bluetoothonly') {
+          Write-Host 'Choose a listed driver task.'
+          continue mainMenu
+        }
         $chosen = @{}; $chosen[$driverTask] = $true
       }
       '5' { $chosen = @{appsonly=$true; nogaming=$true} }
@@ -527,19 +541,34 @@ function Start-SetupMenu {
       '7' { & $PSCommandPath -diagnostics; return }
       '8' { & $PSCommandPath -guide; return }
       '9' {
-        $saved = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-setup-resume.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        if ($saved.Options -isnot [string]) { throw 'Missing resume options.' }
-        foreach ($flag in ($saved.Options -split ' ')) {
-          if (-not $flag) { continue }
-          if ($flag -notmatch '^-[a-z]+$' -or $flag.Substring(1) -notin (Get-SetupSwitches)) { throw 'Invalid resume options.' }
-          $chosen[$flag.Substring(1)] = $true
+        $resumePath = Join-Path $PSScriptRoot 'windows-setup-resume.json'
+        if (-not (Test-Path -LiteralPath $resumePath -PathType Leaf)) {
+          Write-Host 'No interrupted setup found (windows-setup-resume.json is not present).'
+          continue mainMenu
+        }
+        try {
+          $saved = Get-Content -LiteralPath $resumePath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+          if ($saved.Options -isnot [string]) { throw 'Missing resume options.' }
+          foreach ($flag in ($saved.Options -split ' ')) {
+            if (-not $flag) { continue }
+            if ($flag -notmatch '^-[a-z]+$' -or $flag.Substring(1) -notin (Get-SetupSwitches)) { throw 'Invalid resume options.' }
+            $chosen[$flag.Substring(1)] = $true
+          }
+        } catch {
+          Write-Host "Cannot resume setup: $($_.Exception.Message)"
+          $chosen = @{}
+          continue mainMenu
         }
         & $PSCommandPath @chosen
         return
       }
       'h' { & $PSCommandPath -health; return }
       'q' { return }
-      default { return }
+      default {
+        if ($null -eq $action -or $action -eq '') { return }
+        Write-Host 'Choose a listed option.'
+        continue mainMenu
+      }
     }
     # Show the resolved choices so a user can uncheck a single app or group.
     $menuProfile = if ($chosen.profile) { $chosen.profile } else { 'custom' }
@@ -1139,16 +1168,20 @@ function Get-AmdGpuPage {
   return $AmdSupport
 }
 function Get-AmdChipsetPage {
-  if ((Get-Board).Model -match '\b(X[68]70E?|B650E?|B850|B840|A620)\b') {
+  $model = (Get-Board).Model
+  if ($model -match '\b(X[68]70E?|B650E?|B850|B840|A620)\b') {
     return "$AmdProducts/chipsets/am5/$($Matches[1].ToLowerInvariant()).html"
+  }
+  if ($model -match '\b(X[345]70|B[345]50|A[35]20)\b') {
+    return "$AmdProducts/chipsets/am4/$($Matches[1].ToLowerInvariant()).html"
   }
   return $AmdSupport
 }
 function Get-AmdRole($device) {
-  # The 9950X3D and 9070 series are distinguishable before any driver is loaded.
-  if ($device.Id -match 'VEN_1002&DEV_(13C0|164E)\b') { return 'integrated' }
-  if ($device.Id -match 'VEN_1002&DEV_7550\b' -or $device.Name -match 'Radeon.*\bRX\s*\d') { return 'dedicated' }
-  if ($device.Name -match '^AMD Radeon(\(TM\))? Graphics$') { return 'integrated' }
+  # Known AMD APU iGPUs and discrete Radeon RX cards are distinguishable before a driver loads.
+  if ($device.Id -match 'VEN_1002&DEV_(13C0|1506|150E|1586|15BF|15C8|1636|1638|164C|164E|1681)\b') { return 'integrated' }
+  if ($device.Id -match 'VEN_1002&DEV_(7550|744C|747E|7480)\b' -or $device.Name -match 'Radeon.*\b(RX|PRO|VII)\s*\d|\bRadeon\s+VII\b') { return 'dedicated' }
+  if ($device.Name -match '^AMD Radeon(\(TM\))?(\s+\d+M)? Graphics$') { return 'integrated' }
   return 'unknown'
 }
 
@@ -1227,6 +1260,37 @@ function Show-AmdDisplays($release) {
     elseif ($display.State -eq 'older') { Outdated "$label older than AMD's listed driver versions" }
     elseif ($display.State -eq 'unknown') { Unverified "$label check driver signature and version in Device Manager" }
     else { Absent "$label ($($g.Id))" }
+  }
+}
+
+function Show-IntelDisplays {
+  $devices = @(Get-Gpus | Where-Object { $_.Vendor -eq 'Intel' })
+  if (-not $devices.Count) { return }
+  $records = @{}
+  $known = $true
+  try {
+    foreach ($row in Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY'" -ErrorAction Stop) {
+      if ($row.DeviceID) { $records[$row.DeviceID] = $row }
+    }
+  } catch { $known = $false; Warn "Cannot read Intel display driver signatures. $($_.Exception.Message)" }
+  foreach ($g in $devices) {
+    $row = $records[$g.Id]
+    $provider = "$($row.DriverProviderName)"
+    $version = "$($g.DriverVersion)"
+    $label = "Intel graphics - $($g.Name) ($provider $version)"
+    if ($g.Problem -and $g.Problem -ne 28) {
+      Unverified "$label Device Manager code $($g.Problem). Check Device Manager."
+    } elseif (-not $known) {
+      Unverified "$label check driver signature and version in Device Manager"
+    } elseif ($row -and $row.IsSigned -eq $false) {
+      Unverified "$label unsigned driver. Review in Device Manager."
+    } elseif ($provider -match '^Microsoft' -or (-not $row -and (-not $g.HasDriver -or $g.Problem -eq 28))) {
+      Absent "$label ($($g.Id))"
+    } elseif ($g.HasDriver -and $row.IsSigned -eq $true -and $provider -match '^Intel\b' -and $row.DriverVersion -eq $g.DriverVersion) {
+      Pass "$label signed Intel driver loaded"
+    } else {
+      Unverified "$label check driver signature and version in Device Manager"
+    }
   }
 }
 
@@ -2068,7 +2132,7 @@ function Show-HardwareHealth {
     Note "Corsair RGB memory detected. Aura plugin: $(if ($plugin) { $plugin.DisplayVersion } else { 'not detected' })"
   }
   try {
-    foreach ($disk in Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.FriendlyName -match '990 PRO' }) {
+    foreach ($disk in Get-PhysicalDisk -ErrorAction Stop) {
       $temp = 'temperature unverified'
       try {
         $counter = $disk | Get-StorageReliabilityCounter -ErrorAction Stop
@@ -2076,16 +2140,23 @@ function Show-HardwareHealth {
       } catch {}
       Note "$($disk.FriendlyName) $($disk.HealthStatus), $temp"
     }
-  } catch { Note 'SSD health unverified. Check Samsung Magician.' }
+  } catch { Note 'Disk health unverified. Check drive vendor tools or Storage Health.' }
   $hdr = @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore\*' -Name AdvancedColorEnabled -ErrorAction SilentlyContinue |
     ForEach-Object { $_.AdvancedColorEnabled })
   if ($hdr.Count) { Note "Saved advanced color flags: $($hdr -join ', ') (can include disconnected displays)" }
   Note 'Verify active HDR per monitor in Settings > Display > HDR.'
-  if ((Get-MainGpuVendor) -eq 'NVIDIA') {
+  $mainGpu = Get-MainGpuVendor
+  if ($mainGpu -eq 'NVIDIA') {
     $metrics = Read-NvidiaSmi '--query-gpu=name,driver_version,memory.total,temperature.gpu --format=csv,noheader'
     if ($metrics) {
       foreach ($row in ($metrics -split '\r?\n')) { Note "NVIDIA GPU, driver, VRAM, temperature (C): $row" }
     } else { Note 'NVIDIA driver communication unverified. Run nvidia-smi after reboot.' }
+  } elseif ($mainGpu -in 'AMD','Intel') {
+    foreach ($card in (Get-Gpus | Where-Object { $_.Vendor -eq $mainGpu })) {
+      $mode = if ($card.Width -and $card.Height -and $card.Hz) { ", $($card.Width)x$($card.Height) @ $($card.Hz) Hz" } else { '' }
+      $err = if ($card.Problem) { " (Code $($card.Problem))" } else { '' }
+      Note "$mainGpu GPU: $($card.Name), driver $($card.DriverVersion)$mode$err"
+    }
   }
   if ($health) {
     try {
@@ -2182,6 +2253,7 @@ function Report([switch]$BeforeSetup) {
           } else { Compare-Version 'AMD Software: Adrenalin Edition' (Get-AmdSoftwareInstalled) $nv }
         }
         'Intel' {
+          Show-IntelDisplays
           AppRow @{ Name = 'Intel Driver & Support Assistant'; Id = 'Intel.IntelDriverAndSupportAssistant' } $true
           if ($gpuonly -or $driversonly) { Unverified 'Verify the graphics driver in Intel Driver & Support Assistant.' }
         }

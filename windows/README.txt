@@ -48,7 +48,8 @@ Profiles and menu
 
   -appsonly installs the gaming stack by default, or only the explicit app
   flags you specify (for example .\windows-setup.cmd -appsonly -firefox).
-  -health checks hardware, display events and Windows Update history.
+  -health checks hardware, all NVMe/SSD drives, GPU status (NVIDIA, AMD or
+  Intel), display events and Windows Update history.
   -undotweaks restores gaming settings from backups\gaming-settings.json.
 
 Fresh Windows 11 setup
@@ -81,9 +82,12 @@ Hardware drivers
   - GeForce: verifies a matching WHQL Game Ready package for the card, Windows
     version and desktop/notebook class, checks signatures and verifies the
     active adapter. Add -nvidiaapp separately if wanted.
-  - Radeon: checks AMD Software Adrenalin Edition separately from the signed
-    display driver. Choose Default and leave Factory Reset off. Use -noapps
-    for driver-only Radeon setup.
+  - Radeon and AMD chipsets: checks AMD Software Adrenalin Edition separately
+    from the signed display driver, and matches AM5/AM4 chipset pages. Choose
+    Default and leave Factory Reset off. Use -noapps for driver-only Radeon
+    setup.
+  - Intel graphics: checks signed Intel display drivers in -check / -health
+    and uses Intel Driver & Support Assistant for updates.
   - ASUS mainboards: fetches only matching LAN, Wi-Fi, Bluetooth, audio and
     USB-C drivers directly from ASUS with SHA-256 verification. Includes
     single-attempt PnPUtil recovery for generic USB Bluetooth Code 43.
