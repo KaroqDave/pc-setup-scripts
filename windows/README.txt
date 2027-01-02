@@ -19,10 +19,10 @@ Profiles and menu
     9 Resume               U Update apps      M Profiles    H Health
     Q Exit
   Inside the selection screen, options are grouped into System & Drivers,
-  Gaming, Browsers & Apps, Hardware & Tuning, and Development. Enter
-  space-separated numbers to toggle items or groups. Press P to preview,
-  C to check, D for diagnostics, S to save a JSON profile, R to run, B to go
-  back, or Q to exit.
+  Gaming, Browsers & Apps, Hardware & Tuning, and Development with plain-English
+  descriptions and * group markers. Enter numbers or ranges (e.g. 2 5 or 14-18)
+  to toggle items, then P preview, C check, D diagnostics, S save, R run,
+  B back, or Q exit.
 
   Profiles:
     -profile minimal       Windows Update and GPU/chipset/board drivers only
@@ -108,7 +108,8 @@ Optional apps and flags (combine freely):
   -other       Display Driver Uninstaller, OBS Studio
   -dev         Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python,
                Node.js, Rust + C++ Build Tools, CMake, Ninja, ripgrep, fd,
-               jq, Claude Code, OpenCode, Codex CLI
+               jq, Antigravity, Claude Code, OpenCode, Codex CLI,
+               Antigravity CLI
   -all         All app groups above (-gaming, -tuning, -riot, -other, -dev)
   -lghub       Logitech G HUB (separate from -all)
   -magician    Samsung Magician (verified signature + SHA-256, separate)

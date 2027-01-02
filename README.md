@@ -40,20 +40,25 @@ with **no arguments** opens the same interactive menu on both platforms
 
 ```text
 Main Menu
-  1 Recommended gaming    Updates, drivers, gaming stack
-  2 Choose profile        minimal, gaming, developer, workstation, custom
-  3 Customize             Start from minimal and pick options
-  4 Drivers only          Graphics and system drivers
-  5 Apps only             Install or update selected apps
-  6 Check                 Inspect system without changes
-  7 Diagnostics           Collect local diagnostic archive
-  8 Guide                 Write setup guide
-  9 Resume                Resume saved / interrupted setup
-  U Update apps           Upgrade already-installed apps only (Windows)
-  E Anti-Cheat (EAC v2)   Check readiness, enable or undo EAC v2 (Linux)
-  M Saved profiles        Edit, rename or delete saved JSON profiles
-  H Health                Hardware and GPU status check
-  Q Exit
+  Setup
+    1  Recommended gaming    Updates, drivers, and gaming stack
+    2  Choose profile        Pick minimal, gaming, developer, workstation, or saved
+    3  Customize             Start minimal and pick everything yourself
+    4  Drivers only          Install or update graphics/system drivers only
+    5  Apps only             Install selected apps without a full OS upgrade
+
+  Tools & Checks
+    6  Check system          Inspect what is installed (read-only, no changes)
+    7  Diagnostics           Collect local troubleshooting archive
+    8  Write guide           Generate the offline setup guide file
+    H  Hardware health       Inspect GPU, drivers, disks/RTC status
+    U  Update apps           Upgrade already-installed apps only (Windows)
+    E  Anti-Cheat (EAC v2)   Check, enable, reboot into, or undo EAC v2 (Linux)
+
+  Profiles & Recovery
+    9  Resume                Resume saved / interrupted setup
+    M  Saved profiles        Load, rename, or delete saved JSON profiles
+    Q  Exit
 ```
 
 | Profile | Linux | Windows |
@@ -68,12 +73,14 @@ Main Menu
 
 Inside the selection screen, options are organized into matching categories
 (**System & Drivers / Extras**, **Gaming**, **Browsers & Apps**,
-**Hardware & Tuning** on Windows, and **Development**). A checkmark (`[x]`)
-shows what is included. Enter space-separated numbers to toggle items or
-groups. Press **P** to preview, **C** to check, **D** to collect diagnostics,
-**S** to save a new JSON profile, **R** to run setup, **B** to go back, or
-**Q** to exit. Use **M** on the main menu to edit, rename or delete saved
-profiles.
+**Hardware & Tuning** on Windows, and **Development**) in a 2-column layout
+with plain-English descriptions next to every item. A checkmark (`[x]`) shows
+what is included, and `*` marks group toggles (such as `* All gaming` or
+`* All dev tools`). Enter space- or comma-separated numbers or ranges (for
+example `2 5` or `14-18`) to toggle items or groups. Press **P** to preview,
+**C** to check, **D** to collect diagnostics, **S** to save a new JSON profile,
+**R** to review and confirm before running, **B** to go back, or **Q** to exit.
+Use **M** on the main menu to edit, rename or delete saved profiles.
 
 - **Universal gaming option (`--gaming` / `-gaming`):**
   - On **Linux**, `--gaming` installs the needed graphics/32-bit/Vulkan gaming
@@ -261,9 +268,9 @@ bash linux/linux-setup.sh --profile minimal             # updates + drivers only
 | `--no-firefox`, `--no-chromium`, `--no-discord`, `--no-obs`, `--no-vlc` | Omit everyday apps |
 | `--dev`, `--no-dev` | Select or skip all development tools |
 | `--dev-core`, `--python`, `--node`, `--rust`, `--editors`, `--ai-tools` | Select development groups individually |
-| `--vscode`, `--cursor`, `--claude`, `--opencode`, `--codex` | Select individual editors and AI coding CLIs |
+| `--vscode`, `--cursor`, `--antigravity`, `--claude`, `--opencode`, `--codex`, `--agy` | Select individual editors and AI tools (Antigravity App and `agy` CLI) |
 | `--no-dev-core`, `--no-python`, `--no-node`, `--no-rust` | Omit development groups |
-| `--no-vscode`, `--no-cursor`, `--no-claude`, `--no-opencode`, `--no-codex` | Omit individual editors or AI tools |
+| `--no-vscode`, `--no-cursor`, `--no-antigravity`, `--no-claude`, `--no-opencode`, `--no-codex`, `--no-agy` | Omit individual editors or AI tools |
 | `--flatpak`, `--no-flatpak` | Set up Flatpak and Flathub, add software store integration on Ubuntu/Kubuntu, check NVIDIA Flatpak runtimes and prefer Flathub over Ubuntu Snap browsers |
 | `--rocm`, `--no-rocm` | Opt into or omit AMD ROCm compute packages |
 | `--diagnostics` | Save a local report for the current selection |
@@ -359,8 +366,9 @@ windows-setup.cmd -tweaks -armoury      :: gaming tweaks and Armoury Crate
 | `-nogit`, `-nogithubcli`, `-nopwsh`, `-nopython`, `-nonodejs` | Exclude developer tools individually |
 | `-buildtools`, `-rust`, `-cmake`, `-ninja`, `-ripgrep`, `-fd`, `-jq` | Select build and command-line tools individually |
 | `-nobuildtools`, `-norust`, `-nocmake`, `-noninja`, `-noripgrep`, `-nofd`, `-nojq` | Exclude build and command-line tools individually |
-| `-vscode`, `-cursor`, `-aitools`, `-novscode`, `-nocursor`, `-noaitools` | Select or exclude editors or the three AI coding CLIs |
-| `-claude`, `-opencode`, `-codex`, `-noclaude`, `-noopencode`, `-nocodex` | Select or exclude coding CLIs individually |
+| `-vscode`, `-cursor`, `-aitools`, `-novscode`, `-nocursor`, `-noaitools` | Select or exclude editors or the AI tools group |
+| `-antigravity`, `-claude`, `-opencode`, `-codex`, `-agy` | Select Antigravity App or coding CLIs individually |
+| `-noantigravity`, `-noclaude`, `-noopencode`, `-nocodex`, `-noagy` | Exclude Antigravity App or coding CLIs individually |
 | `-all` | All app groups (`-gaming`, `-tuning`, `-riot`, `-other`, `-dev`) |
 | `-lghub` | Install Logitech G HUB through WinGet (separate from `-all`) |
 | `-nvidiaapp` | Install the NVIDIA App separately on a working GeForce system |

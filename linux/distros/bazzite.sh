@@ -366,7 +366,7 @@ distro_report_apps_and_dev() {
     if app_selected obs; then item "OBS Studio" bazzite_app_ok obs com.obsproject.Studio; fi
     if app_selected vlc; then item "VLC" bazzite_app_ok vlc org.videolan.VLC; fi
   fi
-  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected antigravity || app_selected claude || app_selected opencode || app_selected codex || app_selected agy; then
     group "Development"
     if $CORE; then item "CLI dev tools (git, gh, cmake, ninja, rg, fd, jq)" bazzite_brew_ok git gh cmake ninja rg fd jq; fi
     if $PYTHON; then item "Python" have python3; fi
@@ -376,9 +376,11 @@ distro_report_apps_and_dev() {
     fi
     if app_selected vscode; then item "VS Code" bazzite_app_ok code com.visualstudio.code; fi
     if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected antigravity; then item "Antigravity" antigravity_app_ok; fi
     if app_selected claude; then item "Claude Code" have claude; fi
     if app_selected opencode; then item "OpenCode" have opencode; fi
     if app_selected codex; then item "Codex CLI" have codex; fi
+    if app_selected agy; then item "Antigravity CLI" have agy; fi
   fi
 }
 
@@ -523,6 +525,13 @@ distro_install_apps_and_dev() {
     if have cursor; then skip "Cursor"
     else
       note "Install Cursor from https://cursor.com (AppImage/user install on Bazzite)."
+      mark_manual
+    fi
+  fi
+  if app_selected antigravity; then
+    if antigravity_app_ok; then skip "Antigravity"
+    else
+      note "Install Antigravity App from https://antigravity.google/download (auto-updating Linux AppImage)."
       mark_manual
     fi
   fi

@@ -61,6 +61,10 @@ protonplus_ok() {
     { have flatpak && flatpak info com.vysp3r.ProtonPlus >/dev/null 2>&1; }
 }
 
+antigravity_arch_ok() {
+  antigravity_app_ok || pkg_ok antigravity
+}
+
 need_app() {
   local label="$1" fp="$2" p; shift 2
   if app_ok "$fp" "$@"; then
@@ -460,7 +464,7 @@ distro_report_apps_and_dev() {
     if app_selected obs; then item "OBS Studio" app_ok com.obsproject.Studio obs-studio; fi
     if app_selected vlc; then item "VLC" app_ok org.videolan.VLC vlc; fi
   fi
-  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected antigravity || app_selected claude || app_selected opencode || app_selected codex || app_selected agy; then
     group "Development"
     if $CORE; then
       item "Compiler toolchain" pkg_ok base-devel clang cmake ninja
@@ -476,9 +480,11 @@ distro_report_apps_and_dev() {
     fi
     if app_selected vscode; then item "VS Code" have code; fi
     if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected antigravity; then item "Antigravity" antigravity_arch_ok; fi
     if app_selected claude; then item "Claude Code" have claude; fi
     if app_selected opencode; then item "OpenCode" have opencode; fi
     if app_selected codex; then item "Codex CLI" have codex; fi
+    if app_selected agy; then item "Antigravity CLI" have agy; fi
   fi
 }
 
@@ -766,9 +772,13 @@ distro_install_apps_and_dev() {
     fi
     if have rustup; then rust_components install; fi
   fi
-  if app_selected vscode || app_selected cursor; then
+  if app_selected vscode || app_selected cursor || app_selected antigravity; then
     need_pkgs base-devel git
     if app_selected vscode; then need_aur "VS Code" code visual-studio-code-bin visual-studio-code-bin com.visualstudio.code; fi
     if app_selected cursor; then need_aur "Cursor" cursor cursor-bin cursor-bin; fi
+    if app_selected antigravity; then
+      if antigravity_arch_ok; then skip "Antigravity"
+      else need_aur "Antigravity" antigravity antigravity antigravity; fi
+    fi
   fi
 }

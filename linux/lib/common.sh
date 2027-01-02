@@ -55,29 +55,95 @@ for opt in obj["options"]:
 PYCFG
 }
 
+# Terminal styling used only on interactive terminals (plain when piped).
+C_RST='' C_BOLD='' C_DIM='' C_CYAN='' C_GREEN='' C_YELLOW=''
+menu_colors_init() {
+  if [[ -t 1 ]]; then
+    C_RST=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_CYAN=$'\033[1;36m'
+    C_GREEN=$'\033[1;32m'
+    C_YELLOW=$'\033[1;33m'
+  else
+    C_RST='' C_BOLD='' C_DIM='' C_CYAN='' C_GREEN='' C_YELLOW=''
+  fi
+}
+
+menu_rule() {
+  printf '%s------------------------------------------------------------------------%s\n' "$C_DIM" "$C_RST"
+}
+
+menu_pause() {
+  if [[ -t 0 && -t 1 ]]; then
+    echo
+    read -r -p 'Press Enter to return to selection...' _ || true
+  fi
+}
+
+menu_item_label() {
+  case "$1" in
+    no-update)   printf 'Skip OS upgrade' ;;
+    flatpak)     printf 'Flatpak + Flathub' ;;
+    rocm)        printf 'AMD ROCm compute' ;;
+    gaming)      printf '* All gaming' ;;
+    steam)       printf 'Steam' ;;
+    lutris)      printf 'Lutris' ;;
+    protonplus)  printf 'ProtonPlus' ;;
+    firefox)     printf 'Mozilla Firefox' ;;
+    chromium)    printf 'Chromium' ;;
+    discord)     printf 'Discord' ;;
+    obs)         printf 'OBS Studio' ;;
+    vlc)         printf 'VLC player' ;;
+    dev)         printf '* All dev tools' ;;
+    dev-core)    printf 'Git, compilers' ;;
+    python)      printf 'Python + pip' ;;
+    node)        printf 'Node.js + npm' ;;
+    rust)        printf 'Rust (rustup)' ;;
+    vscode)      printf 'VS Code' ;;
+    cursor)      printf 'Cursor editor' ;;
+    antigravity) printf 'Antigravity App' ;;
+    claude)      printf 'Claude Code CLI' ;;
+    opencode)    printf 'OpenCode CLI' ;;
+    codex)       printf 'Codex CLI' ;;
+    agy)         printf 'Antigravity CLI' ;;
+    *)           printf '' ;;
+  esac
+}
+
 manage_profiles() {
   local path leaf action target reply index
   local -a files
+  menu_colors_init
   while true; do
     files=()
-    echo 'Saved profiles'
+    echo
+    menu_rule
+    printf '%sSaved profiles%s\n' "$C_CYAN" "$C_RST"
     for path in "$SETUP_DIR"/*.json; do
       [[ -f $path && ! -L $path ]] || continue
       leaf=${path##*/}
       (config_path "$leaf") >/dev/null 2>&1 || continue
       read_config "$path" >/dev/null 2>&1 || continue
       files+=("$leaf")
-      printf '%2d %s\n' "${#files[@]}" "$leaf"
+      printf '  %2d  %s\n' "${#files[@]}" "$leaf"
     done
-    if (( ! ${#files[@]} )); then echo 'No profiles. Use S in the selection menu to save one.'; return 1; fi
-    read -r -p 'Profile number or B back: ' index || exit 0
+    if (( ! ${#files[@]} )); then
+      echo '  No saved profiles found yet.'
+      echo '  Tip: Pick a setup option and press S in the selection screen to save one.'
+      return 1
+    fi
+    echo
+    read -r -p 'Profile number (or B to go back): ' index || exit 0
     [[ $index != [bB] ]] || return 1
     [[ $index =~ ^[1-9][0-9]{0,5}$ ]] && (( index <= ${#files[@]} )) || continue
     leaf=${files[index-1]}
     path=$(config_path "$leaf") || continue
     # Revalidate the entire plan, including flag conflicts, before file operations.
     bash "$SCRIPT_PATH" --preview --config "$leaf" >/dev/null || continue
-    read -r -p 'E load and edit, R rename, D delete, B back: ' action || exit 0
+    printf '\nSelected profile: %s%s%s\n' "$C_BOLD" "$leaf" "$C_RST"
+    echo '  [E] Load & edit   [R] Rename   [D] Delete   [B] Back'
+    read -r -p 'Action: ' action || exit 0
     case $action in
       e|E) PROFILE_FILE=$leaf; return 0 ;;
       r|R)
@@ -104,7 +170,9 @@ group_all_on() {
 # Save only differences from the profile, including explicit opt-outs.
 selection_menu() {
   local name mark choice token index file included col section items_str item
+  local label color sel_count start end n mode_label upd_label fp_label
   local -a picks=() args numbers section_names section_items
+  menu_colors_init
   if $ONLY_DRIVERS; then
     section_names=()
     section_items=()
@@ -114,7 +182,7 @@ selection_menu() {
       "flatpak"
       "gaming steam lutris protonplus"
       "firefox chromium discord obs vlc"
-      "dev dev-core python node rust vscode cursor claude opencode codex"
+      "dev dev-core python node rust vscode cursor antigravity claude opencode codex agy"
     )
     apps[flatpak]=$FLATPAK
   else
@@ -123,7 +191,7 @@ selection_menu() {
       "no-update flatpak rocm"
       "gaming steam lutris protonplus"
       "firefox chromium discord obs vlc"
-      "dev dev-core python node rust vscode cursor claude opencode codex"
+      "dev dev-core python node rust vscode cursor antigravity claude opencode codex agy"
     )
     apps[no-update]=false
     if ! $UPDATE; then apps[no-update]=true; fi
@@ -137,17 +205,44 @@ selection_menu() {
 
   while true; do
     included=false
+    sel_count=0
     args=(--profile "$PROFILE_NAME")
-    printf '\nProfile: %s   [x] included   [ ] skipped\n' "$PROFILE_NAME"
-    if $ONLY_DRIVERS; then args+=(--drivers-only); echo 'Driver maintenance only.'
+    if $ONLY_DRIVERS; then
+      args+=(--drivers-only)
+      mode_label='Driver maintenance only'
     elif $ONLY_APPS; then
       args+=(--apps-only)
-      echo 'Apps and dependencies only.'
+      mode_label='Apps and dependencies only (no full OS upgrade)'
+    else
+      mode_label='Full setup (updates, drivers, codecs + selected apps)'
+    fi
+    for name in "${app_names[@]}"; do
+      if ${apps[$name]:-false}; then
+        included=true
+        sel_count=$((sel_count + 1))
+      fi
+      if [[ ${apps[$name]:-false} != "${defaults[$name]:-false}" ]]; then
+        if ${apps[$name]}; then args+=("--$name"); else args+=("--no-$name"); fi
+      fi
+    done
+    if ! $ONLY_DRIVERS; then
+      if ! $ONLY_APPS && ${apps[no-update]:-false}; then args+=(--no-update); fi
+      if ${apps[flatpak]:-false}; then args+=(--flatpak); fi
+    fi
+
+    echo
+    menu_rule
+    printf '%sProfile: %s%s   Selected: %d   [x] included   [ ] skipped   (*) group\n' \
+      "$C_BOLD" "$PROFILE_NAME" "$C_RST" "$sel_count"
+    printf '%sScope: %s%s\n' "$C_DIM" "$mode_label" "$C_RST"
+    if $ONLY_APPS && ! $included; then
+      printf '%sTip: Enter numbers below to pick apps (e.g. 2 5 or 10-14), then P or R.%s\n' \
+        "$C_YELLOW" "$C_RST"
     fi
 
     index=0
     for section in "${!section_names[@]}"; do
-      printf '\n %s\n' "${section_names[section]}"
+      printf '\n %s%s%s\n' "$C_CYAN" "${section_names[section]}" "$C_RST"
       col=0
       for name in ${section_items[section]}; do
         index=$((index + 1))
@@ -159,40 +254,49 @@ selection_menu() {
         elif ${apps[$name]:-false}; then
           mark=x
         fi
-        printf ' %2d [%s] %-15s' "$index" "$mark" "$name"
+        label="$(menu_item_label "$name")"
+        if [[ $mark == x ]]; then color=$C_GREEN
+        elif [[ $label == \** ]]; then color=$C_YELLOW
+        else color=$C_DIM; fi
+        printf '%s %2d [%s] %-12s %-18s%s' "$color" "$index" "$mark" "$name" "$label" "$C_RST"
         col=$((col + 1))
-        if (( col % 3 == 0 )); then echo; fi
+        if (( col % 2 == 0 )); then echo; fi
       done
-      if (( col % 3 != 0 )); then echo; fi
+      if (( col % 2 != 0 )); then echo; fi
     done
-
-    for name in "${app_names[@]}"; do
-      if ${apps[$name]:-false}; then included=true; fi
-      if [[ ${apps[$name]:-false} != "${defaults[$name]:-false}" ]]; then
-        if ${apps[$name]}; then args+=("--$name"); else args+=("--no-$name"); fi
-      fi
-    done
-    if ! $ONLY_DRIVERS; then
-      if ! $ONLY_APPS && ${apps[no-update]:-false}; then args+=(--no-update); fi
-      if ${apps[flatpak]:-false}; then args+=(--flatpak); fi
-    fi
 
     echo
-    echo 'P Preview   C Check   D Diagnostics   S Save   R Run   B Back   Q Exit'
-    read -r -p 'Action or numbers to toggle (e.g. 2 3): ' choice || exit 0
+    menu_rule
+    printf ' %sActions:%s\n' "$C_BOLD" "$C_RST"
+    printf '   %s[R]%s Run setup     %s[P]%s Preview plan   %s[C]%s Check system   %s[S]%s Save profile\n' \
+      "$C_GREEN" "$C_RST" "$C_CYAN" "$C_RST" "$C_CYAN" "$C_RST" "$C_CYAN" "$C_RST"
+    printf '   %s[D]%s Diagnostics   %s[B]%s Back to menu   %s[Q]%s Exit\n' \
+      "$C_CYAN" "$C_RST" "$C_YELLOW" "$C_RST" "$C_DIM" "$C_RST"
+    read -r -p 'Toggle numbers (e.g. 2 5 or 14-18) or action: ' choice || exit 0
     if $ONLY_APPS && ! $included && [[ $choice == [pPcCdDsSrR] ]]; then
       echo 'Choose at least one app.'
       continue
     fi
     case $choice in
-      p|P) bash "$SCRIPT_PATH" --preview "${args[@]}" || echo "Check the selections." ;;
-      c|C) bash "$SCRIPT_PATH" --check "${args[@]}" || echo "Review missing or unverified items." ;;
-      d|D) bash "$SCRIPT_PATH" --diagnostics "${args[@]}" || echo "Could not collect diagnostics." ;;
+      p|P) bash "$SCRIPT_PATH" --preview "${args[@]}" || echo "Check the selections."
+           menu_pause ;;
+      c|C) bash "$SCRIPT_PATH" --check "${args[@]}" || echo "Review missing or unverified items."
+           menu_pause ;;
+      d|D) bash "$SCRIPT_PATH" --diagnostics "${args[@]}" || echo "Could not collect diagnostics."
+           menu_pause ;;
       s|S) read -r -p 'New filename (e.g. my-pc.json): ' file || exit 0
-           bash "$SCRIPT_PATH" --export-config "$file" "${args[@]}" || echo "Could not save." ;;
+           bash "$SCRIPT_PATH" --export-config "$file" "${args[@]}" || echo "Could not save."
+           menu_pause ;;
       r|R)
+        upd_label=yes
+        if $ONLY_APPS || $ONLY_DRIVERS || ${apps[no-update]:-false}; then upd_label=no; fi
+        fp_label=no
+        if ${apps[flatpak]:-false}; then fp_label=yes; fi
         echo
+        menu_rule
         echo "Ready to run setup: ${args[*]}"
+        printf '  Profile: %s   Selected apps: %d   OS upgrade: %s   Flatpak: %s\n' \
+          "$PROFILE_NAME" "$sel_count" "$upd_label" "$fp_label"
         if ! read -r -p 'Proceed with setup? [y/N] ' choice || [[ $choice != [yY] ]]; then
           echo 'Cancelled. Returning to selection menu.'
           continue
@@ -201,30 +305,43 @@ selection_menu() {
       b|B) exec bash "$SCRIPT_PATH" --menu ;;
       q|Q) exit 0 ;;
       *)
+        choice="${choice//,/ }"
         read -ra numbers <<< "$choice"
         for token in "${numbers[@]}"; do
-          if [[ ! $token =~ ^[1-9][0-9]?$ ]] || (( token > ${#picks[@]} )); then
-            echo "Choose a listed number or action."
+          if [[ $token =~ ^([1-9][0-9]?)-([1-9][0-9]?)$ ]]; then
+            start=${BASH_REMATCH[1]}
+            end=${BASH_REMATCH[2]}
+            if (( start > end || end > ${#picks[@]} )); then
+              echo "Choose a listed number, range (e.g. 5-7), or action."
+              continue
+            fi
+          elif [[ $token =~ ^[1-9][0-9]?$ ]] && (( token <= ${#picks[@]} )); then
+            start=$token
+            end=$token
+          else
+            echo "Choose a listed number, range (e.g. 5-7), or action."
             continue
           fi
-          name=${picks[token-1]}
-          if [[ $name == gaming ]]; then
-            if group_all_on "${game_names[@]}"; then
-              for item in "${game_names[@]}"; do apps[$item]=false; done
+          for (( n = start; n <= end; n++ )); do
+            name=${picks[n-1]}
+            if [[ $name == gaming ]]; then
+              if group_all_on "${game_names[@]}"; then
+                for item in "${game_names[@]}"; do apps[$item]=false; done
+              else
+                for item in "${game_names[@]}"; do apps[$item]=true; done
+              fi
+            elif [[ $name == dev ]]; then
+              if group_all_on "${dev_names[@]}"; then
+                for item in "${dev_names[@]}"; do apps[$item]=false; done
+              else
+                for item in "${dev_names[@]}"; do apps[$item]=true; done
+              fi
+            elif ${apps[$name]:-false}; then
+              apps[$name]=false
             else
-              for item in "${game_names[@]}"; do apps[$item]=true; done
+              apps[$name]=true
             fi
-          elif [[ $name == dev ]]; then
-            if group_all_on "${dev_names[@]}"; then
-              for item in "${dev_names[@]}"; do apps[$item]=false; done
-            else
-              for item in "${dev_names[@]}"; do apps[$item]=true; done
-            fi
-          elif ${apps[$name]:-false}; then
-            apps[$name]=false
-          else
-            apps[$name]=true
-          fi
+          done
         done ;;
     esac
   done
@@ -835,8 +952,14 @@ install_rustup_verified() {
   rust_components install
 }
 
+antigravity_app_ok() {
+  have antigravity-app || have antigravity ||
+    compgen -G "$HOME/Applications/Antigravity*.AppImage" >/dev/null ||
+    compgen -G "$HOME/.local/bin/Antigravity*.AppImage" >/dev/null
+}
+
 install_ai_tools() {
-  if ${apps[claude]} || ${apps[opencode]} || ${apps[codex]}; then
+  if ${apps[claude]} || ${apps[opencode]} || ${apps[codex]} || ${apps[agy]}; then
     if ! have curl || ! have unzip; then need_pkgs curl unzip; fi
   fi
   if ${apps[claude]}; then
@@ -868,6 +991,15 @@ install_ai_tools() {
       step "Installing Codex CLI"
       verified_installer https://chatgpt.com/codex/install.sh \
         a1b306ce2341477eb7d1394055936020e2e1e2889ef02381b2265b57b37b991d sh || MANUAL=true
+    fi
+  fi
+  if ${apps[agy]}; then
+    if have agy; then
+      skip "Antigravity CLI"
+    else
+      step "Installing Antigravity CLI"
+      verified_installer https://antigravity.google/cli/install.sh \
+        588bcc376fb7c3ba60f3720bccb3c431644e1e19aebffb32db2be857dcbd15d5 bash || MANUAL=true
     fi
   fi
 }
@@ -963,7 +1095,7 @@ Profiles and maintenance
     --gaming --steam --lutris --protonplus
     --browsers --firefox --chromium --discord --obs --vlc
     --dev --dev-core --python --node --rust --editors --ai-tools
-    --vscode --cursor --claude --opencode --codex
+    --vscode --cursor --antigravity --claude --opencode --codex --agy
   Use --no- before a name to exclude it from a profile or group. Examples:
     bash linux-setup.sh --preview --profile developer --no-cursor
     bash linux-setup.sh --preview --profile gaming --firefox --flatpak
@@ -1030,9 +1162,9 @@ EOF
 
 4. DEV TOOLS AND FLATPAK
 ------------------------
-Vendor installer scripts (Rustup, Claude Code, OpenCode, Codex CLI) are
-checked against pinned SHA-256 hashes. If one changes, use an updated setup
-release or install that tool independently.
+Vendor installer scripts (Rustup, Claude Code, OpenCode, Codex CLI,
+Antigravity CLI) are checked against pinned SHA-256 hashes. If one changes,
+use an updated setup release or install that tool independently.
 If dev commands are missing in a new terminal, check that ~/.local/bin,
 ~/.opencode/bin and ~/.cargo/bin are on PATH.
 Add --flatpak to configure Flatpak and the user Flathub remote.
@@ -1234,16 +1366,28 @@ set_mode() {
 }
 
 eac_menu() {
-  local eac_choice
+  local eac_choice eac_mode
+  menu_colors_init
+  case "$OS_ID" in
+    cachyos|arch|endeavouros) eac_mode="CachyOS linux-cachyos-eac + eac-setup" ;;
+    ubuntu|linuxmint) eac_mode="Canonical pre-signed kernel/NVIDIA + GRUB (Global or Dedicated + Start Menu)" ;;
+    fedora) eac_mode="Fedora grubby per-entry kargs (verified rollback)" ;;
+    bazzite|silverblue|kinoite|fedora-atomic) eac_mode="rpm-ostree kargs (verified rollback)" ;;
+    pop) eac_mode="Read-only readiness check (systemd-boot / System76 kernel)" ;;
+    *) eac_mode="$OS_NAME" ;;
+  esac
   while true; do
+    echo
+    menu_rule
+    printf '%sAnti-Cheat (EAC v2)%s\n' "$C_CYAN" "$C_RST"
+    printf '%s  System: %s%s\n' "$C_DIM" "$eac_mode" "$C_RST"
     cat <<'EACMENU'
 
-Anti-Cheat (EAC v2)
-  1 Check readiness       Verify UEFI, Secure Boot, TPM 2.0, IOMMU and boot args
-  2 Enable EAC v2         Configure EAC v2 for this distribution
-  3 Reboot into EAC       One-shot reboot into dedicated EAC boot entry
-  4 Undo EAC v2           Remove recorded EAC v2 boot changes
-  B Back
+  1  Check readiness     Verify UEFI, Secure Boot, TPM 2.0, IOMMU and boot args
+  2  Enable EAC v2       Configure EAC v2 for this distribution
+  3  Reboot into EAC     One-shot cold reboot into dedicated EAC boot entry
+  4  Undo EAC v2         Remove recorded EAC v2 boot changes
+  B  Back
 EACMENU
     read -r -p 'Choose: ' eac_choice || exit 0
     case $eac_choice in
@@ -1263,40 +1407,72 @@ run_linux_setup() {
   if (( $# == 0 )) || [[ ${1:-} == --menu ]]; then
     MENU=true
     (( $# <= 1 )) || die "Use --menu alone."
-    echo "PC setup $SETUP_VERSION"
+    menu_colors_init
+    printf '%s========================================================================%s\n' "$C_CYAN" "$C_RST"
+    printf '  %sPC setup %s%s  —  %s\n' "$C_BOLD" "$SETUP_VERSION" "$C_RST" "$OS_NAME"
+    printf '%s========================================================================%s\n' "$C_CYAN" "$C_RST"
     overview
     while true; do
-      cat <<'MAINMENU'
-
-Main Menu
-  1 Recommended gaming    Updates, drivers, gaming stack
-  2 Choose profile        minimal, gaming, developer, workstation, custom
-  3 Customize             Start from minimal and pick options
-  4 Drivers only          Graphics and system drivers
-  5 Apps only             Install or update selected apps
-  6 Check                 Inspect system without changes
-  7 Diagnostics           Collect local diagnostic archive
-  8 Guide                 Write setup guide
-  9 Resume                Load saved profile (my-pc.json)
-  E Anti-Cheat (EAC v2)   Check readiness, enable or undo EAC v2
-  M Saved profiles        Edit, rename or delete saved JSON profiles
-  H Health                Hardware and GPU status check
-  Q Exit
-MAINMENU
+      echo
+      printf '%s  New here? Start with [1] Recommended gaming or [2] Choose profile.%s\n' "$C_YELLOW" "$C_RST"
+      printf '%s  Nothing changes until you review your selection and confirm with R.%s\n' "$C_DIM" "$C_RST"
+      printf '\n%sMain Menu%s\n' "$C_BOLD" "$C_RST"
+      printf '\n %sSetup%s\n' "$C_CYAN" "$C_RST"
+      cat <<'MAINMENU_SETUP'
+  1  Recommended gaming    Updates, drivers, and gaming stack
+  2  Choose profile        Pick minimal, gaming, developer, workstation, or saved
+  3  Customize             Start minimal and pick everything yourself
+  4  Drivers only          Install or update graphics/system drivers only
+  5  Apps only             Install selected apps without a full OS upgrade
+MAINMENU_SETUP
+      printf '\n %sTools & Checks%s\n' "$C_CYAN" "$C_RST"
+      cat <<'MAINMENU_TOOLS'
+  6  Check system          Inspect what is installed (read-only, no changes)
+  7  Diagnostics           Collect local troubleshooting archive
+  8  Write guide           Generate the offline setup guide file
+  H  Hardware health       Inspect GPU, drivers, and RTC status
+  E  Anti-Cheat (EAC v2)   Check readiness, enable, reboot into, or undo EAC v2
+MAINMENU_TOOLS
+      printf '\n %sProfiles & Recovery%s\n' "$C_CYAN" "$C_RST"
+      cat <<'MAINMENU_PROFILES'
+  9  Resume                Load saved profile (my-pc.json)
+  M  Saved profiles        Load, rename, or delete saved JSON profiles
+  Q  Exit
+MAINMENU_PROFILES
+      echo
       read -r -p 'Choose: ' choice || exit 0
       case $choice in
         1) set -- --profile gaming; break ;;
-        2) read -r -p 'minimal, gaming, developer, workstation or custom: ' choice || exit 0
-           case $choice in
-             minimal|gaming|developer|workstation) set -- --profile "$choice"; break ;;
-             custom)
-               if [[ ! -f $SETUP_DIR/my-pc.json ]]; then
-                 echo "No saved my-pc.json found. Use M to pick a profile or S in the selection menu to save one."
-                 continue
-               fi
-               set -- --profile custom; break ;;
-             *) echo "Unknown profile. Choose minimal, gaming, developer, workstation or custom." ;;
-           esac ;;
+        2)
+          echo
+          printf '%sChoose a starting profile (you can customize every item next):%s\n' "$C_CYAN" "$C_RST"
+          cat <<'PROFILES'
+  1  minimal       Updates and drivers only
+  2  gaming        Updates, drivers, codecs, and gaming stack
+  3  developer     Updates, drivers, codecs, and dev tools (editors, AI tools)
+  4  workstation   Gaming and developer combined
+  5  custom        Load saved my-pc.json from this folder
+  B  Back
+PROFILES
+          read -r -p 'Profile (1-5 or name, B back): ' choice || exit 0
+          case "$choice" in
+            1) choice=minimal ;;
+            2) choice=gaming ;;
+            3) choice=developer ;;
+            4) choice=workstation ;;
+            5) choice=custom ;;
+            b|B|'') continue ;;
+          esac
+          case $choice in
+            minimal|gaming|developer|workstation) set -- --profile "$choice"; break ;;
+            custom)
+              if [[ ! -f $SETUP_DIR/my-pc.json ]]; then
+                echo "No saved my-pc.json found. Use M to pick a profile or S in the selection menu to save one."
+                continue
+              fi
+              set -- --profile custom; break ;;
+            *) echo "Unknown profile. Choose minimal, gaming, developer, workstation or custom." ;;
+          esac ;;
         3) set -- --profile minimal; break ;;
         4) set -- --drivers-only; break ;;
         5) set -- --apps-only; break ;;
@@ -1360,7 +1536,7 @@ MAINMENU
   NO_DEV=false NO_GAMING=false EXPLICIT_APP=false MOK_PENDING=false
   game_names=(steam lutris protonplus)
   extra_app_names=(firefox chromium discord obs vlc)
-  dev_names=(dev-core python node rust vscode cursor claude opencode codex)
+  dev_names=(dev-core python node rust vscode cursor antigravity claude opencode codex agy)
   app_names=("${game_names[@]}" "${extra_app_names[@]}" "${dev_names[@]}" rocm)
   declare -gA apps=() defaults=()
   for arg in "$@"; do
@@ -1372,7 +1548,9 @@ MAINMENU
         for name in "${dev_names[@]}"; do apps[$name]=true; done
         EXPLICIT_APP=true ;;
       --editors) apps[vscode]=true apps[cursor]=true; EXPLICIT_APP=true ;;
-      --ai-tools) apps[claude]=true apps[opencode]=true apps[codex]=true; EXPLICIT_APP=true ;;
+      --ai-tools)
+        apps[antigravity]=true apps[claude]=true apps[opencode]=true apps[codex]=true apps[agy]=true
+        EXPLICIT_APP=true ;;
       --browsers) apps[firefox]=true apps[chromium]=true; EXPLICIT_APP=true ;;
       --steam|--lutris|--protonplus)
         apps[${arg#--}]=true; EXPLICIT_APP=true ;;
@@ -1380,7 +1558,7 @@ MAINMENU
         apps[${arg#--}]=true; EXPLICIT_APP=true ;;
       --dev-core|--python|--node|--rust|--rocm)
         apps[${arg#--}]=true; EXPLICIT_APP=true ;;
-      --vscode|--cursor|--claude|--opencode|--codex)
+      --vscode|--cursor|--antigravity|--claude|--opencode|--codex|--agy)
         apps[${arg#--}]=true; EXPLICIT_APP=true ;;
       --no-steam|--no-lutris|--no-protonplus)
         apps[${arg#--no-}]=false ;;
@@ -1388,7 +1566,7 @@ MAINMENU
         apps[${arg#--no-}]=false ;;
       --no-dev-core|--no-python|--no-node|--no-rust|--no-rocm)
         apps[${arg#--no-}]=false ;;
-      --no-vscode|--no-cursor|--no-claude|--no-opencode|--no-codex)
+      --no-vscode|--no-cursor|--no-antigravity|--no-claude|--no-opencode|--no-codex|--no-agy)
         apps[${arg#--no-}]=false ;;
       --drivers-only) ONLY_DRIVERS=true; UPDATE=false ;;
       --apps-only) ONLY_APPS=true; UPDATE=false ;;

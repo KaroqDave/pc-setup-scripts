@@ -11,7 +11,7 @@ function Get-AppParents {
     git='dev'; githubcli='dev'; pwsh='dev'; python='dev'
     nodejs='dev'; buildtools='dev'; rust='dev'; cmake='dev'
     ninja='dev'; ripgrep='dev'; fd='dev'; jq='dev'
-    claude='aitools'; opencode='aitools'; codex='aitools'
+    antigravity='aitools'; claude='aitools'; opencode='aitools'; codex='aitools'; agy='aitools'
     valorant='riot'; league='riot'
     ddu='other'
   }
@@ -265,6 +265,46 @@ function Resolve-SetupScope($options) {
   }
 }
 
+function Invoke-MenuPause {
+  $cmd = Get-Command Read-Host -ErrorAction SilentlyContinue
+  if ($cmd -and $cmd.CommandType -eq 'Cmdlet' -and [Environment]::UserInteractive) {
+    try {
+      if (-not [Console]::IsInputRedirected) {
+        Write-Host ''
+        $null = Read-Host 'Press Enter to return to selection'
+      }
+    } catch { }
+  }
+}
+
+function Get-MenuItemLabel($key) {
+  $labels = @{
+    noupdate='Skip Win Update'; norestart='No auto-restart'; nogpu='Skip GPU driver'
+    nochipset='Skip chipset'; noboard='Skip board drvs'; nodrivers='Skip all drivers'
+    noapps='Skip all apps'; tweaks='Gaming tweaks'; utc='UTC clock (dual)'
+    gaming='* All gaming'; runtimes='VC++/DX/.NET'; steam='Steam'
+    battlenet='Battle.net'; epic='Epic Games'; ea='EA app'
+    ubisoft='Ubisoft Connect'; gog='GOG Galaxy'; riot='* All Riot'
+    valorant='Valorant (EU)'; league='League (EUW)'; firefox='Mozilla Firefox'
+    chrome='Google Chrome'; discord='Discord'; obs='OBS Studio'
+    vlc='VLC player'; sevenzip='7-Zip'; ddu='DDU driver clean'
+    other='* DDU + OBS'; tuning='* All tuning'; hwinfo='HWiNFO'
+    afterburner='MSI Afterburner'; rtss='RivaTuner OSD'; cpuz='CPU-Z'
+    gpuz='GPU-Z'; nvidiaapp='NVIDIA App'; lghub='Logitech G HUB'
+    magician='Samsung Magician'; armoury='Armoury Crate'; noaura='Skip Aura Sync'
+    dev='* All dev tools'; git='Git'; githubcli='GitHub CLI (gh)'
+    pwsh='PowerShell 7'; python='Python 3.14'; nodejs='Node.js LTS'
+    buildtools='MSVC C++ (~5GB)'; rust='Rust (rustup)'; cmake='CMake'
+    ninja='Ninja build'; ripgrep='ripgrep (rg)'; fd='fd file finder'
+    jq='jq JSON tool'; vscode='VS Code'; cursor='Cursor editor'
+    aitools='* All AI tools'; antigravity='Antigravity App'; claude='Claude Code CLI'
+    opencode='OpenCode CLI'; codex='Codex CLI'; agy='Antigravity CLI'
+    all='* All app groups'
+  }
+  if ($labels.ContainsKey($key)) { return $labels[$key] }
+  return ''
+}
+
 function Select-SavedProfile {
   $ErrorActionPreference = 'Stop'
   while ($true) {
@@ -275,15 +315,26 @@ function Select-SavedProfile {
         $file.Name
       } catch { continue }
     })
-    if (-not $files.Count) { Write-Host 'No valid profiles. Use S to save one.'; return }
-    for ($i=0; $i -lt $files.Count; $i++) { Write-Host "$($i+1) $($files[$i])" }
-    $index = Read-Host 'Profile number or B back'
+    Write-Host ''
+    Write-Host '------------------------------------------------------------------------' -ForegroundColor DarkGray
+    Write-Host 'Saved profiles' -ForegroundColor Cyan
+    if (-not $files.Count) {
+      Write-Host '  No valid profiles found yet.'
+      Write-Host '  Tip: Pick a setup option and press S in the selection screen to save one.'
+      return
+    }
+    for ($i=0; $i -lt $files.Count; $i++) { Write-Host ("  {0,2}  {1}" -f ($i+1), $files[$i]) }
+    Write-Host ''
+    $index = Read-Host 'Profile number (or B to go back)'
     if ($index -eq 'b' -or -not $index) { return }
     if ($index -notmatch '^[1-9]\d{0,5}$' -or [int]$index -gt $files.Count) { continue }
     $name = $files[[int]$index-1]
     try {
       $path = Get-LocalConfigPath $name
-      $action = Read-Host 'E load and edit, R rename, D delete, B back'
+      Write-Host ''
+      Write-Host "Selected profile: $name" -ForegroundColor White
+      Write-Host '  [E] Load & edit   [R] Rename   [D] Delete   [B] Back'
+      $action = Read-Host 'Action'
       if ($action -eq 'e') { return $name }
       if ($action -eq 'r') {
         $target = Get-LocalConfigPath (Read-Host 'New JSON filename')
@@ -330,39 +381,75 @@ function Save-SetupDiagnostics($preset, $options) {
 }
 
 function Start-SetupMenu {
-  Write-Host "PC setup $SetupVersion"
+  Write-Host '========================================================================' -ForegroundColor Cyan
+  Write-Host "  PC setup $SetupVersion  -  Windows" -ForegroundColor White
+  Write-Host '========================================================================' -ForegroundColor Cyan
   $groups = Get-AppParents
   $allGroups = 'gaming','tuning','dev','other','riot'
   $appKeys = @($groups.Keys) + @(Get-SingleApps) + $allGroups + @('all')
-  foreach ($class in 'Win32_Processor','Win32_VideoController','Win32_BaseBoard','Win32_PhysicalMemory','Win32_DiskDrive') {
-    foreach ($part in Get-CimInstance $class -ErrorAction SilentlyContinue) {
-      Write-Host "$($part.Name) $($part.Product) $($part.Model) $(if ($part.Capacity) { "$($part.Capacity / 1GB) GB" })"
-    }
+  $leafKeys = @($groups.Keys | Where-Object { $_ -ne 'aitools' }) + @(Get-SingleApps)
+  $cpus = @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)
+  foreach ($part in $cpus) { if ($part.Name) { Write-Host "  CPU    $($part.Name.Trim())" } }
+  $boards = @(Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue)
+  foreach ($part in $boards) {
+    $bName = (@($part.Manufacturer, $part.Product) | Where-Object { $_ }) -join ' '
+    if ($bName) { Write-Host "  Board  $bName" }
+  }
+  $ramBytes = 0
+  foreach ($part in (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)) {
+    if ($part.Capacity) { $ramBytes += [long]$part.Capacity }
+  }
+  if ($ramBytes -gt 0) { Write-Host ("  RAM    {0:N0} GB" -f ($ramBytes / 1GB)) }
+  foreach ($part in (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) {
+    if ($part.Name) { Write-Host "  GPU    $($part.Name.Trim())" }
+  }
+  foreach ($part in (Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)) {
+    if ($part.Model) { Write-Host "  Disk   $($part.Model.Trim())" }
   }
   $chosen = @{}
   :mainMenu while ($true) {
     Write-Host ''
-    Write-Host 'Main Menu'
-    Write-Host '  1 Recommended gaming    Updates, drivers, gaming stack'
-    Write-Host '  2 Choose profile        minimal, gaming, developer, workstation, custom'
-    Write-Host '  3 Customize             Start from minimal and pick options'
-    Write-Host '  4 Drivers only          Graphics, chipset and board drivers'
-    Write-Host '  5 Apps only             Install or update selected apps'
-    Write-Host '  6 Check                 Inspect system without changes'
-    Write-Host '  7 Diagnostics           Collect local diagnostic archive'
-    Write-Host '  8 Guide                 Write setup guide'
-    Write-Host '  9 Resume                Resume interrupted setup'
-    Write-Host '  U Update apps           Upgrade already-installed apps only'
-    Write-Host '  M Saved profiles        Edit, rename or delete saved JSON profiles'
-    Write-Host '  H Health                Hardware and GPU status check'
-    Write-Host '  Q Exit'
+    Write-Host '  New here? Start with [1] Recommended gaming or [2] Choose profile.' -ForegroundColor Yellow
+    Write-Host '  Nothing changes until you review your selection and confirm with R.' -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host 'Main Menu' -ForegroundColor White
+    Write-Host ''
+    Write-Host ' Setup' -ForegroundColor Cyan
+    Write-Host '  1  Recommended gaming    Updates, drivers, and gaming stack'
+    Write-Host '  2  Choose profile        Pick minimal, gaming, developer, workstation, or saved'
+    Write-Host '  3  Customize             Start minimal and pick everything yourself'
+    Write-Host '  4  Drivers only          Install or update GPU, chipset, or board drivers'
+    Write-Host '  5  Apps only             Install selected apps without Windows Update'
+    Write-Host ''
+    Write-Host ' Tools & Checks' -ForegroundColor Cyan
+    Write-Host '  6  Check system          Inspect what is installed (read-only, no changes)'
+    Write-Host '  7  Diagnostics           Collect local troubleshooting archive'
+    Write-Host '  8  Write guide           Generate the offline setup guide file'
+    Write-Host '  H  Hardware health       Inspect disks, GPU, display events, and updates'
+    Write-Host '  U  Update apps           Upgrade already-installed apps only'
+    Write-Host ''
+    Write-Host ' Profiles & Recovery' -ForegroundColor Cyan
+    Write-Host '  9  Resume                Resume interrupted setup'
+    Write-Host '  M  Saved profiles        Load, rename, or delete saved JSON profiles'
+    Write-Host '  Q  Exit'
+    Write-Host ''
     $action = Read-Host 'Choose'
     switch ($action) {
       '1' { $chosen = @{profile='gaming'} }
       '2' {
-        $choice = Read-Host 'minimal, gaming, developer, workstation or custom'
+        Write-Host ''
+        Write-Host 'Choose a starting profile (you can customize every item next):' -ForegroundColor Cyan
+        Write-Host '  1  minimal       Windows Update and drivers only'
+        Write-Host '  2  gaming        Updates, drivers, and gaming stack (runtimes + Steam)'
+        Write-Host '  3  developer     Updates, drivers, and dev tools (editors, AI tools)'
+        Write-Host '  4  workstation   Gaming and developer combined'
+        Write-Host '  5  custom        Load saved my-pc.json from this folder'
+        Write-Host '  B  Back'
+        $choice = Read-Host 'Profile (1-5 or name, B back)'
         if ($null -eq $choice) { return }
         if ($choice -eq 'b' -or -not $choice) { continue mainMenu }
+        $profileMap = @{ '1'='minimal'; '2'='gaming'; '3'='developer'; '4'='workstation'; '5'='custom' }
+        if ($profileMap.ContainsKey($choice)) { $choice = $profileMap[$choice] }
         if ($choice -notin 'minimal','gaming','developer','workstation','custom') {
           Write-Host 'Unknown profile. Choose minimal, gaming, developer, workstation or custom.'
           continue mainMenu
@@ -371,8 +458,14 @@ function Start-SetupMenu {
       }
       '3' { $chosen = @{nogaming=$true} }
       '4' {
-        Write-Host '  1 All drivers (driversonly)   2 GPU (gpuonly)   3 Chipset (chipsetonly)'
-        Write-Host '  4 Board (boardonly)           5 Bluetooth (bluetoothonly)   B Back'
+        Write-Host ''
+        Write-Host 'Drivers only (skips Windows Update, apps, and scripted restarts):' -ForegroundColor Cyan
+        Write-Host '  1  All vendor drivers   GPU, chipset, and ASUS mainboard drivers'
+        Write-Host '  2  GPU driver           NVIDIA GeForce or AMD Adrenalin (+ app)'
+        Write-Host '  3  Chipset driver       AMD AM4/AM5 or Intel chipset package'
+        Write-Host '  4  Mainboard drivers    ASUS LAN, Wi-Fi, Bluetooth, audio, USB-C'
+        Write-Host '  5  Bluetooth fix        ASUS Bluetooth Code 43 recovery only'
+        Write-Host '  B  Back'
         $driverPick = Read-Host 'Choose driver task'
         if ($null -eq $driverPick) { return }
         if ($driverPick -eq 'b' -or -not $driverPick) { continue mainMenu }
@@ -449,7 +542,7 @@ function Start-SetupMenu {
       'Gaming'            = @('gaming','runtimes','steam','battlenet','epic','ea','ubisoft','gog','riot','valorant','league')
       'Browsers & Apps'   = @('firefox','chrome','discord','obs','vlc','sevenzip','ddu','other')
       'Hardware & Tuning' = @('tuning','hwinfo','afterburner','rtss','cpuz','gpuz','nvidiaapp','lghub','magician','armoury','noaura')
-      'Development'       = @('dev','git','githubcli','pwsh','python','nodejs','buildtools','rust','cmake','ninja','ripgrep','fd','jq','vscode','cursor','aitools','claude','opencode','codex','all')
+      'Development'       = @('dev','git','githubcli','pwsh','python','nodejs','buildtools','rust','cmake','ninja','ripgrep','fd','jq','vscode','cursor','aitools','antigravity','claude','opencode','codex','agy','all')
     }
     if ($chosen.driversonly -or $chosen.gpuonly -or $chosen.chipsetonly -or $chosen.boardonly -or $chosen.bluetoothonly) {
       $sections = [ordered]@{
@@ -472,26 +565,40 @@ function Start-SetupMenu {
     $list = @(foreach ($secKeys in $sections.Values) { $secKeys })
     while ($true) {
       $on = Get-AppSelection $chosen $chosen.nogaming
+      $selCount = @($leafKeys | Where-Object { $on[$_] }).Count
+      $modeLabel = if ($chosen.upgrade) { 'Upgrade already-installed apps only (-upgrade; leave all unchecked to check every app)' }
+        elseif ($chosen.driversonly -or $chosen.gpuonly -or $chosen.chipsetonly -or $chosen.boardonly -or $chosen.bluetoothonly) { 'Driver maintenance only (no Windows Update or apps)' }
+        elseif ($chosen.appsonly) { 'Apps only (no Windows Update or driver changes)' }
+        else { 'Full setup (Windows Update, drivers + selected apps)' }
       Write-Host ''
-      Write-Host "Profile: $menuProfile   [x] included   [ ] skipped"
-      if ($chosen.upgrade) { Write-Host 'Mode: upgrade already-installed apps only (-upgrade; leave all unchecked to check every app)' }
+      Write-Host '------------------------------------------------------------------------' -ForegroundColor DarkGray
+      Write-Host "Profile: $menuProfile   Selected: $selCount   [x] included   [ ] skipped   (*) group" -ForegroundColor White
+      Write-Host "Scope: $modeLabel" -ForegroundColor DarkGray
+      if ($chosen.appsonly -and -not $chosen.upgrade -and $selCount -eq 0) {
+        Write-Host 'Tip: Enter numbers below to pick apps (e.g. 2 5 or 14-18), then P or R.' -ForegroundColor Yellow
+      }
       $idx = 0
       foreach ($secName in $sections.Keys) {
-        Write-Host "`n $secName"
+        Write-Host "`n $secName" -ForegroundColor Cyan
         $col = 0
         foreach ($key in $sections[$secName]) {
           $idx++
           $checked = if ($key -in $appKeys) { $on[$key] -or ($key -eq 'all' -and $chosen.all -and -not $chosen.noapps) } else { [bool]$chosen[$key] }
           $mark = if ($checked) { 'x' } else { ' ' }
-          Write-Host (' {0,2} [{1}] {2,-14}' -f $idx,$mark,$key) -NoNewline
+          $label = Get-MenuItemLabel $key
+          $fg = if ($checked) { 'Green' } elseif ($label.StartsWith('*')) { 'Yellow' } else { 'Gray' }
+          Write-Host (' {0,2} [{1}] {2,-12} {3,-18}' -f $idx,$mark,$key,$label) -ForegroundColor $fg -NoNewline
           $col++
-          if ($col % 3 -eq 0) { Write-Host }
+          if ($col % 2 -eq 0) { Write-Host }
         }
-        if ($col % 3 -ne 0) { Write-Host }
+        if ($col % 2 -ne 0) { Write-Host }
       }
       Write-Host ''
-      Write-Host 'P Preview   C Check   D Diagnostics   S Save   R Run   B Back   Q Exit'
-      $reply = Read-Host 'Action or numbers to toggle (e.g. 2 3)'
+      Write-Host '------------------------------------------------------------------------' -ForegroundColor DarkGray
+      Write-Host ' Actions:' -ForegroundColor White
+      Write-Host '   [R] Run setup     [P] Preview plan   [C] Check system   [S] Save profile'
+      Write-Host '   [D] Diagnostics   [B] Back to menu   [Q] Exit'
+      $reply = Read-Host 'Toggle numbers (e.g. 2 5 or 14-18) or action'
       if ($reply -eq 'q' -or -not $reply) { return }
       if ($reply -eq 'b') { break }
       if ($reply -in 'p','c','d','s','r') {
@@ -500,20 +607,23 @@ function Start-SetupMenu {
           $null = Resolve-SetupScope $options
         } catch { Write-Host $_.Exception.Message; continue }
       }
-      if ($reply -eq 'p') { & $SetupScript -preview @chosen; continue }
-      if ($reply -eq 'c') { & $SetupScript -check @chosen; continue }
+      if ($reply -eq 'p') { & $SetupScript -preview @chosen; Invoke-MenuPause; continue }
+      if ($reply -eq 'c') { & $SetupScript -check @chosen; Invoke-MenuPause; continue }
       if ($reply -eq 'd') {
         try { Save-SetupDiagnostics $menuProfile $options }
         catch { Write-Host $_.Exception.Message }
+        Invoke-MenuPause
         continue
       }
       if ($reply -eq 's') {
         try { Export-SetupConfig (Read-Host 'New filename e.g. my-pc.json') $options }
         catch { Write-Host $_.Exception.Message }
+        Invoke-MenuPause
         continue
       }
       if ($reply -eq 'r') {
         Write-Host ''
+        Write-Host '------------------------------------------------------------------------' -ForegroundColor DarkGray
         Write-Host "Ready to run setup: $options"
         $planNow = Resolve-SetupScope $options
         Get-PlanSummary $options $planNow | ForEach-Object { Write-Host $_ }
@@ -524,9 +634,20 @@ function Start-SetupMenu {
         }
         & $SetupScript @chosen; return
       }
-      foreach ($number in ($reply -split ' +')) {
-        if ($number -match '^[1-9]\d?$' -and [int]$number -le $list.Count) {
-          $key = $list[[int]$number - 1]
+      foreach ($token in (($reply -replace ',', ' ') -split '\s+' | Where-Object { $_ })) {
+        $indices = @()
+        if ($token -match '^([1-9]\d?)-([1-9]\d?)$') {
+          $s = [int]$Matches[1]; $e = [int]$Matches[2]
+          if ($s -le $e -and $e -le $list.Count) { $indices = $s..$e }
+          else { Write-Host 'Choose a listed number, range (e.g. 5-7), or action.'; continue }
+        } elseif ($token -match '^[1-9]\d?$' -and [int]$token -le $list.Count) {
+          $indices = @([int]$token)
+        } else {
+          Write-Host 'Choose a listed number, range (e.g. 5-7), or action.'
+          continue
+        }
+        foreach ($num in $indices) {
+          $key = $list[$num - 1]
           if ($chosen.noapps -and $key -in $appKeys) { Write-Host 'Uncheck noapps first.'; continue }
           # Expand -all before dropping one group. Preserve individual opt-ins.
           if ($key -in $allGroups -and $chosen.all) {

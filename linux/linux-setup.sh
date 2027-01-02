@@ -7,8 +7,9 @@
 #   codecs, universal gaming stack (GPU gaming dependencies + Steam, Lutris
 #   and ProtonPlus, skipping what the distro already pre-installs), everyday
 #   apps (Firefox, Chromium, Discord, OBS Studio, VLC), dev tools (compilers,
-#   Python, Node.js, Rust, VS Code, Cursor, Claude Code, OpenCode, Codex CLI),
-#   optional Flatpak + Flathub, AMD ROCm and separate EAC v2 checks/setup.
+#   Python, Node.js, Rust, VS Code, Cursor, Antigravity, Claude Code, OpenCode,
+#   Codex CLI, Antigravity CLI), optional Flatpak + Flathub, AMD ROCm and
+#   separate EAC v2 checks/setup.
 # It checks what is already set up first and only does what is missing, so it is
 # safe to re-run at any time.
 #
@@ -39,9 +40,10 @@
 #   --no-firefox --no-chromium --no-discord --no-obs --no-vlc   omit apps
 #   --dev --no-dev  select or skip all development tools
 #   --dev-core --python --node --rust --editors --ai-tools   select dev groups
-#   --vscode --cursor --claude --opencode --codex   select individual dev tools
+#   --vscode --cursor --antigravity --claude --opencode --codex --agy
 #   --no-dev-core --no-python --no-node --no-rust   omit dev groups
-#   --no-vscode --no-cursor --no-claude --no-opencode --no-codex   omit dev tools
+#   --no-vscode --no-cursor --no-antigravity --no-claude --no-opencode
+#   --no-codex --no-agy   omit individual dev tools
 #   --flatpak       set up Flatpak + Flathub (and avoid Snap browsers on Ubuntu)
 #   --no-flatpak    keep optional Flatpak setup off (default)
 #   --rocm          AMD compute runtime (opt-in on AMD GPUs)

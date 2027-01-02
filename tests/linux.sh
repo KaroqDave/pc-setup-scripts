@@ -486,8 +486,9 @@ for os in fedora bazzite cachyos ubuntu; do
   # Running with no arguments opens the unified interactive menu.
   printf '9\nz\ne\nb\nq\n' | bash "$RUN_SH" > "$tmp/menu"
   grep -q 'Main Menu' "$tmp/menu"
-  grep -q '1 Recommended gaming' "$tmp/menu"
-  grep -q 'E Anti-Cheat (EAC v2)' "$tmp/menu"
+  grep -q '1  Recommended gaming' "$tmp/menu"
+  grep -q 'Tools & Checks' "$tmp/menu"
+  grep -q 'E  Anti-Cheat (EAC v2)' "$tmp/menu"
   grep -q 'No saved my-pc.json found' "$tmp/menu"
   grep -q 'Choose a listed option.' "$tmp/menu"
   grep -q 'Anti-Cheat (EAC v2)' "$tmp/menu"
@@ -654,11 +655,19 @@ STUB
   # Run on an empty Apps menu must leave the selection open; R -> n cancels cleanly.
   apps_screen="$(printf '5\nq\n' | bash "$RUN_SH" --menu)"
   discord_apps_idx="$(menu_idx "$apps_screen" discord)"
+  firefox_apps_idx="$(menu_idx "$apps_screen" firefox)"
+  obs_apps_idx="$(menu_idx "$apps_screen" obs)"
   printf '5\nr\n%s\np\nr\nn\nq\n' "$discord_apps_idx" | bash "$RUN_SH" --menu > "$tmp/menu"
   grep -q 'Choose at least one app' "$tmp/menu"
   grep -q 'MISSING .*Discord' "$tmp/menu"
   grep -q 'Ready to run setup:' "$tmp/menu"
   grep -q 'Cancelled. Returning to selection menu.' "$tmp/menu"
+  grep -q 'Antigravity App' "$tmp/menu"
+  # Verify numbered profile picker (2 -> 3 developer) and range toggle (firefox..obs).
+  printf '2\n3\nq\n' | bash "$RUN_SH" --menu > "$tmp/dev-menu"
+  grep -q 'Profile: developer' "$tmp/dev-menu"
+  printf '5\n%s-%s\np\nq\n' "$firefox_apps_idx" "$obs_apps_idx" | bash "$RUN_SH" --menu > "$tmp/range-menu"
+  grep -q 'Selected apps and groups: firefox chromium discord obs' "$tmp/range-menu"
   [[ ! -e $HOME/unexpected-sudo ]]
 
   # Isolate the profile manager from all other test exports.
@@ -814,6 +823,25 @@ STUB
   [[ ! -e $HOME/unexpected-sudo ]]
   bash "$RUN_SH" --guide --profile developer
   if grep -Eq 'Run rocminfo after reboot|Open Steam once to finish' "$tmp/setup/$os-setup-guide.txt"; then exit 1; fi
+  grep -q 'Antigravity' "$tmp/setup/$os-setup-guide.txt"
+  grep -q 'Antigravity CLI' "$tmp/setup/$os-setup-guide.txt"
+
+  plan --apps-only --antigravity --agy
+  grep -q 'Selected apps and groups: antigravity agy' "$tmp/plan"
+  plan --apps-only --ai-tools --no-antigravity --no-agy
+  grep -q 'Selected apps and groups: claude opencode codex' "$tmp/plan"
+  if grep -Eq 'antigravity|agy' "$tmp/plan"; then exit 1; fi
+  mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+  : > "$HOME/Applications/Antigravity-2.43.1.AppImage"
+  cat > "$HOME/.local/bin/agy" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$HOME/.local/bin/agy"
+  bash "$RUN_SH" --check --apps-only --antigravity --agy > "$tmp/agy-check"
+  grep -q 'OK .*Antigravity$' "$tmp/agy-check"
+  grep -q 'OK .*Antigravity CLI$' "$tmp/agy-check"
+  rm -f "$HOME/Applications/Antigravity-2.43.1.AppImage" "$HOME/.local/bin/agy"
 
   export READY=yes
   (

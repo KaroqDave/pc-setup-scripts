@@ -1,5 +1,55 @@
 # PC setup scripts
 
+## v2.3.0
+
+### Interactive menu UX overhaul (Linux and Windows)
+
+- **Grouped Main Menu with first-run orientation:** reorganized both Linux and
+  Windows main menus into **Setup**, **Tools & Checks**, and **Profiles &
+  Recovery** sections with a clear header banner, formatted hardware summary
+  (including clean total RAM on Windows), and a "New here?" prompt explaining
+  where to start and confirming nothing changes until `R`.
+- **Numbered profile and driver pickers:** choosing **2 Choose profile** now
+  shows a numbered list (`1`-`5`) with plain-English descriptions of each
+  profile (still accepting typed names like `workstation` or `gaming`). Windows
+  **4 Drivers only** and Linux **E Anti-Cheat (EAC v2)** now show structured
+  submenus with clear per-item descriptions and distro-specific context.
+- **2-column labeled Selection Screen with range toggles:** replaced the raw
+  3-column flag wall with a clean 2-column layout (fitting 80-column terminals)
+  showing plain-English descriptions beside every key, `*` markers on group
+  toggles, live selected-app count, TTY-aware color highlighting (green checked,
+  yellow groups, cyan headings), comma and range toggle support (e.g. `2 5` or
+  `14-18`), and interactive Enter-pauses after Preview, Check, Diagnostics and
+  Save so output never scrolls away before you can read it.
+
+### Google Antigravity App and CLI (`agy`) install options
+
+- **Linux (`--antigravity`, `--agy`, `--no-antigravity`, `--no-agy`):**
+  - Included in `--dev` and `--ai-tools`, and individually toggleable in the
+    Development menu or via CLI flags.
+  - **Antigravity App (`--antigravity`):** configures Google's official
+    `antigravity-app-debian` APT repository and installs `antigravity-app` on
+    Ubuntu, Kubuntu, Linux Mint and Pop!_OS; installs `antigravity` from AUR
+    via `paru`/`yay` on CachyOS, Arch and EndeavourOS; detects installed
+    binaries or `Antigravity*.AppImage` in `~/Applications` / `~/.local/bin`
+    and guides Fedora, Bazzite and Fedora Atomic users to Google's official
+    auto-updating Linux AppImage at `https://antigravity.google/download`.
+  - **Antigravity CLI (`--agy`):** installs `agy` across all supported Linux
+    distributions using Google's official bootstrapper
+    (`https://antigravity.google/cli/install.sh`) verified against its pinned
+    SHA-256 hash.
+- **Windows (`-antigravity`, `-agy`, `-noantigravity`, `-noagy`):**
+  - Included in `-dev` and `-aitools`, and individually toggleable in the
+    Development menu or via CLI flags.
+  - Installs **Antigravity** (`Google.Antigravity`) and **Antigravity CLI**
+    (`Google.AntigravityCLI`) via WinGet, marked self-updating so WinGet does
+    not report false update loops.
+
+### Upgrading
+
+- Extract v2.3.0 into a fresh folder. Existing v2.x saved profiles and EAC
+  rollback records remain compatible.
+
 ## v2.2.8
 
 ### Start Menu launcher for dedicated Ubuntu / Kubuntu / Linux Mint EAC boot

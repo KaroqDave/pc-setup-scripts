@@ -97,9 +97,11 @@ $Apps = @(
   @{ Group = 'dev';    Name = 'ripgrep';            Pick = 'ripgrep'; Id = 'BurntSushi.ripgrep.MSVC' }
   @{ Group = 'dev';    Name = 'fd';                 Pick = 'fd'; Id = 'sharkdp.fd' }
   @{ Group = 'dev';    Name = 'jq';                 Pick = 'jq'; Id = 'jqlang.jq' }
+  @{ Group = 'dev';    Name = 'Antigravity';        Pick = 'antigravity'; Id = 'Google.Antigravity' }
   @{ Group = 'dev';    Name = 'Claude Code';        Pick = 'claude'; Id = 'Anthropic.ClaudeCode' }
   @{ Group = 'dev';    Name = 'OpenCode';           Pick = 'opencode'; Id = 'Anomaly.OpenCode' }
   @{ Group = 'dev';    Name = 'Codex CLI';          Pick = 'codex'; Id = 'OpenAI.Codex' }
+  @{ Group = 'dev';    Name = 'Antigravity CLI';    Pick = 'agy'; Id = 'Google.AntigravityCLI' }
 )
 $ArmouryApp = @{ Name = 'ASUS Armoury Crate'; Id = 'Asus.ArmouryCrate'; Interactive = $true }
 $ArmouryPage = 'https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/'
@@ -119,7 +121,8 @@ $SelfUpdating = @(
   'Asus.ArmouryCrate', 'Logitech.GHUB', 'Mozilla.Firefox', 'Google.Chrome',
   'Valve.Steam', 'Blizzard.BattleNet', 'EpicGames.EpicGamesLauncher', 'ElectronicArts.EADesktop',
   'Ubisoft.Connect', 'GOG.Galaxy', 'RiotGames.Valorant.EU', 'RiotGames.LeagueOfLegends.EUW',
-  'Microsoft.VisualStudioCode', 'Anysphere.Cursor', 'Anthropic.ClaudeCode',
+  'Microsoft.VisualStudioCode', 'Anysphere.Cursor', 'Google.Antigravity',
+  'Google.AntigravityCLI', 'Anthropic.ClaudeCode',
   'Microsoft.VisualStudio.BuildTools', 'Rustlang.Rustup', 'Microsoft.DirectX'
 )
 # Headings for the app report.

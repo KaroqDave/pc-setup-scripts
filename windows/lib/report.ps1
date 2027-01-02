@@ -954,7 +954,7 @@ Dev tools (-dev):
       git config --global user.name "Your Name"
       git config --global user.email "you@example.com"
       gh auth login
-      claude          (Claude Code; opencode and codex work the same way)
+      claude          (Claude Code; opencode, codex and agy work the same way)
     Each AI tool asks you to sign in on its first start.
   - The C++ Build Tools are installed before Rust because Rust on Windows uses
     Microsoft's linker. Check:  rustc --version   cargo --version

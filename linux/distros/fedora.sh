@@ -439,7 +439,7 @@ distro_report_apps_and_dev() {
     if app_selected obs; then item "OBS Studio" app_ok com.obsproject.Studio obs-studio; fi
     if app_selected vlc; then item "VLC" app_ok org.videolan.VLC vlc; fi
   fi
-  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected antigravity || app_selected claude || app_selected opencode || app_selected codex || app_selected agy; then
     group "Development"
     if $CORE; then item "Compiler toolchain" rpm -q gcc make cmake clang; fi
     if $PYTHON; then item "Python + pip" rpm -q python3 python3-pip python3-devel; fi
@@ -449,9 +449,11 @@ distro_report_apps_and_dev() {
     fi
     if app_selected vscode; then item "VS Code" have code; fi
     if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected antigravity; then item "Antigravity" antigravity_app_ok; fi
     if app_selected claude; then item "Claude Code" have claude; fi
     if app_selected opencode; then item "OpenCode" have opencode; fi
     if app_selected codex; then item "Codex CLI" have codex; fi
+    if app_selected agy; then item "Antigravity CLI" have agy; fi
   fi
 }
 
@@ -765,6 +767,15 @@ repo_gpgcheck=1
 EOF
       fi
       sudo dnf install -y cursor || echo "NOTE: Cursor didn't install; get it from https://cursor.com instead."
+    fi
+  fi
+  if app_selected antigravity; then
+    step "Installing Antigravity"
+    if antigravity_app_ok; then
+      skip "Antigravity"
+    else
+      note "Install Antigravity App from https://antigravity.google/download (auto-updating Linux AppImage)."
+      mark_manual
     fi
   fi
 }

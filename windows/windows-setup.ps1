@@ -36,12 +36,13 @@ interactive menu. Explicit flags skip it.
   -afterburner -rtss -cpuz -gpuz -git
   -githubcli -pwsh -python -nodejs -buildtools
   -rust -cmake -ninja -ripgrep -fd
-  -jq -claude -opencode -codex -valorant
-  -league -ddu -noafterburner -nortss -nocpuz
-  -nogpuz -nogit -nogithubcli -nopwsh -nopython
-  -nonodejs -nobuildtools -norust -nocmake -noninja
-  -noripgrep -nofd -nojq -noclaude -noopencode
-  -nocodex -novalorant -noleague -noddu
+  -jq -antigravity -claude -opencode -codex -agy
+  -valorant -league -ddu -noafterburner -nortss
+  -nocpuz -nogpuz -nogit -nogithubcli -nopwsh
+  -nopython -nonodejs -nobuildtools -norust -nocmake
+  -noninja -noripgrep -nofd -nojq -noantigravity
+  -noclaude -noopencode -nocodex -noagy -novalorant
+  -noleague -noddu
 Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -check      show what is installed, what has an update, change nothing (no admin needed)
   -guide      only write the instructions file (no admin needed)
@@ -76,7 +77,7 @@ Or in PowerShell:  powershell -ExecutionPolicy Bypass -File .\windows-setup.ps1
   -other      Display Driver Uninstaller, OBS Studio
   -dev        dev tools: Git, GitHub CLI, VS Code, Cursor, PowerShell 7, Python,
               Node.js, Rust + C++ build tools, CMake, Ninja, ripgrep, fd, jq,
-              Claude Code, OpenCode, Codex CLI
+              Antigravity, Claude Code, OpenCode, Codex CLI, Antigravity CLI
 #>
 param(
   [switch]$help, [switch]$version, [switch]$menu, [switch]$preview, [switch]$health,
@@ -87,13 +88,14 @@ param(
   [switch]$git, [switch]$githubcli, [switch]$pwsh, [switch]$python,
   [switch]$nodejs, [switch]$buildtools, [switch]$rust, [switch]$cmake,
   [switch]$ninja, [switch]$ripgrep, [switch]$fd, [switch]$jq,
-  [switch]$claude, [switch]$opencode, [switch]$codex, [switch]$valorant,
-  [switch]$league, [switch]$ddu, [switch]$noafterburner, [switch]$nortss,
+  [switch]$antigravity, [switch]$claude, [switch]$opencode, [switch]$codex, [switch]$agy,
+  [switch]$valorant, [switch]$league, [switch]$ddu, [switch]$noafterburner, [switch]$nortss,
   [switch]$nocpuz, [switch]$nogpuz, [switch]$nogit, [switch]$nogithubcli,
   [switch]$nopwsh, [switch]$nopython, [switch]$nonodejs, [switch]$nobuildtools,
   [switch]$norust, [switch]$nocmake, [switch]$noninja, [switch]$noripgrep,
-  [switch]$nofd, [switch]$nojq, [switch]$noclaude, [switch]$noopencode,
-  [switch]$nocodex, [switch]$novalorant, [switch]$noleague, [switch]$noddu,
+  [switch]$nofd, [switch]$nojq, [switch]$noantigravity, [switch]$noclaude,
+  [switch]$noopencode, [switch]$nocodex, [switch]$noagy, [switch]$novalorant,
+  [switch]$noleague, [switch]$noddu,
   [switch]$nosteam, [switch]$noruntimes,
   [switch]$noobs, [switch]$nohwinfo, [switch]$novscode, [switch]$nocursor, [switch]$noaitools,
   [switch]$noaura,

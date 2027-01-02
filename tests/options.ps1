@@ -86,6 +86,12 @@ try {
     Expect ($menuEdge -match 'No interrupted setup found' -and $menuEdge -match 'Choose a listed option' -and $menuEdge -match 'Unknown profile' -and $menuEdge -match 'No graphics card found' -and $menuEdge -match 'Ready to run setup: -gpuonly' -and $menuEdge -match 'Cancelled\. Returning to selection menu') $menuEdge
     $upgMenu = MenuRun @('u','p','q')
     Expect ($upgMenu -match 'UPDATE +VLC' -and $upgMenu -notmatch 'INSTALL +Steam') $upgMenu
+    # Numbered profile picker (2 -> 3 developer) and range toggle (discord..vlc).
+    $numProf = MenuRun @('2','3','q')
+    Expect ($numProf -match 'Profile: developer' -and $numProf -match 'Antigravity App') $numProf
+    $rangeArg = "$(MenuChoice $start 'discord')-$(MenuChoice $start 'vlc')"
+    $rangeMenu = MenuRun @('5',$rangeArg,'p','q')
+    Expect ($rangeMenu -match 'INSTALL +Discord' -and $rangeMenu -match 'INSTALL +OBS Studio' -and $rangeMenu -match 'UPDATE +VLC') $rangeMenu
     $allIndex = MenuChoice $start 'all'
     $allMenu = MenuRun @('5',$allIndex,'p','q')
     foreach ($key in 'dev','gaming','riot','other','tuning','buildtools','codex','nodejs') {
@@ -98,15 +104,15 @@ try {
     $empty = MenuRun @('5',$emptyGroup,'p','q')
     Expect ($empty -match 'Choose at least one app') $empty
     Reject { & $testScript -preview -appsonly -gaming -nosteam -noruntimes }
-    Reject { & $testScript -preview -appsonly -aitools -noclaude -noopencode -nocodex }
+    Reject { & $testScript -preview -appsonly -aitools -noantigravity -noclaude -noopencode -nocodex -noagy }
     Reject { & $testScript -preview -python -nopython }
     Reject { & $testScript -preview -gaming -nogaming }
     Reject { & $testScript -preview -dev -nodev }
-    $single = (& $testScript -preview -appsonly -git -nodejs -python -codex -rust -gpuz 6>&1 | Out-String)
-    foreach ($name in 'Git','Python','Node.js','Codex CLI','Rust','GPU-Z') {
+    $single = (& $testScript -preview -appsonly -git -nodejs -python -antigravity -codex -agy -rust -gpuz 6>&1 | Out-String)
+    foreach ($name in 'Git','Python','Node.js','Antigravity','Codex CLI','Antigravity CLI','Rust','GPU-Z') {
         Expect ($single -match "INSTALL +$name") $single
     }
-    Expect ($single -match 'Plan: INSTALL 6' -and $single -notmatch 'GitHub CLI|Afterburner|Claude Code|C\+\+') $single
+    Expect ($single -match 'Plan: INSTALL 8' -and $single -notmatch 'GitHub CLI|Afterburner|Claude Code|C\+\+') $single
     $build = (& $testScript -preview -appsonly -buildtools 6>&1 | Out-String)
     Expect ($build -match '7 GiB' -and $build -match 'INSTALL +C\+\+') $build
     $check = (& $testScript -check -appsonly -git 6>&1 | Out-String)
@@ -210,7 +216,7 @@ try {
         $custom -match 'Firefox' -and $custom -notmatch 'INSTALL +Steam|GitHub CLI|offline') $custom
     [IO.File]::WriteAllText($path,'{"profile":"developer","applications":{"vscode":false,"cursor":false,"aiTools":false}}')
     $limited = (& $testScript -preview -profile custom 6>&1 | Out-String)
-    Expect ($limited -match 'INSTALL +GitHub CLI' -and $limited -notmatch 'INSTALL +(VS Code|Cursor|Codex CLI|Claude Code|OpenCode)') $limited
+    Expect ($limited -match 'INSTALL +GitHub CLI' -and $limited -notmatch 'INSTALL +(VS Code|Cursor|Antigravity|Antigravity CLI|Codex CLI|Claude Code|OpenCode)') $limited
     & $testScript -exportconfig limited.json -profile custom
     Expect ((& $testScript -preview -config limited.json 6>&1 | Out-String) -eq $limited) 'Lost exclusions on export'
     $override = (& $testScript -preview -config limited.json -cursor 6>&1 | Out-String)
@@ -222,7 +228,7 @@ try {
     $groups = (& $testScript -preview -profile custom 6>&1 | Out-String)
     Expect ($groups -match 'INSTALL +CPU-Z' -and $groups -notmatch 'INSTALL +(Steam|OBS Studio|HWiNFO)') $groups
     $result = (& $testScript -preview -appsonly -ea -vscode -cursor -aitools 6>&1 | Out-String)
-    Expect ($result -match 'EA app' -and $result -match 'VS Code' -and $result -match 'Codex CLI' -and $result -notmatch 'GitHub CLI') $result
+    Expect ($result -match 'EA app' -and $result -match 'VS Code' -and $result -match 'Antigravity' -and $result -match 'Antigravity CLI' -and $result -match 'Codex CLI' -and $result -notmatch 'GitHub CLI') $result
     foreach ($flag in 'chipsetonly','gpuonly','boardonly','bluetoothonly') {
         $params = @{preview=$true}
         $params[$flag] = $true

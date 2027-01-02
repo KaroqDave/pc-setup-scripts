@@ -27,9 +27,9 @@ Profiles and menu
     9 Resume               E Anti-Cheat       M Profiles    H Health
     Q Exit
   Inside the selection screen, items are grouped into System & Extras, Gaming,
-  Browsers & Apps, and Development. Enter space-separated numbers to toggle
-  items or groups. Press P to preview, C to check, D for diagnostics, S to
-  save a JSON profile, R to run, B to go back, or Q to exit.
+  Browsers & Apps, and Development with plain-English descriptions and * group
+  markers. Enter numbers or ranges (e.g. 2 5 or 14-18) to toggle items, then
+  P preview, C check, D diagnostics, S save profile, R run, B back, or Q exit.
 
   Profiles:
     --profile minimal      System updates and GPU/CPU drivers only
@@ -43,7 +43,7 @@ Profiles and menu
     Gaming:  --gaming --steam --lutris --protonplus
     Apps:    --browsers --firefox --chromium --discord --obs --vlc
     Dev:     --dev --dev-core --python --node --rust --editors --ai-tools
-             --vscode --cursor --claude --opencode --codex
+             --vscode --cursor --antigravity --claude --opencode --codex --agy
     Extras:  --flatpak --rocm
   Use --no- before any app or group name to exclude it from a profile/group:
     bash linux-setup.sh --preview --profile developer --no-cursor

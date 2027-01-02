@@ -125,6 +125,10 @@ protonplus_ok() {
   have protonplus || { have flatpak && flatpak info com.vysp3r.ProtonPlus >/dev/null 2>&1; }
 }
 
+antigravity_ubuntu_ok() {
+  antigravity_app_ok || pkg_ok antigravity-app
+}
+
 ubuntu_i386_enabled() {
   dpkg --print-foreign-architectures 2>/dev/null | grep -qx i386
 }
@@ -933,7 +937,7 @@ distro_report_apps_and_dev() {
     if app_selected obs; then item "OBS Studio" app_ok com.obsproject.Studio obs-studio; fi
     if app_selected vlc; then item "VLC" app_ok org.videolan.VLC vlc; fi
   fi
-  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected claude || app_selected opencode || app_selected codex; then
+  if $CORE || $PYTHON || $NODE || $RUST || app_selected vscode || app_selected cursor || app_selected antigravity || app_selected claude || app_selected opencode || app_selected codex || app_selected agy; then
     group "Development"
     if $CORE; then item "Compiler toolchain" pkg_ok build-essential clang cmake ninja-build; fi
     if $PYTHON; then item "Python + pip" pkg_ok python3 python3-pip python3-venv python3-dev; fi
@@ -943,9 +947,11 @@ distro_report_apps_and_dev() {
     fi
     if app_selected vscode; then item "VS Code" have code; fi
     if app_selected cursor; then item "Cursor" have cursor; fi
+    if app_selected antigravity; then item "Antigravity" antigravity_ubuntu_ok; fi
     if app_selected claude; then item "Claude Code" have claude; fi
     if app_selected opencode; then item "OpenCode" have opencode; fi
     if app_selected codex; then item "Codex CLI" have codex; fi
+    if app_selected agy; then item "Antigravity CLI" have agy; fi
   fi
 }
 
@@ -1025,9 +1031,11 @@ On $(distro_title), setup avoids transitional Snap browser stubs:
       /etc/apt/sources.list.d/mozilla.sources
       /etc/apt/preferences.d/mozilla-firefox
     Remove those three files to stop using Mozilla's repository.
-  - VS Code and Cursor add their official APT repositories when selected:
+  - VS Code, Cursor and Antigravity add their official APT repositories when
+    selected:
       /etc/apt/keyrings/microsoft.asc and /etc/apt/sources.list.d/vscode.sources
       /etc/apt/keyrings/anysphere.asc and /etc/apt/sources.list.d/cursor.sources
+      /etc/apt/keyrings/antigravity.asc and /etc/apt/sources.list.d/antigravity-app.sources
     Remove the matching pair if you stop using that repository.
   - Gaming enables 32-bit multiarch (i386) for Steam and Wine/Proton.
 EOF
@@ -1408,6 +1416,35 @@ EOF
           || echo "NOTE: Cursor didn't install; get it from https://cursor.com instead."
       else
         echo "NOTE: Cursor repository key unavailable; get Cursor from https://cursor.com instead."
+      fi
+    fi
+  fi
+  if app_selected antigravity; then
+    step "Installing Antigravity"
+    if antigravity_ubuntu_ok; then
+      skip "Antigravity"
+    else
+      need_pkgs curl ca-certificates
+      if install_ubuntu_repo_key https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg \
+           /etc/apt/keyrings/antigravity.asc; then
+        changed=$REPO_KEY_CHANGED
+        if [[ -e /etc/apt/sources.list.d/antigravity-app.list ]]; then
+          skip "existing Antigravity repository file"
+        elif put_file /etc/apt/sources.list.d/antigravity-app.sources <<'EOF'; then
+Types: deb
+URIs: https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/
+Suites: antigravity-app-debian
+Components: main
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/antigravity.asc
+EOF
+          changed=true
+        fi
+        if $changed || ! pkg_avail antigravity-app; then sudo apt-get update; APT_REFRESHED=true; fi
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y antigravity-app \
+          || echo "NOTE: Antigravity didn't install; get it from https://antigravity.google/download instead."
+      else
+        echo "NOTE: Antigravity repository key unavailable; get Antigravity from https://antigravity.google/download instead."
       fi
     fi
   fi
