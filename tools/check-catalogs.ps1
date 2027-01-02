@@ -1,29 +1,34 @@
 # Exercise the shipping parsers with representative hardware. No setup or installs.
 param([switch]$Signatures, [switch]$CheckDefinitions)
 $ErrorActionPreference = 'Stop'
-$file = Join-Path $PSScriptRoot '../windows/windows-setup.ps1'
-$errors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile(
-    (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
-if ($errors) { throw ($errors -join [Environment]::NewLine) }
+$files = @((Resolve-Path (Join-Path $PSScriptRoot '../windows/windows-setup.ps1')).Path) +
+    @(Get-ChildItem (Join-Path $PSScriptRoot '../windows/lib/*.ps1') | Sort-Object Name | ForEach-Object { $_.FullName })
+$asts = foreach ($f in $files) {
+    $errors = $null
+    $parsed = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors)
+    if ($errors) { throw ($errors -join [Environment]::NewLine) }
+    $parsed
+}
 $names = 'Get-AmdGpuPage','Get-AmdChipsetPage','Find-AmdLink','Get-AmdSoftwareLatest',
     'Get-AmdChipsetLatest','Get-AsusPackages','Get-NvidiaCard','Get-GeForceModel','Get-NvidiaLatest','Get-NvidiaAppDownload','Select-DeviceIds',
     'Get-Json','ConvertTo-Version','Invoke-VendorRequest','Get-Installer','Info','Warn'
-# Get-Installer is inside the setup try block. Load only named definitions,
-# never the enclosing statements or the setup entry point.
-$functions = $ast.FindAll({
-    param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names
-}, $true)
+$functions = @(foreach ($ast in $asts) {
+    $ast.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names
+    }, $true)
+})
 foreach ($name in $names) {
     $matchesForName = @($functions | Where-Object { $_.Name -eq $name })
     if ($matchesForName.Count -ne 1) { throw "Expected one definition for $name" }
     . ([scriptblock]::Create($matchesForName[0].Extent.Text))
 }
-foreach ($stmt in $ast.EndBlock.Statements) {
-    if ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
-        $stmt.Left.Extent.Text -in '$Apps','$AmdProducts','$AmdSupport','$AsusSkip','$AsusSkipTitle') {
-        . ([scriptblock]::Create($stmt.Extent.Text))
+foreach ($ast in $asts) {
+    foreach ($stmt in $ast.EndBlock.Statements) {
+        if ($stmt -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $stmt.Left.Extent.Text -in '$Apps','$AmdProducts','$AmdSupport','$AsusSkip','$AsusSkipTitle') {
+            . ([scriptblock]::Create($stmt.Extent.Text))
+        }
     }
 }
 if ($CheckDefinitions) {

@@ -1,7 +1,15 @@
 # shellcheck shell=bash
-# CachyOS (Arch-based) backend sourced by linux-setup.sh after lib/common.sh.
+# CachyOS, Arch Linux and EndeavourOS backend sourced by linux-setup.sh after lib/common.sh.
 
-distro_title() { echo CACHYOS; }
+is_cachyos() { [[ $OS_ID == cachyos ]]; }
+
+distro_title() {
+  case "$OS_ID" in
+    cachyos)     echo CACHYOS ;;
+    endeavouros) echo ENDEAVOUROS ;;
+    *)           echo ARCH ;;
+  esac
+}
 pkg_ok()    { pacman -T "$@" >/dev/null 2>&1; }
 pkg_avail() { pacman -Si "$1" >/dev/null 2>&1 || pacman -Sp --noconfirm "$1" </dev/null >/dev/null 2>&1; }
 pkg_ver()   { pacman -Q "$1" 2>/dev/null | awk '{print $2}' | sed 's/^[0-9]*://; s/-[^-]*$//' || true; }
@@ -84,19 +92,26 @@ aur_install() (
 )
 
 need_aur() {
-  local label="$1" cmd="$2" repo_pkg="$3" aur_pkg="$4"
+  local label="$1" cmd="$2" repo_pkg="$3" aur_pkg="$4" fp_fallback="${5:-}"
   if have "$cmd"; then
     skip "$label"
   elif pkg_avail "$repo_pkg"; then
     sudo pacman -S --needed --noconfirm "$repo_pkg"
   else
-    if [[ -z $AUR_HELPER ]]; then
+    if [[ -z $AUR_HELPER ]] && pkg_avail paru; then
       need_pkgs paru
       if have paru; then AUR_HELPER=paru; fi
     fi
     case $AUR_HELPER in
       paru|yay) aur_install "$aur_pkg" || note "$label didn't install from the AUR ($aur_pkg)." ;;
-      *)        note "$label needs an AUR helper, and paru didn't install." ;;
+      *)
+        if [[ -n $fp_fallback ]]; then
+          flathub_ready
+          flatpak install --user -y flathub "$fp_fallback" || note "$label didn't install from Flathub."
+        else
+          note "$label needs an AUR helper (install paru or yay on $(distro_title))."
+          mark_manual
+        fi ;;
     esac
   fi
 }
@@ -181,15 +196,24 @@ nv_flavour() {
 }
 
 repo_level() {
+  if ! is_cachyos; then
+    if [[ $OS_ID == endeavouros ]]; then echo "EndeavourOS + Arch repositories"
+    else echo "Arch Linux repositories"; fi
+    return 0
+  fi
   if   grep -q '^\[cachyos-znver4\]' /etc/pacman.conf 2>/dev/null; then echo "built for Zen 4/5 (cachyos-znver4)"
   elif grep -q '^\[cachyos-v4\]' /etc/pacman.conf 2>/dev/null;     then echo "built for x86-64-v4 (cachyos-v4)"
   elif grep -q '^\[cachyos-v3\]' /etc/pacman.conf 2>/dev/null;     then echo "built for x86-64-v3 (cachyos-v3)"
   else echo "generic x86-64 builds"; fi
 }
+arch_multilib_ok() {
+  grep -Eq '^[[:space:]]*\[multilib\][[:space:]]*$' /etc/pacman.conf 2>/dev/null || pkg_avail lib32-mesa
+}
 secure_boot_on() { efi_secure_boot_on; }
 bootloader() {
   if pkg_ok limine; then echo limine
   elif pkg_ok grub; then echo grub
+  elif [[ -d /boot/loader/entries || -d /efi/loader/entries ]]; then echo systemd-boot
   else echo other; fi
 }
 
@@ -211,30 +235,58 @@ cachyos_eac_nvidia_ok() {
 }
 
 eac_check() {
+  local taint
   if [[ -e /var/lib/pacman/db.lck ]]; then
     echo "pacman is locked. Wait for the active package transaction to finish." >&2
     exit 1
   fi
   reset_counts
-  group "Easy Anti-Cheat Linux v2 (CachyOS)"
-  item "UEFI boot mode" test -d /sys/firmware/efi
-  item "Secure Boot enabled" eac_secure_boot_ok
-  item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
-  item "IOMMU" compgen -G '/sys/class/iommu/*'
-  item "CachyOS EAC setup tool (eac-setup)" have eac-setup
-  item "CachyOS EAC status tool (eac-status)" have eac-status
-  item "Dedicated EAC kernel installed (linux-cachyos-eac)" pkg_ok linux-cachyos-eac
-  if [[ $GPU == nvidia ]]; then
-    item "Prebuilt NVIDIA module for EAC kernel" cachyos_eac_nvidia_ok
+  if is_cachyos; then
+    group "Easy Anti-Cheat Linux v2 (CachyOS)"
+    item "UEFI boot mode" test -d /sys/firmware/efi
+    item "Secure Boot enabled" eac_secure_boot_ok
+    item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
+    item "IOMMU" compgen -G '/sys/class/iommu/*'
+    item "CachyOS EAC setup tool (eac-setup)" have eac-setup
+    item "CachyOS EAC status tool (eac-status)" have eac-status
+    item "Dedicated EAC kernel installed (linux-cachyos-eac)" pkg_ok linux-cachyos-eac
+    if [[ $GPU == nvidia ]]; then
+      item "Prebuilt NVIDIA module for EAC kernel" cachyos_eac_nvidia_ok
+    fi
+    item "Booted into CachyOS EAC" grep -qx linux-cachyos-eac "/usr/lib/modules/$(uname -r)/pkgbase"
+    note "Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first."
+    note "Use sudo eac-status in the CachyOS EAC boot entry for the full check."
+  else
+    group "Easy Anti-Cheat Linux v2 ($(distro_title))"
+    item "UEFI boot mode" test -d /sys/firmware/efi
+    item "Secure Boot enabled" eac_secure_boot_ok
+    item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
+    item "IOMMU" compgen -G '/sys/class/iommu/*'
+    taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
+    if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
+      pass "No unsigned module taint"
+    else
+      absent "Cannot rule out unsigned modules. Check drivers before lockdown."
+    fi
+    if [[ -r /sys/kernel/security/lsm ]]; then
+      item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
+    else
+      unverified "BPF LSM. Check sudo cat /sys/kernel/security/lsm"
+    fi
+    eac_runtime_verify
+    note "Stock Arch/EndeavourOS kernels do not ship pre-signed Secure Boot UKIs."
+    note "Follow https://www.easy.ac/support/articles#linux-setup and Arch Secure Boot docs."
   fi
-  item "Booted into CachyOS EAC" grep -qx linux-cachyos-eac "/usr/lib/modules/$(uname -r)/pkgbase"
-  note "Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first."
-  note "Use sudo eac-status in the CachyOS EAC boot entry for the full check."
   (( N_MISSING == 0 ))
 }
 
 eac_change() {
   local answer nv_eac=""
+  if ! is_cachyos; then
+    echo "Automatic EAC boot setup is not applied on $(distro_title) because stock Arch kernels" >&2
+    echo "are not pre-signed for Secure Boot. Run --check --eac and follow Epic's Linux v2 guide." >&2
+    exit 1
+  fi
   if [[ $EAC == undo ]]; then
     echo "CachyOS isolates EAC in its own kernel and boot entry without changing your default kernel."
     echo "To remove the EAC kernel packages, run:  sudo pacman -Rns linux-cachyos-eac"
@@ -361,6 +413,9 @@ distro_report_codecs() {
 distro_report_gaming() {
   if $GAMING_DEPS; then
     group "Gaming"
+    if ! is_cachyos; then
+      item "multilib repository enabled (for 32-bit gaming libs)" arch_multilib_ok
+    fi
     item "32-bit graphics libraries for gaming" pkg_ok "${STEAM_GPU[@]}"
     if $STEAM; then item "Steam" pkg_ok steam; fi
     if $LUTRIS; then item "Lutris" pkg_ok lutris; fi
@@ -495,8 +550,10 @@ EOF
 
 # CachyOS preflight, inventory and installation ----------------------------
 distro_preflight() {
-  if ! timeout 8 getent ahosts mirror.cachyos.org >/dev/null 2>&1; then
-    note "Could not resolve mirror.cachyos.org. Check your connection or local mirror."
+  local mirror=mirror.cachyos.org
+  if ! is_cachyos; then mirror=archlinux.org; fi
+  if ! timeout 8 getent ahosts "$mirror" >/dev/null 2>&1; then
+    note "Could not resolve $mirror. Check your connection or local mirror."
   fi
   if [[ -e /var/lib/pacman/db.lck ]]; then
     echo "pacman is locked. Wait for the active package transaction to finish." >&2
@@ -655,7 +712,7 @@ distro_install_apps_and_dev() {
   fi
   if app_selected vscode || app_selected cursor; then
     need_pkgs base-devel git
-    if app_selected vscode; then need_aur "VS Code" code visual-studio-code-bin visual-studio-code-bin; fi
+    if app_selected vscode; then need_aur "VS Code" code visual-studio-code-bin visual-studio-code-bin com.visualstudio.code; fi
     if app_selected cursor; then need_aur "Cursor" cursor cursor-bin cursor-bin; fi
   fi
 }

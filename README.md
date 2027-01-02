@@ -5,8 +5,8 @@ and only does what is missing, so it is safe to re-run.
 
 | Folder | System | What it sets up |
 |---|---|---|
-| [`linux/`](linux/) | Fedora 44/45+ KDE, Bazzite, CachyOS KDE (Arch-based), Ubuntu and Kubuntu 24.04 LTS, 26.04 LTS, 26.10+ | Auto-detects the Linux distribution from `/etc/os-release`: NVIDIA + CUDA/OpenCL with kernel module and GPU runtime checks or AMD/Intel Mesa with optional ROCm, codecs, universal gaming stack (GPU 32-bit/Vulkan deps + Steam, Lutris, ProtonPlus, skipping what the distro pre-installs), everyday apps (Firefox, Chromium, Discord, OBS Studio, VLC), dev tools, AI coding CLIs, optional Flatpak + Flathub (avoiding Ubuntu Snap browser stubs) and separate EAC v2 checks/setup. Unified interactive menu, saved profiles, Rust toolchain checks, disk estimates, verification and diagnostics |
-| [`windows/`](windows/) | Windows 10/11 | Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery, ASUS driver checks and Bluetooth Code 43 recovery, lean gaming stack (game runtimes + Steam), optional launchers (Battle.net, Epic, EA, Ubisoft, GOG), Firefox, Chrome, Discord, OBS Studio, VLC, 7-Zip, HWiNFO, tuning/monitoring tools, Samsung Magician, Logitech G HUB, Armoury Crate with Corsair Aura Sync, dev tools and opt-in gaming tweaks. Unified interactive menu, saved profiles, disk estimates, selective drivers, gaming settings backup, restart recovery and diagnostics |
+| [`linux/`](linux/) | Fedora (Workstation, KDE, Silverblue, Kinoite), Bazzite, CachyOS, Arch Linux, EndeavourOS, Ubuntu/Kubuntu (24.04+), Linux Mint (22+), Pop!_OS (24.04+) | Auto-detects the Linux distribution from `/etc/os-release`: NVIDIA + CUDA/OpenCL with kernel module and GPU runtime checks or AMD/Intel Mesa with optional ROCm, codecs, universal gaming stack (GPU 32-bit/Vulkan deps + Steam, Lutris, ProtonPlus, skipping what the distro pre-installs), everyday apps (Firefox, Chromium, Discord, OBS Studio, VLC), dev tools, AI coding CLIs, optional Flatpak + Flathub (avoiding Ubuntu Snap browser stubs) and separate EAC v2 checks/setup. Unified interactive menu, saved profiles, Rust toolchain checks, disk estimates, verification and diagnostics |
+| [`windows/`](windows/) | Windows 10/11 | Modular PowerShell 5.1 setup (`windows-setup.ps1` + `lib/`): Windows Update with sign-in recovery through WinGet and AMD display drivers excluded, BIOS checklist, GeForce Game Ready drivers and optional NVIDIA App, AMD Adrenalin and signed Radeon driver checks, AMD chipset recovery (AM4/AM5), Intel signed display driver checks, ASUS driver checks and Bluetooth Code 43 recovery, lean gaming stack (game runtimes + Steam), optional launchers (Battle.net, Epic, EA, Ubisoft, GOG), Firefox, Chrome, Discord, OBS Studio, VLC, 7-Zip, HWiNFO, tuning/monitoring tools, Samsung Magician, Logitech G HUB, Armoury Crate with Corsair Aura Sync, dev tools, `-upgrade` mode for installed apps and opt-in gaming tweaks. Unified interactive menu, saved profiles, disk estimates, selective drivers, gaming settings backup, restart recovery and diagnostics |
 
 ## Download
 
@@ -49,6 +49,7 @@ Main Menu
   7 Diagnostics           Collect local diagnostic archive
   8 Guide                 Write setup guide
   9 Resume                Resume saved / interrupted setup
+  U Update apps           Upgrade already-installed apps only (Windows)
   E Anti-Cheat (EAC v2)   Check readiness, enable or undo EAC v2 (Linux)
   M Saved profiles        Edit, rename or delete saved JSON profiles
   H Health                Hardware and GPU status check
@@ -215,7 +216,9 @@ hash before removing the drop-in and running `update-grub`.
 
 Run as your normal user, not root (it asks for your sudo password). Keep `lib/`
 and `distros/` in the same folder as `linux-setup.sh`. The script detects
-Fedora, Bazzite, CachyOS or Ubuntu/Kubuntu (24.04 LTS+) automatically.
+Fedora (Workstation/KDE/Silverblue/Kinoite), Bazzite, CachyOS, Arch Linux,
+EndeavourOS, Ubuntu/Kubuntu (24.04+), Linux Mint (22+) and Pop!_OS (24.04+)
+automatically.
 
 ```bash
 bash linux/linux-setup.sh                               # open interactive menu
@@ -256,25 +259,26 @@ bash linux/linux-setup.sh --profile minimal             # updates + drivers only
   modules (creating and queuing a MOK Secure Boot key if Secure Boot is on) or
   installs AMD/Intel Mesa with full-codec VA-API, installs 32-bit gaming libs,
   Steam, Lutris and ProtonPlus (Flathub), and supports per-entry EAC v2 setup.
-- **Bazzite:** Immutable Fedora Atomic gaming image. Recognizes that GPU
-  drivers, 32-bit gaming libs, codecs, Flatpak + Flathub, Steam and Lutris are
-  pre-installed in the image and skips them. Updates via `ujust update` (or
-  `rpm-ostree upgrade` + `flatpak update`), installs missing desktop apps from
-  Flathub and CLI dev tools via Homebrew (`brew`) without `rpm-ostree` layering.
-- **CachyOS:** Keeps CachyOS's kernel, zram and settings intact. Verifies an
-  NVIDIA module for every installed kernel (prebuilt or DKMS) or AMD/Intel Mesa,
-  installs `amd-ucode` on AMD CPUs, checks/installs only missing gaming libs,
-  Steam, Lutris and ProtonPlus, and prefers CachyOS repos with AUR fallback via
-  `paru` (using an isolated `.aur-*` cache).
-- **Ubuntu and Kubuntu (24.04 LTS, 26.04 LTS, 26.10+):** Enables `universe`,
-  `multiverse` and `i386` multiarch (for gaming), uses `ubuntu-drivers` for
-  NVIDIA or Mesa RADV/ANV for AMD and Intel, installs `amd64-microcode` on AMD
-  CPUs, and installs native `steam-installer`, `lutris` and ProtonPlus. Avoids
-  Canonical's transitional Snap browser packages: `--firefox` uses Mozilla's
-  official `.deb` APT repository by default (or Flathub with `--flatpak`),
-  `--chromium` uses Flathub when Ubuntu only offers a Snap stub, and
-  `--flatpak` configures Flatpak + Flathub along with the KDE Discover or GNOME
-  Software Flatpak plugin.
+- **Bazzite & Fedora Atomic (Silverblue / Kinoite):** Immutable Fedora Atomic
+  images. Bazzite skips pre-installed GPU drivers, 32-bit gaming libs, codecs,
+  Steam and Lutris and updates via `ujust update`. Stock Silverblue and Kinoite
+  update via `rpm-ostree upgrade` + `flatpak update`, install desktop and gaming
+  apps from Flathub and CLI dev tools via Homebrew (`brew`) without `rpm-ostree`
+  layering, and support `rpm-ostree kargs` EAC v2 setup/rollback.
+- **CachyOS, Arch Linux & EndeavourOS:** Keeps the distro's kernel and settings
+  intact. Verifies an NVIDIA module for every installed kernel (prebuilt or DKMS)
+  or AMD/Intel Mesa, installs CPU microcode, checks `[multilib]` on Arch/EndeavourOS,
+  checks/installs missing gaming libs, Steam, Lutris and ProtonPlus, and uses
+  repo packages first with `paru`/`yay` AUR (or Flathub fallback for VS Code).
+- **Ubuntu/Kubuntu (24.04+), Linux Mint (22+) & Pop!_OS (24.04+):** Enables
+  `universe`, `multiverse` (Ubuntu) and `i386` multiarch (for gaming), uses
+  Canonical pre-signed `linux-modules-nvidia-*` packages with `ubuntu-drivers`
+  (or `system76-driver-nvidia` on Pop!_OS) for NVIDIA or Mesa RADV/ANV for AMD
+  and Intel, installs CPU microcode, native `steam-installer`, `lutris` and
+  ProtonPlus. Avoids Ubuntu's transitional Snap browser stubs via Mozilla's
+  official `.deb` APT repo or Flathub; Mint and Pop!_OS keep their native
+  Flatpak-enabled app stores without adding Discover/GNOME Software plugins.
+  (Debian-based LMDE is cleanly rejected.)
 
 Details: `linux/README.txt`; the full guide (`<distro>-setup-guide.txt`) is
 written on the first run or with `--guide`.
@@ -346,6 +350,7 @@ windows-setup.cmd -tweaks -armoury      :: gaming tweaks and Armoury Crate
 | `-undotweaks` | Restore previous gaming values and power plan in the original account |
 | `-diagnostics` | Save a local diagnostic ZIP (`windows-diagnostics.ps1` next to setup) |
 | `-appsonly` | Gaming stack by default, or only the explicit app flags you specify |
+| `-upgrade` | Upgrade already-installed selected apps only (implies `-appsonly`, skips missing apps) |
 | `-driversonly` | Only vendor driver steps, no Windows Update |
 | `-nogpu` | Skip GPU setup and display offers in Windows Update rounds |
 | `-nodrivers` | Skip all driver steps, including Windows Update drivers and Bluetooth recovery |

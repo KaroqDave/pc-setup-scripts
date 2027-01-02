@@ -36,7 +36,8 @@ grep -q -- '--flatpak' "$tmp/help"
 name="windows-setup-$version"
 unzip -q "$dist/$name.zip" -d "$tmp"
 cmp "$tmp/version" "$tmp/$name/VERSION.txt"
-for file in README.txt windows-setup.cmd windows-setup.ps1 windows-diagnostics.ps1; do
+for file in README.txt windows-setup.cmd windows-setup.ps1 windows-diagnostics.ps1 \
+            lib/options.ps1 lib/catalog.ps1 lib/hardware.ps1 lib/updates.ps1 lib/report.ps1 lib/install.ps1; do
   cmp "windows/$file" "$tmp/$name/$file"
 done
 if command -v pwsh >/dev/null 2>&1 || [[ -n ${GITHUB_ACTIONS:-} ]]; then

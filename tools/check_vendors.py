@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def inventory():
-    win = (ROOT / 'windows/windows-setup.ps1').read_text()
+    win_files = [ROOT / 'windows/windows-setup.ps1', *sorted((ROOT / 'windows/lib').glob('*.ps1'))]
+    win = '\n'.join(p.read_text() for p in win_files)
     urls = dict(re.findall(r"^\$(\w+) = '(https://[^']+)'", win, re.M))
     pins = {}
     linux_pins = 0

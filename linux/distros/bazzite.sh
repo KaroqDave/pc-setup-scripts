@@ -1,16 +1,26 @@
 # shellcheck shell=bash
-# Bazzite (Fedora Atomic / Universal Blue) backend sourced after lib/common.sh.
-# Bazzite ships graphics drivers, codecs, Flatpak + Flathub, Steam, Lutris and
-# Homebrew pre-installed in its immutable image. Setup skips image-managed
-# packages and only installs missing user-space apps (Flatpak, Homebrew, rustup).
+# Bazzite and Fedora Atomic (Silverblue / Kinoite) backend sourced after lib/common.sh.
+# Immutable Fedora Atomic images keep base OS packages separate from user apps.
+# Bazzite ships GPU drivers, codecs, Flatpak + Flathub, Steam, Lutris and Homebrew
+# pre-installed; stock Silverblue/Kinoite install desktop apps from Flathub and
+# CLI dev tools via Homebrew (brew) without rpm-ostree layering.
 
-# Bazzite ships Homebrew under /home/linuxbrew/.linuxbrew/bin; add it if present
-# so non-login shells still detect brew and installed CLI dev tools.
+# Homebrew lives under /home/linuxbrew/.linuxbrew/bin; add it if present so
+# non-login shells still detect brew and installed CLI dev tools.
 if [[ -d /home/linuxbrew/.linuxbrew/bin && ":$PATH:" != *":/home/linuxbrew/.linuxbrew/bin:"* ]]; then
   export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
 fi
 
-distro_title() { echo BAZZITE; }
+is_bazzite() { [[ $OS_ID == bazzite ]]; }
+
+distro_title() {
+  case "$OS_ID" in
+    bazzite)    echo BAZZITE ;;
+    silverblue) echo "FEDORA SILVERBLUE" ;;
+    kinoite)    echo "FEDORA KINOITE" ;;
+    *)          echo "FEDORA ATOMIC" ;;
+  esac
+}
 
 pkg_ok() {
   local p
@@ -119,8 +129,8 @@ distro_flatpak_desktop_ok() { return 0; }
 distro_flatpak_desktop_integration() { :; }
 distro_report_flatpak_extra() { :; }
 
-# Bazzite EAC v2 (ujust check-anticheat + guard-railed rpm-ostree kargs) ---
-EAC_STATE="${SETUP_DIR:-.}/bazzite-eac-args.txt"
+# Immutable Fedora Atomic EAC v2 (rpm-ostree kargs; + ujust on Bazzite) ----
+EAC_STATE="${SETUP_DIR:-.}/${OS_ID:-bazzite}-eac-args.txt"
 
 eac_prereqs() {
   local taint
@@ -145,15 +155,17 @@ eac_prereqs() {
 
 eac_check() {
   reset_counts
-  group "Easy Anti-Cheat Linux v2 (Bazzite current boot)"
+  group "Easy Anti-Cheat Linux v2 ($(distro_title) current boot)"
   eac_prereqs
   eac_runtime_verify
-  if have ujust; then
+  if is_bazzite && have ujust; then
     group "Bazzite ujust check-anticheat"
     ujust check-anticheat || true
   fi
-  note "Use ujust enroll-secure-boot-key if Bazzite Secure Boot keys are not enrolled."
-  note "Official Bazzite docs advise against Secure Boot / lockdown on Steam Deck."
+  if is_bazzite; then
+    note "Use ujust enroll-secure-boot-key if Bazzite Secure Boot keys are not enrolled."
+    note "Official Bazzite docs advise against Secure Boot / lockdown on Steam Deck."
+  fi
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
 }
@@ -231,9 +243,11 @@ eac_change() {
   for arg in "${EAC_MISSING[@]}"; do
     cmd+=("--append-if-missing=$arg")
   done
-  printf 'Will append Bazzite kargs: %s\n' "${EAC_MISSING[*]}"
+  printf 'Will append %s kargs: %s\n' "$(distro_title)" "${EAC_MISSING[*]}"
   note "Lockdown can block unsigned drivers, hibernation and some tuning tools."
-  note "Official Bazzite guidance advises against Secure Boot / lockdown on Steam Deck."
+  if is_bazzite; then
+    note "Official Bazzite guidance advises against Secure Boot / lockdown on Steam Deck."
+  fi
   note "Have disk recovery keys and a working backup before changing boot settings."
   if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
     echo "Cancelled. No changes made."
@@ -262,16 +276,24 @@ distro_report_header() {
 distro_report_apps_prereqs() { :; }
 
 distro_report_base_and_gpu() {
-  group "Base system (Bazzite image)"
-  row INFO "Drivers, 32-bit gaming libraries and codecs are managed by the Bazzite image"
+  if is_bazzite; then
+    group "Base system (Bazzite image)"
+    row INFO "Drivers, 32-bit gaming libraries and codecs are managed by the Bazzite image"
+  else
+    group "Base system ($OS_NAME immutable image)"
+    row INFO "Base OS managed by rpm-ostree; desktop apps use Flathub and CLI tools use Homebrew"
+  fi
   if secure_boot_on; then row INFO "Secure Boot: on"; else row INFO "Secure Boot: off"; fi
   case $GPU in
     nvidia)
       group "NVIDIA ($(nv_installed_version))"
       nvidia_runtime
+      if ! is_bazzite && [[ -z $(nv_installed_version) ]]; then
+        row INFO "Layer NVIDIA via RPM Fusion on Fedora Atomic: rpm-ostree install akmod-nvidia xorg-x11-drv-nvidia-cuda"
+      fi
       ;;
     amd)
-      group "AMD graphics (Bazzite image)"
+      group "AMD graphics ($(distro_title) image)"
       if [[ -n $RADEON_PCI ]]; then
         item "Discrete AMD GPU ($RADEON_PCI) bound to amdgpu" test -d "/sys/bus/pci/drivers/amdgpu/$RADEON_PCI"
       else
@@ -279,32 +301,40 @@ distro_report_base_and_gpu() {
       fi
       ;;
     intel)
-      group "Intel graphics (Bazzite image)"
+      group "Intel graphics ($(distro_title) image)"
       if [[ -d /sys/module/xe || -d /sys/module/i915 ]]; then
         pass "Intel kernel driver loaded (xe/i915)"
       else
-        row INFO "Intel Mesa and Vulkan included in Bazzite image"
+        row INFO "Intel Mesa and Vulkan included in $(distro_title) image"
       fi
       ;;
     *)
       group "Graphics"
-      row INFO "Managed by Bazzite image"
+      row INFO "Managed by $(distro_title) image"
       ;;
   esac
 }
 
 distro_report_rocm() {
-  row INFO "Use a Bazzite/Distrobox container or ujust for ROCm on immutable images."
+  row INFO "Use a Distrobox/Toolbox container for ROCm on immutable images."
 }
 
 distro_report_codecs() {
-  pass "Media codecs included in Bazzite image"
+  if is_bazzite; then
+    pass "Media codecs included in Bazzite image"
+  else
+    row INFO "Flatpak apps bundle codecs; layer RPM Fusion codecs only if needed for native apps"
+  fi
 }
 
 distro_report_gaming() {
   if $GAMING_DEPS; then
     group "Gaming"
-    pass "32-bit graphics libraries included in Bazzite image"
+    if is_bazzite; then
+      pass "32-bit graphics libraries included in Bazzite image"
+    else
+      pass "32-bit graphics runtime handled by Flathub (Flatpak)"
+    fi
     if $STEAM; then item "Steam" steam_ok; fi
     if $LUTRIS; then item "Lutris" lutris_ok; fi
     if $PROTONPLUS; then item "ProtonPlus" protonplus_ok; fi
@@ -390,8 +420,8 @@ distro_pre_apply() { :; }
 
 distro_update_system() {
   if $UPDATE; then
-    step "Updating Bazzite and Flatpaks"
-    if have ujust; then
+    step "Updating $(distro_title) and Flatpaks"
+    if is_bazzite && have ujust; then
       ujust update
     else
       if have rpm-ostree; then rpm-ostree upgrade; fi
@@ -402,17 +432,33 @@ distro_update_system() {
 
 distro_install_repos_and_gpu() {
   if $ONLY_APPS; then return 0; fi
-  skip "Graphics drivers and system stack (managed by Bazzite image)"
+  if is_bazzite; then
+    skip "Graphics drivers and system stack (managed by Bazzite image)"
+  elif [[ $GPU == nvidia && -z $(nv_installed_version) ]]; then
+    note "On $OS_NAME, layer NVIDIA drivers via RPM Fusion with rpm-ostree install akmod-nvidia xorg-x11-drv-nvidia-cuda and reboot."
+    mark_manual
+  else
+    skip "Graphics drivers and base image (managed by rpm-ostree)"
+  fi
 }
 
 distro_install_codecs() {
-  skip "Media codecs (included in Bazzite image)"
+  if is_bazzite; then
+    skip "Media codecs (included in Bazzite image)"
+  else
+    skip "Media codecs (handled via Flatpak runtimes on Fedora Atomic)"
+  fi
 }
 
 distro_install_gaming() {
   if ! $GAMING_DEPS; then return 0; fi
-  step "Checking gaming apps (skipping pre-installed Bazzite apps)"
-  skip "32-bit gaming graphics libraries (included in Bazzite image)"
+  if is_bazzite; then
+    step "Checking gaming apps (skipping pre-installed Bazzite apps)"
+    skip "32-bit gaming graphics libraries (included in Bazzite image)"
+  else
+    step "Installing gaming apps from Flathub"
+    skip "32-bit gaming graphics runtime (bundled by Flathub)"
+  fi
   if $STEAM; then bazzite_need_flatpak_app "Steam" steam com.valvesoftware.Steam; fi
   if $LUTRIS; then bazzite_need_flatpak_app "Lutris" lutris net.lutris.Lutris; fi
   if $PROTONPLUS; then bazzite_need_flatpak_app "ProtonPlus" protonplus com.vysp3r.ProtonPlus; fi

@@ -68,13 +68,14 @@ jobs:
           tar -C dist -czf "dist/linux-setup-$v.tar.gz" "linux-setup-$v"
 
           # Windows: zip, the format Windows opens without extra tools.
-          mkdir "dist/windows-setup-$v"
+          mkdir -p "dist/windows-setup-$v/lib"
           cp windows/{README.txt,windows-setup.cmd,windows-setup.ps1,windows-diagnostics.ps1} "dist/windows-setup-$v/"
+          cp windows/lib/*.ps1 "dist/windows-setup-$v/lib/"
           echo "$v" > "dist/windows-setup-$v/VERSION.txt"
           (cd dist && zip -qr "windows-setup-$v.zip" "windows-setup-$v")
 
           # Fail the release if the Windows files lost their CRLF line endings.
-          if grep -lU $'[^\r]$' "dist/windows-setup-$v"/*.ps1 "dist/windows-setup-$v"/*.cmd; then
+          if grep -lU $'[^\r]$' "dist/windows-setup-$v"/*.ps1 "dist/windows-setup-$v"/lib/*.ps1 "dist/windows-setup-$v"/*.cmd; then
             echo "Windows files without CRLF line endings" >&2
             exit 1
           fi

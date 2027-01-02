@@ -1,10 +1,13 @@
 # Load only the functions under test. Never invoke setup on a runner.
 $ErrorActionPreference = 'Stop'
-$file = Join-Path $PSScriptRoot '../windows/windows-setup.ps1'
-$errors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile(
-    (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
-if ($errors) { throw ($errors -join "`n") }
+$files = @((Resolve-Path (Join-Path $PSScriptRoot '../windows/windows-setup.ps1')).Path) +
+    @(Get-ChildItem (Join-Path $PSScriptRoot '../windows/lib/*.ps1') | Sort-Object Name | ForEach-Object { $_.FullName })
+$asts = foreach ($f in $files) {
+    $errors = $null
+    $parsed = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors)
+    if ($errors) { throw ($errors -join "`n") }
+    $parsed
+}
 $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish-InstallRecord',
     'Complete-VendorInstall','Get-CheckCommand','Add-RunAction','Get-RunSummary','Test-StorageBudget','Get-LocalConfigPath','Read-SetupConfig','Get-AppParents','Get-SingleApps','Get-AppSelection','Get-SetupSwitches','Resolve-SetupOptions','Resolve-SetupScope','Invoke-Preflight','Invoke-VendorRequest','Get-NvidiaExtractor','Save-InstallAttempt','Get-ResumeArguments',
     'Read-NvidiaSmi','Get-ReBarState','Get-NvidiaCard','Get-NvidiaInstalled','Get-GeForceModel','Get-NvidiaLatest','Install-NvidiaDriver',
@@ -24,8 +27,10 @@ $names = 'Assert-DriverReady','Start-InstallRecord','Test-InstallRecord','Finish
     'Get-GraphicsPreference','Test-SkipDisplayUpdate','Get-MainGpuVendor','Test-AmdCompletion','Complete-AmdStage',
     'Invoke-AmdInstaller','Test-DriverInstallerBusy','Wait-DriverInstaller','Clear-RunDownloads','Get-WuPendingCached','Install-UpdateBatch',
     'Register-UpdateResume', 'Read-UpdateProgress', 'Remove-UpdateResume', 'Request-UpdateRestart'
-foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
-    if ($names -contains $fn.Name) { . ([scriptblock]::Create($fn.Extent.Text)) }
+foreach ($ast in $asts) {
+    foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
+        if ($names -contains $fn.Name) { . ([scriptblock]::Create($fn.Extent.Text)) }
+    }
 }
 
 function Assert-Equal($actual, $expected) {
@@ -1664,6 +1669,21 @@ function Test-HardwareGeneralization {
     Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_15BF'; Name='Microsoft Basic Display Adapter' }) 'integrated'
     Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_9999'; Name='AMD Radeon 780M Graphics' }) 'integrated'
     Assert-Equal (Get-AmdRole @{ Id='PCI\VEN_1002&DEV_9999'; Name='AMD Radeon RX 7900 XTX' }) 'dedicated'
+
+    # -upgrade skips uninstalled apps without calling winget install.
+    $script:skippedUpgrade = @()
+    $script:wingetCalls = 0
+    function Test-App { $false }
+    function Test-AppUpdate { $false }
+    function Test-Winget { $true }
+    function Skip($msg) { $script:skippedUpgrade += $msg }
+    function Fail($msg) { throw "Unexpected fail: $msg" }
+    function winget { $script:wingetCalls++ }
+    $upgrade = $true
+    Install-App @{ Name='Discord'; Id='Discord.Discord' }
+    $upgrade = $false
+    Assert-Equal $script:wingetCalls 0
+    Assert-Equal ($script:skippedUpgrade -join ',') 'Discord (not installed)'
 }
 Test-HardwareGeneralization
 $script:LASTEXITCODE = 0  # Clear the simulated WinGet exit code.

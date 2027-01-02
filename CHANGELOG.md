@@ -1,5 +1,43 @@
 # PC setup scripts
 
+## v2.2.0
+
+### Modular Windows architecture and app upgrade mode
+
+- **Modular Windows codebase:** split `windows/windows-setup.ps1` into a lean
+  orchestrator plus six Windows PowerShell 5.1 modules under `windows/lib/`
+  (`options.ps1`, `catalog.ps1`, `hardware.ps1`, `updates.ps1`, `report.ps1`,
+  `install.ps1`), packaged inside `windows-setup-vX.Y.Z.zip`.
+- **Windows `-upgrade` mode:** added `-upgrade` (and Main Menu `U Update apps`)
+  to upgrade already-installed apps without installing missing apps or running
+  Windows Update/drivers.
+- **Interactive run confirmation:** pressing **R (Run)** inside the interactive
+  selection menu on both Linux and Windows now shows a short summary and asks
+  for confirmation (`Proceed with setup? [y/N]`) before starting setup.
+  Explicit CLI runs remain non-interactive.
+
+### Expanded Linux distribution support
+
+- **Arch Linux and EndeavourOS:** share the Arch/pacman backend with CachyOS,
+  checking `[multilib]` for 32-bit gaming, detecting `systemd-boot`, falling
+  back to Flathub for VS Code when no AUR helper is installed, and reporting
+  Arch Secure Boot EAC prerequisites cleanly without modifying boot entries.
+- **Linux Mint (22+, Ubuntu-based) and Pop!_OS (24.04+):** share the APT
+  backend with Ubuntu/Kubuntu, keeping Mint and Pop!_OS's native Flatpak
+  stores intact, supporting `system76-driver-nvidia` on Pop!_OS, declining
+  GRUB EAC edits on `kernelstub`-based Pop!_OS, and cleanly rejecting
+  Debian-based LMDE.
+- **Fedora Silverblue and Fedora Kinoite (Fedora Atomic):** share the
+  immutable `rpm-ostree` / Flathub / Homebrew backend with Bazzite, updating
+  via `rpm-ostree upgrade` + `flatpak update`, installing desktop/gaming apps
+  from Flathub, and supporting `rpm-ostree kargs` EAC v2 setup and rollback.
+
+### Upgrading
+
+- Extract v2.2.0 into a fresh folder, keeping `lib/` next to
+  `windows-setup.ps1` (Windows) and `lib/` + `distros/` next to
+  `linux-setup.sh` (Linux). Existing v2.x JSON profiles work unchanged.
+
 ## v2.1.0
 
 ### Hardware generalization and `--health` parity

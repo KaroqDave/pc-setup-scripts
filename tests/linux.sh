@@ -590,12 +590,14 @@ STUB
   plan --profile workstation --no-cursor --no-lutris --no-update
   cmp "$tmp/old-plan" "$tmp/plan"
 
-  # Run on an empty Apps menu must leave the selection open.
+  # Run on an empty Apps menu must leave the selection open; R -> n cancels cleanly.
   apps_screen="$(printf '5\nq\n' | bash "$RUN_SH" --menu)"
   discord_apps_idx="$(menu_idx "$apps_screen" discord)"
-  printf '5\nr\n%s\np\nq\n' "$discord_apps_idx" | bash "$RUN_SH" --menu > "$tmp/menu"
+  printf '5\nr\n%s\np\nr\nn\nq\n' "$discord_apps_idx" | bash "$RUN_SH" --menu > "$tmp/menu"
   grep -q 'Choose at least one app' "$tmp/menu"
   grep -q 'MISSING .*Discord' "$tmp/menu"
+  grep -q 'Ready to run setup:' "$tmp/menu"
+  grep -q 'Cancelled. Returning to selection menu.' "$tmp/menu"
   [[ ! -e $HOME/unexpected-sudo ]]
 
   # Isolate the profile manager from all other test exports.
@@ -998,4 +1000,43 @@ STUB
   cmp "$HOME/before" "$HOME/entries"
   [[ ! -e $state && ! -e $HOME/unexpected-sudo ]]
 done
+
+# 3. Verify additional supported Linux distributions (Arch, EndeavourOS,
+# Linux Mint, LMDE rejection, Pop!_OS, Fedora Silverblue and Fedora Kinoite).
+printf 'ID=arch\nPRETTY_NAME="Arch Linux"\n' > "$tmp/etc/os-release"
+bash "$RUN_SH" --preview --profile gaming > "$tmp/report"
+grep -q 'Arch Linux repositories' "$tmp/report"
+grep -q 'multilib repository enabled' "$tmp/report"
+if bash "$RUN_SH" --eac > "$tmp/report" 2>&1; then exit 1; fi
+grep -q 'not pre-signed for Secure Boot' "$tmp/report"
+
+printf 'ID=endeavouros\nPRETTY_NAME="EndeavourOS"\n' > "$tmp/etc/os-release"
+bash "$RUN_SH" --preview --profile minimal > "$tmp/report"
+grep -q 'EndeavourOS + Arch repositories' "$tmp/report"
+
+printf 'ID=linuxmint\nVERSION_ID="22.1"\nUBUNTU_CODENAME=noble\nPRETTY_NAME="Linux Mint 22.1"\n' > "$tmp/etc/os-release"
+bash "$RUN_SH" --preview --profile gaming --flatpak > "$tmp/report"
+grep -q 'Linux Mint 22.1' "$tmp/report"
+if grep -q 'KDE Discover Flatpak backend' "$tmp/report"; then exit 1; fi
+
+# LMDE (Debian-based Linux Mint without UBUNTU_CODENAME) must be rejected cleanly.
+printf 'ID=linuxmint\nVERSION_ID="6"\nPRETTY_NAME="LMDE 6 (faye)"\n' > "$tmp/etc/os-release"
+if bash "$RUN_SH" --check > "$tmp/report" 2>&1; then exit 1; fi
+grep -q 'LMDE' "$tmp/report"
+
+printf 'ID=pop\nVERSION_ID="24.04"\nPRETTY_NAME="Pop!_OS 24.04 LTS"\n' > "$tmp/etc/os-release"
+bash "$RUN_SH" --preview --profile gaming > "$tmp/report"
+grep -q 'Pop!_OS 24.04' "$tmp/report"
+if bash "$RUN_SH" --eac > "$tmp/report" 2>&1; then exit 1; fi
+grep -q 'kernelstub' "$tmp/report"
+
+for variant in silverblue kinoite; do
+  printf 'ID=fedora\nVARIANT_ID=%s\nPRETTY_NAME="Fedora Linux 44 (%s)"\n' "$variant" "$variant" > "$tmp/etc/os-release"
+  bash "$RUN_SH" --preview --profile gaming > "$tmp/report"
+  grep -q 'handled by Flathub (Flatpak)' "$tmp/report"
+  bash "$RUN_SH" --guide --profile gaming
+  [[ -f $tmp/setup/$variant-setup-guide.txt ]]
+  grep -qi "FEDORA ${variant^^}" "$tmp/setup/$variant-setup-guide.txt"
+done
+[[ ! -e $HOME/unexpected-sudo ]]
 echo 'Linux simulated setup, check, guide, menu and EAC v2 tests passed'

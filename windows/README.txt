@@ -16,7 +16,8 @@ Profiles and menu
   interactive menu (same layout and profiles as Linux setup):
     1 Recommended gaming   2 Choose profile   3 Customize   4 Drivers only
     5 Apps only            6 Check            7 Diagnostics 8 Guide
-    9 Resume               M Saved profiles   H Health      Q Exit
+    9 Resume               U Update apps      M Profiles    H Health
+    Q Exit
   Inside the selection screen, options are grouped into System & Drivers,
   Gaming, Browsers & Apps, Hardware & Tuning, and Development. Enter
   space-separated numbers to toggle items or groups. Press P to preview,
@@ -48,12 +49,15 @@ Profiles and menu
 
   -appsonly installs the gaming stack by default, or only the explicit app
   flags you specify (for example .\windows-setup.cmd -appsonly -firefox).
+  -upgrade updates only already-installed selected apps (implies -appsonly and
+  never installs missing apps; run alone to upgrade all installed catalog apps).
   -health checks hardware, all NVMe/SSD drives, GPU status (NVIDIA, AMD or
   Intel), display events and Windows Update history.
   -undotweaks restores gaming settings from backups\gaming-settings.json.
 
 Fresh Windows 11 setup
-1. Connect to the internet. Extract to a local folder and keep it there.
+1. Connect to the internet. Extract the complete ZIP (keeping lib\ next to
+   windows-setup.ps1) to a local folder and keep it there.
 2. Save your work. Double-click windows-setup.cmd for the menu, or run from
    PowerShell in that folder, for example:
      .\windows-setup.cmd -profile gaming -tweaks -firefox

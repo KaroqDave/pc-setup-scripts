@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Linux PC setup (Fedora 44/45+, Bazzite, CachyOS, Ubuntu/Kubuntu 24.04 LTS+)
+# Linux PC setup (Fedora, Silverblue/Kinoite, Bazzite, CachyOS, Arch,
+# EndeavourOS, Ubuntu/Kubuntu 24.04+, Linux Mint 22+, Pop!_OS 24.04+)
 # Detects the running distribution from /etc/os-release and sets up:
 #   the graphics stack for the card it finds (NVIDIA: driver, CUDA/OpenCL and
 #   VA-API; AMD: firmware, Mesa and RADV Vulkan; Intel: Mesa and ANV Vulkan),
@@ -61,7 +62,9 @@ if [[ ${1:-} == --help ]]; then
   sed -n '2,/^set -euo pipefail/{ /^#/s/^# *//p; }' "$SCRIPT_PATH"
   cat <<'HELP'
 
-Supported distributions: Fedora, Bazzite, CachyOS and Ubuntu/Kubuntu (24.04 LTS+).
+Supported distributions: Fedora (Workstation/KDE/Silverblue/Kinoite), Bazzite,
+CachyOS, Arch Linux, EndeavourOS, Ubuntu/Kubuntu (24.04+), Linux Mint (22+)
+and Pop!_OS (24.04+).
 Running with no arguments opens the interactive menu.
 Minimal selects updates and drivers. Gaming (default for --check/--guide) adds
 codecs, gaming GPU dependencies, Steam, Lutris and ProtonPlus. Developer adds
@@ -93,15 +96,26 @@ OS_VARIANT_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${VARIANT_ID:-}" 
 OS_NAME="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-${NAME:-}}" || true)"
 # shellcheck source=/dev/null
 OS_VERSION_ID="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_ID:-}" || true)"
+# shellcheck source=/dev/null
+OS_UBUNTU_CODENAME="$(. /etc/os-release 2>/dev/null && printf '%s' "${UBUNTU_CODENAME:-}" || true)"
 OS_NAME="${OS_NAME:-a system without /etc/os-release}"
 
 if [[ $OS_ID == bazzite || $OS_VARIANT_ID == bazzite* ]] ||
    [[ -r /usr/share/ublue-os/image-info.json && "$(cat /usr/share/ublue-os/image-info.json 2>/dev/null || true)" == *'"image-name":"bazzite'* ]]; then
   OS_ID=bazzite
+elif [[ $OS_ID == fedora && ( $OS_VARIANT_ID == silverblue || $OS_VARIANT_ID == kinoite || -e /run/ostree-booted ) ]]; then
+  case "$OS_VARIANT_ID" in
+    silverblue|kinoite) OS_ID="$OS_VARIANT_ID" ;;
+    *) OS_ID=fedora-atomic ;;
+  esac
 fi
 
 case "$OS_ID" in
-  bazzite)
+  bazzite|silverblue|kinoite|fedora-atomic)
+    if [[ $OS_ID != bazzite ]] && { ! command -v rpm-ostree >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; }; then
+      echo "$OS_NAME detected, but rpm-ostree and rpm are required." >&2
+      exit 1
+    fi
     if [[ ! -r $SETUP_DIR/lib/common.sh || ! -r $SETUP_DIR/distros/bazzite.sh ]]; then
       echo "Missing lib/common.sh or distros/bazzite.sh next to linux-setup.sh." >&2
       echo "Extract the complete linux-setup archive and keep its folder structure intact." >&2
@@ -127,9 +141,9 @@ case "$OS_ID" in
     # shellcheck source=distros/fedora.sh
     source "$SETUP_DIR/distros/fedora.sh"
     ;;
-  cachyos)
+  cachyos|arch|endeavouros)
     if ! command -v pacman >/dev/null 2>&1; then
-      echo "CachyOS detected, but pacman is required." >&2
+      echo "$OS_NAME detected, but pacman is required." >&2
       exit 1
     fi
     if [[ ! -r $SETUP_DIR/lib/common.sh || ! -r $SETUP_DIR/distros/cachyos.sh ]]; then
@@ -142,15 +156,32 @@ case "$OS_ID" in
     # shellcheck source=distros/cachyos.sh
     source "$SETUP_DIR/distros/cachyos.sh"
     ;;
-  ubuntu)
+  ubuntu|linuxmint|pop)
     if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then
-      echo "Ubuntu detected, but apt-get and dpkg-query are required." >&2
+      echo "$OS_NAME detected, but apt-get and dpkg-query are required." >&2
       exit 1
     fi
-    if [[ ! $OS_VERSION_ID =~ ^([0-9]+)\.([0-9]+)(\.[0-9]+)?$ ]] || (( 10#${BASH_REMATCH[1]} < 24 )); then
-      echo "Ubuntu/Kubuntu 24.04 LTS or newer is required (found: $OS_NAME)." >&2
-      exit 1
-    fi
+    case "$OS_ID" in
+      ubuntu)
+        if [[ ! $OS_VERSION_ID =~ ^([0-9]+)\.([0-9]+)(\.[0-9]+)?$ ]] || (( 10#${BASH_REMATCH[1]} < 24 )); then
+          echo "Ubuntu/Kubuntu 24.04 LTS or newer is required (found: $OS_NAME)." >&2
+          exit 1
+        fi ;;
+      linuxmint)
+        if [[ -z $OS_UBUNTU_CODENAME ]]; then
+          echo "Ubuntu-based Linux Mint 22+ is required; LMDE (Debian edition) is not supported." >&2
+          exit 1
+        fi
+        if [[ ! $OS_VERSION_ID =~ ^([0-9]+)(\.[0-9]+)?$ ]] || (( 10#${BASH_REMATCH[1]} < 22 )); then
+          echo "Linux Mint 22 or newer is required (found: $OS_NAME)." >&2
+          exit 1
+        fi ;;
+      pop)
+        if [[ ! $OS_VERSION_ID =~ ^([0-9]+)\.([0-9]+)(\.[0-9]+)?$ ]] || (( 10#${BASH_REMATCH[1]} < 24 )); then
+          echo "Pop!_OS 24.04 or newer is required (found: $OS_NAME)." >&2
+          exit 1
+        fi ;;
+    esac
     if [[ ! -r $SETUP_DIR/lib/common.sh || ! -r $SETUP_DIR/distros/ubuntu.sh ]]; then
       echo "Missing lib/common.sh or distros/ubuntu.sh next to linux-setup.sh." >&2
       echo "Extract the complete linux-setup archive and keep its folder structure intact." >&2
@@ -163,7 +194,7 @@ case "$OS_ID" in
     ;;
   *)
     echo "Unsupported Linux distribution: $OS_NAME (ID=${OS_ID:-unknown})." >&2
-    echo "Supported distributions: Fedora, Bazzite, CachyOS and Ubuntu/Kubuntu (24.04 LTS+)." >&2
+    echo "Supported: Fedora, Silverblue/Kinoite, Bazzite, CachyOS, Arch, EndeavourOS, Ubuntu/Kubuntu, Linux Mint (22+) and Pop!_OS (24.04+)." >&2
     echo "On Windows use windows/windows-setup.cmd." >&2
     exit 1
     ;;

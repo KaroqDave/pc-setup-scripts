@@ -190,7 +190,14 @@ selection_menu() {
       d|D) bash "$SCRIPT_PATH" --diagnostics "${args[@]}" || echo "Could not collect diagnostics." ;;
       s|S) read -r -p 'New filename (e.g. my-pc.json): ' file || exit 0
            bash "$SCRIPT_PATH" --export-config "$file" "${args[@]}" || echo "Could not save." ;;
-      r|R) exec bash "$SCRIPT_PATH" "${args[@]}" ;;
+      r|R)
+        echo
+        echo "Ready to run setup: ${args[*]}"
+        if ! read -r -p 'Proceed with setup? [y/N] ' choice || [[ $choice != [yY] ]]; then
+          echo 'Cancelled. Returning to selection menu.'
+          continue
+        fi
+        exec bash "$SCRIPT_PATH" "${args[@]}" ;;
       b|B) exec bash "$SCRIPT_PATH" --menu ;;
       q|Q) exit 0 ;;
       *)
@@ -903,7 +910,7 @@ Profiles and maintenance
 PROFILE_HELP
     printf 'Check the system:   bash%s\n' "$VERIFY"
     echo 'NVIDIA module versions must match the installed driver before reboot.'
-    if [[ $OS_ID == fedora || $OS_ID == bazzite || $OS_ID == ubuntu ]]; then
+    if [[ $OS_ID == fedora || $OS_ID == bazzite || $OS_ID == silverblue || $OS_ID == kinoite || $OS_ID == fedora-atomic || $OS_ID == ubuntu || $OS_ID == linuxmint ]]; then
       echo 'EAC undo keeps its record if verification fails.'
     fi
     echo 'Diagnostics omit boot command lines. Review the archive before sharing.'

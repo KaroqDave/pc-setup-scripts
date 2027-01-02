@@ -1,10 +1,10 @@
-LINUX SETUP (FEDORA, BAZZITE, CACHYOS, UBUNTU AND KUBUNTU)
+LINUX SETUP (FEDORA, ATOMIC, BAZZITE, CACHYOS, ARCH, UBUNTU, MINT, POP!_OS)
 
 Supported distributions
-  - Fedora 44/45+ (dnf and rpm)
-  - Bazzite (Fedora Atomic / Universal Blue immutable image)
-  - CachyOS (Arch-based, pacman and paru)
-  - Ubuntu and Kubuntu 24.04 LTS, 26.04 LTS, 26.10 and newer (apt and dpkg)
+  - Fedora 44/45+ Workstation / KDE (dnf and rpm)
+  - Bazzite and Fedora Atomic: Silverblue / Kinoite (rpm-ostree + Flatpak/brew)
+  - CachyOS, Arch Linux and EndeavourOS (pacman, paru/yay)
+  - Ubuntu/Kubuntu (24.04+), Linux Mint (22+, Ubuntu-based) and Pop!_OS (24.04+)
 
 Keep lib/ and distros/ next to linux-setup.sh in the same folder. The script
 detects the running distribution from /etc/os-release and loads the matching
@@ -58,20 +58,19 @@ What each distribution backend sets up
            Boot is on) or AMD/Intel Mesa + full-codec VA-API, 32-bit gaming
            libs, Steam, Lutris, ProtonPlus, optional Flatpak and grubby EAC v2.
   Bazzite  Immutable image: skips GPU drivers, 32-bit gaming libs, codecs and
-           pre-installed Steam/Lutris/ProtonPlus; updates via ujust/rpm-ostree
-           + Flatpak; installs missing apps from Flathub and CLI dev tools via
-           Homebrew (brew) without rpm-ostree layering.
-  CachyOS  Keeps CachyOS kernel, zram and settings intact. Verifies NVIDIA
-           modules for every installed kernel or AMD/Intel Mesa, adds amd-ucode,
-           checks/installs missing 32-bit gaming libs, Steam, Lutris and
-           ProtonPlus, and uses CachyOS repos first with AUR fallback via paru.
-  Ubuntu   Enables universe, multiverse and i386 multiarch (for gaming), uses
-           Canonical pre-signed linux-modules-nvidia-* packages with desktop
-           open drivers for NVIDIA (avoiding local DKMS/MOK where supported) or
-           Mesa RADV/ANV for AMD/Intel, installs CPU microcode, native
-           Steam/Lutris + ProtonPlus, official APT repos for VS Code, Cursor
-           and Mozilla Firefox (avoiding Snap browser stubs), and --flatpak
-           adds Flatpak + Flathub + Discover/GNOME Software integration.
+  / Atomic pre-installed Steam/Lutris on Bazzite; updates via ujust or
+           rpm-ostree + Flatpak; installs desktop apps from Flathub and CLI
+           dev tools via Homebrew (brew) without rpm-ostree layering.
+  Arch     CachyOS, Arch Linux and EndeavourOS: keeps kernel and settings
+  family   intact, checks [multilib] on Arch/EndeavourOS, verifies NVIDIA
+           modules for every installed kernel or AMD/Intel Mesa, installs CPU
+           microcode, gaming libs, Steam, Lutris, ProtonPlus, and uses repo
+           packages first with paru/yay AUR (or Flathub fallback for VS Code).
+  Ubuntu   Ubuntu/Kubuntu, Linux Mint 22+ and Pop!_OS 24.04+: enables universe,
+  family   multiverse (Ubuntu) and i386 multiarch, uses Canonical pre-signed
+           linux-modules-nvidia-* (or system76-driver-nvidia on Pop!_OS) or
+           Mesa RADV/ANV, installs CPU microcode, native Steam/Lutris +
+           ProtonPlus, avoids Snap browser stubs, and adds Flatpak + Flathub.
 
 What setup intentionally leaves alone
   Network, firewall, memory, audio, Btrfs snapshots, GameMode/X3D configs and

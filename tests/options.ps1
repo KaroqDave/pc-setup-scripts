@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 $null = [IO.Directory]::CreateDirectory($root)
 $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../windows/windows-setup.ps1'))
+$libSourceDir = Join-Path $PSScriptRoot '../windows/lib'
+Copy-Item -LiteralPath $libSourceDir -Destination (Join-Path $root 'lib') -Recurse
 $testScript = Join-Path $root 'setup.ps1'
 function Expect($condition, $why) { if (-not $condition) { throw $why } }
 function Reject([scriptblock]$action) {
@@ -55,6 +57,9 @@ try {
     $apps = (& $testScript -preview -appsonly -discord -obs -vlc 6>&1 | Out-String)
     Expect ($apps -match 'INSTALL +Discord' -and $apps -match 'INSTALL +OBS Studio' -and $apps -match 'UPDATE +VLC') $apps
     Expect ($apps -notmatch 'Steam|Battle.net|Afterburner|Installing') 'Unexpected apps'
+    $upg = (& $testScript -preview -upgrade 6>&1 | Out-String)
+    Expect ($upg -match 'UPDATE +VLC' -and $upg -match 'skipped by -upgrade' -and $upg -notmatch 'INSTALL +(Steam|Discord|OBS Studio)') $upg
+    Reject { & $testScript -preview -upgrade -driversonly }
     $result = (& $testScript -preview -profile gaming -armoury -lghub -hwinfo -magician -firefox -tweaks 6>&1 | Out-String)
     foreach ($label in 'Steam','Visual C\+\+','Logitech G HUB','Samsung Magician','Firefox','HWiNFO','Armoury Crate','offline','CHANGE +Mouse') {
         Expect ($result -match $label) "Missing $label in $result"
@@ -77,8 +82,10 @@ try {
         & $testScript -menu 6>&1 | Out-String
     }
     $start = MenuRun @('5','q')
-    $menuEdge = MenuRun @('9','z','2','invalid','4','2','p','q')
-    Expect ($menuEdge -match 'No interrupted setup found' -and $menuEdge -match 'Choose a listed option' -and $menuEdge -match 'Unknown profile' -and $menuEdge -match 'No graphics card found') $menuEdge
+    $menuEdge = MenuRun @('9','z','2','invalid','4','2','p','r','n','q')
+    Expect ($menuEdge -match 'No interrupted setup found' -and $menuEdge -match 'Choose a listed option' -and $menuEdge -match 'Unknown profile' -and $menuEdge -match 'No graphics card found' -and $menuEdge -match 'Proceed with setup\?' -and $menuEdge -match 'Cancelled\. Returning to selection menu') $menuEdge
+    $upgMenu = MenuRun @('u','p','q')
+    Expect ($upgMenu -match 'UPDATE +VLC' -and $upgMenu -notmatch 'INSTALL +Steam') $upgMenu
     $allIndex = MenuChoice $start 'all'
     $allMenu = MenuRun @('5',$allIndex,'p','q')
     foreach ($key in 'dev','gaming','riot','other','tuning','buildtools','codex','nodejs') {
@@ -109,7 +116,7 @@ try {
     $menu = (& $testScript -menu 6>&1 | Out-String)
     Expect ($menu -match 'Preview of setup .*?-gaming' -and -not $answers.Count) 'Menu did not preview gaming'
     Expect ($menu -match 'INSTALL +Steam' -and $menu -notmatch 'INSTALL +(Battle.net|Epic Games|7-Zip)') 'Menu gaming included bloat'
-    Expect (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 1) 'Preview created files'
+    Expect (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 2) 'Preview created files'
     # Load a real 1.8 export, preserve its exclusions and override one child.
     Copy-Item (Join-Path $PSScriptRoot 'fixtures/windows-v1.8.0.json') (Join-Path $root 'old.json')
     $old = (& $testScript -preview -config old.json 6>&1 | Out-String)
@@ -260,10 +267,14 @@ function Get-AsusStatus { @{Status='ok'; Have='1.0'; Package=@{Category='LAN'; S
     $verified = (& $testScript -check -boardonly 6>&1 | Out-String)
     Expect ($LASTEXITCODE -eq 0 -and $verified -match 'OK +ASUS LAN') $verified
 
-    $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
-    foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
-        if ($fn.Name -in 'Get-GamingSettings','Invoke-GamingSettings','Confirm-RadeonBranch','Get-AsusStatus','Get-AsusPending') {
-            . ([scriptblock]::Create($fn.Extent.Text))
+    $astFiles = @((Resolve-Path (Join-Path $PSScriptRoot '../windows/windows-setup.ps1')).Path) +
+        @(Get-ChildItem (Join-Path $PSScriptRoot '../windows/lib/*.ps1') | Sort-Object Name | ForEach-Object { $_.FullName })
+    foreach ($af in $astFiles) {
+        $ast = [Management.Automation.Language.Parser]::ParseFile($af,[ref]$null,[ref]$null)
+        foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
+            if ($fn.Name -in 'Get-GamingSettings','Invoke-GamingSettings','Confirm-RadeonBranch','Get-AsusStatus','Get-AsusPending') {
+                . ([scriptblock]::Create($fn.Extent.Text))
+            }
         }
     }
     function Get-AsusPackages {

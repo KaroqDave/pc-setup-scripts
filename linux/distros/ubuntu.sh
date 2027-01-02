@@ -1,8 +1,14 @@
 # shellcheck shell=bash
-# Ubuntu and Kubuntu (24.04 LTS, 26.04 LTS, 26.10+) backend sourced after lib/common.sh.
+# Ubuntu, Kubuntu (24.04+), Linux Mint (22+) and Pop!_OS (24.04+) backend.
 
 APT_REFRESHED=false
-distro_title() { echo UBUNTU; }
+distro_title() {
+  case "$OS_ID" in
+    linuxmint) echo "LINUX MINT" ;;
+    pop)       echo "POP!_OS" ;;
+    *)         echo UBUNTU ;;
+  esac
+}
 
 pkg_ok() {
   local p
@@ -247,6 +253,7 @@ ubuntu_flatpak_gui_pkgs() {
 
 distro_flatpak_desktop_ok() {
   local p
+  if [[ $OS_ID == linuxmint || $OS_ID == pop ]]; then return 0; fi
   while IFS= read -r p; do
     [[ -n $p ]] || continue
     pkg_ok "$p" || return 1
@@ -255,6 +262,7 @@ distro_flatpak_desktop_ok() {
 
 distro_flatpak_desktop_integration() {
   local -a pkgs=()
+  if [[ $OS_ID == linuxmint || $OS_ID == pop ]]; then return 0; fi
   if { pkg_ok plasma-discover && ! pkg_ok plasma-discover-backend-flatpak; } ||
      { pkg_ok gnome-software && ! pkg_ok gnome-software-plugin-flatpak; }; then
     ensure_apt_lists
@@ -264,6 +272,7 @@ distro_flatpak_desktop_integration() {
 }
 
 distro_report_flatpak_extra() {
+  if [[ $OS_ID == linuxmint || $OS_ID == pop ]]; then return 0; fi
   if pkg_ok plasma-discover && pkg_avail plasma-discover-backend-flatpak; then
     item "KDE Discover Flatpak backend" pkg_ok plasma-discover-backend-flatpak
   fi
@@ -272,8 +281,8 @@ distro_report_flatpak_extra() {
   fi
 }
 
-# Ubuntu EAC v2 (guard-railed GRUB drop-in + Canonical pre-signed NVIDIA) --
-EAC_STATE="${SETUP_DIR:-.}/ubuntu-eac-args.txt"
+# Ubuntu / Linux Mint EAC v2 (guard-railed GRUB drop-in + Canonical NVIDIA)
+EAC_STATE="${SETUP_DIR:-.}/${OS_ID:-ubuntu}-eac-args.txt"
 UBUNTU_EAC_CFG=/etc/default/grub.d/90-pc-setup-eac.cfg
 
 ubuntu_intel_va_ok() {
@@ -419,9 +428,12 @@ eac_prereqs() {
 
 eac_check() {
   reset_counts
-  group "Easy Anti-Cheat Linux v2 (Ubuntu/Kubuntu current boot)"
+  group "Easy Anti-Cheat Linux v2 ($(distro_title) current boot)"
   eac_prereqs
   eac_runtime_verify
+  if [[ $OS_ID == pop ]]; then
+    note "Pop!_OS uses systemd-boot (kernelstub) and a System76 kernel rather than GRUB."
+  fi
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
@@ -439,6 +451,11 @@ ubuntu_grub_cmdline() {
 eac_change() {
   local cmdline grub_args lsm_cur lsm_arg="" answer expected_hash actual_hash
   local -a add_args=()
+  if [[ $OS_ID == pop ]]; then
+    echo "Automatic GRUB EAC setup is not used on Pop!_OS (Pop!_OS uses kernelstub/systemd-boot" >&2
+    echo "and a System76 kernel). Run --check --eac and review Epic's Linux v2 guide." >&2
+    exit 1
+  fi
   if ! have update-grub || [[ ! -f /etc/default/grub ]]; then
     echo "Ubuntu EAC configuration requires a standard GRUB installation with update-grub." >&2
     exit 1
@@ -839,18 +856,22 @@ install_ubuntu_nvidia_driver() {
   local -a install_pkgs=()
   step "Checking the NVIDIA driver"
   if [[ -z "$(nv_installed_version)" ]]; then
-    need_pkgs ubuntu-drivers-common
     ensure_apt_lists
-    if ubuntu_select_nvidia_packages; then
-      install_pkgs=("$UBUNTU_NV_DRIVER_PKG")
-      if [[ -n $UBUNTU_NV_MOD_PKG ]] && pkg_avail "$UBUNTU_NV_MOD_PKG"; then
-        # Explicitly include Canonical's pre-signed linux-modules-nvidia-* package
-        # so APT does not fall back to locally compiled DKMS + MOK signing.
-        install_pkgs+=("$UBUNTU_NV_MOD_PKG")
-      fi
-      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${install_pkgs[@]}"
+    if [[ $OS_ID == pop ]] && pkg_avail system76-driver-nvidia; then
+      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y system76-driver-nvidia
     else
-      sudo DEBIAN_FRONTEND=noninteractive ubuntu-drivers install || mark_manual
+      need_pkgs ubuntu-drivers-common
+      if ubuntu_select_nvidia_packages; then
+        install_pkgs=("$UBUNTU_NV_DRIVER_PKG")
+        if [[ -n $UBUNTU_NV_MOD_PKG ]] && pkg_avail "$UBUNTU_NV_MOD_PKG"; then
+          # Explicitly include Canonical's pre-signed linux-modules-nvidia-* package
+          # so APT does not fall back to locally compiled DKMS + MOK signing.
+          install_pkgs+=("$UBUNTU_NV_MOD_PKG")
+        fi
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${install_pkgs[@]}"
+      else
+        sudo DEBIAN_FRONTEND=noninteractive ubuntu-drivers install || mark_manual
+      fi
     fi
   else
     skip "NVIDIA driver ($(nv_installed_version))"
@@ -888,7 +909,7 @@ install_ubuntu_nvidia_driver() {
 
 distro_install_repos_and_gpu() {
   local refreshed_needed=false
-  if ! ubuntu_component_enabled universe || ! ubuntu_component_enabled multiverse; then
+  if [[ $OS_ID == ubuntu ]] && { ! ubuntu_component_enabled universe || ! ubuntu_component_enabled multiverse; }; then
     step "Enabling Ubuntu universe and multiverse repositories"
     need_pkgs software-properties-common
     if ! ubuntu_component_enabled universe; then
@@ -900,7 +921,7 @@ distro_install_repos_and_gpu() {
       refreshed_needed=true
     fi
   else
-    skip "Ubuntu universe and multiverse repositories"
+    skip "APT repositories ($(distro_title))"
   fi
 
   if $GAMING_DEPS; then
