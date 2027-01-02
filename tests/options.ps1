@@ -83,7 +83,7 @@ try {
     }
     $start = MenuRun @('5','q')
     $menuEdge = MenuRun @('9','z','2','invalid','4','2','p','r','n','q')
-    Expect ($menuEdge -match 'No interrupted setup found' -and $menuEdge -match 'Choose a listed option' -and $menuEdge -match 'Unknown profile' -and $menuEdge -match 'No graphics card found' -and $menuEdge -match 'Proceed with setup\?' -and $menuEdge -match 'Cancelled\. Returning to selection menu') $menuEdge
+    Expect ($menuEdge -match 'No interrupted setup found' -and $menuEdge -match 'Choose a listed option' -and $menuEdge -match 'Unknown profile' -and $menuEdge -match 'No graphics card found' -and $menuEdge -match 'Ready to run setup: -gpuonly' -and $menuEdge -match 'Cancelled\. Returning to selection menu') $menuEdge
     $upgMenu = MenuRun @('u','p','q')
     Expect ($upgMenu -match 'UPDATE +VLC' -and $upgMenu -notmatch 'INSTALL +Steam') $upgMenu
     $allIndex = MenuChoice $start 'all'
