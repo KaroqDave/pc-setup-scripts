@@ -76,15 +76,16 @@ What setup intentionally leaves alone
   Network, firewall, memory, audio, Btrfs snapshots, GameMode/X3D configs and
   controller defaults are left untouched so the system stays clean.
 
-Easy Anti-Cheat Linux v2 (opt-in, separate commands)
-  bash linux-setup.sh --check --eac  (all distros; runs ujust check-anticheat
-                                      on Bazzite and checks eac-setup/kernel
-                                      on CachyOS)
-  bash linux-setup.sh --eac          (Fedora: grubby per-entry; Bazzite:
-                                      rpm-ostree kargs; CachyOS: eac-setup +
-                                      linux-cachyos-eac; Ubuntu: GRUB drop-in)
-  bash linux-setup.sh --undo-eac     (Fedora, Bazzite, Ubuntu: verified rollback
-                                      using <distro>-eac-args.txt)
+Easy Anti-Cheat Linux v2 (opt-in, separate commands or Menu > E)
+  bash linux-setup.sh --check --eac  (all distros: hardware, taint/MOK, TPM
+                                      log, Steam EAC runtime, ujust/sbctl)
+  bash linux-setup.sh --eac          (Fedora: grubby per-entry; Atomic:
+                                      rpm-ostree kargs; CachyOS: eac-setup;
+                                      Ubuntu/Mint: global or dedicated entry)
+  bash linux-setup.sh --eac-boot     (one-shot cold reboot into dedicated EAC
+                                      entry on CachyOS or Ubuntu/Mint)
+  bash linux-setup.sh --undo-eac     (Fedora, Atomic, Ubuntu/Mint: verified
+                                      rollback using <distro>-eac-args.txt)
 
 Verification, health and diagnostics
   --check        Inspect system against your selections without changes

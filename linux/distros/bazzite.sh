@@ -133,15 +133,16 @@ distro_report_flatpak_extra() { :; }
 EAC_STATE="${SETUP_DIR:-.}/${OS_ID:-bazzite}-eac-args.txt"
 
 eac_prereqs() {
-  local taint
+  local nv_signer=""
   item "Secure Boot enabled" eac_secure_boot_ok
   item "TPM 2.0 (AMD fTPM or Intel PTT)" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU (AMD-Vi or VT-d)" compgen -G '/sys/class/iommu/*'
-  taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
-  if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
-    pass "No unsigned module taint"
-  else
-    absent "Cannot rule out unsigned modules. Check drivers before lockdown."
+  eac_audit_taint_and_mok
+  if ! is_bazzite && [[ $GPU == nvidia && $MODE == check ]]; then
+    nv_signer="$(modinfo -k "$(uname -r)" -F signer nvidia 2>/dev/null || true)"
+    if [[ -z $nv_signer || $nv_signer != *Fedora* ]]; then
+      row INFO "NVIDIA module signer (${nv_signer:-unsigned}): local akmods MOK keys can be rejected by Epic EAC v2."
+    fi
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
     item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
@@ -154,10 +155,17 @@ eac_prereqs() {
 }
 
 eac_check() {
+  local staged=""
   reset_counts
   group "Easy Anti-Cheat Linux v2 ($(distro_title) current boot)"
   eac_prereqs
-  eac_runtime_verify
+  if have rpm-ostree; then
+    staged="$(rpm-ostree kargs 2>/dev/null || true)"
+  fi
+  eac_runtime_verify "$staged"
+  if (( N_REBOOT > 0 )); then
+    note "EAC kargs are staged in the pending rpm-ostree deployment. Reboot, then re-run --check --eac."
+  fi
   if is_bazzite && have ujust; then
     group "Bazzite ujust check-anticheat"
     ujust check-anticheat || true
@@ -168,6 +176,12 @@ eac_check() {
   fi
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
+}
+
+eac_boot() {
+  echo "$(distro_title) applies EAC kargs to the immutable rpm-ostree deployment."
+  echo "Simply reboot normally and verify with: bash linux-setup.sh --check --eac"
+  return 0
 }
 
 eac_change() {
@@ -264,7 +278,9 @@ eac_change() {
 }
 
 distro_handle_eac() {
-  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
+  if [[ $MODE == check ]]; then eac_check
+  elif [[ $EAC == boot ]]; then eac_boot
+  else eac_change; fi
 }
 
 # Bazzite report hooks -----------------------------------------------------

@@ -469,15 +469,79 @@ eac_options() {
   done
 }
 
+eac_audit_taint_and_mok() {
+  local taint mod_dir mod_taint moks=""
+  local -a oot_mods=()
+  taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
+  if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
+    pass "No unsigned module taint"
+  else
+    absent "Cannot rule out unsigned modules. Check drivers before lockdown."
+  fi
+  if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 4096) != 0 )); then
+    for mod_dir in /sys/module/*; do
+      [[ -r $mod_dir/taint ]] || continue
+      mod_taint="$(<"$mod_dir/taint")"
+      if [[ $mod_taint == *O* ]]; then oot_mods+=("${mod_dir##*/}"); fi
+    done
+    row INFO "Out-of-tree kernel module(s) loaded (${oot_mods[*]:-unknown}). Epic requires trusted distribution signatures."
+  fi
+  if have mokutil; then
+    moks="$(LC_ALL=C mokutil --list-enrolled 2>/dev/null || true)"
+    if grep -qiE 'akmods|dkms|module secure boot' <<< "$moks"; then
+      row INFO "Local MOK key enrolled (akmods/DKMS). Epic may reject locally signed modules."
+    fi
+  fi
+}
+
+eac_check_tpm_log() {
+  local tpm_log=/sys/kernel/security/tpm0/binary_bios_measurements
+  if [[ -r $tpm_log && -s $tpm_log ]]; then
+    pass "TPM 2.0 measured boot event log present"
+  elif [[ -r $tpm_log ]]; then
+    absent "TPM 2.0 measured boot event log is empty"
+  else
+    row INFO "TPM 2.0 measured boot log unreadable without root (verify: sudo test -s $tpm_log)"
+  fi
+}
+
+eac_check_steam_runtime() {
+  local p
+  for p in \
+    "$HOME/.local/share/Steam/steamapps/appmanifest_1826330.acf" \
+    "$HOME/.steam/steam/steamapps/appmanifest_1826330.acf" \
+    "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/appmanifest_1826330.acf" \
+    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/appmanifest_1826330.acf"; do
+    if [[ -f $p ]]; then
+      pass "Proton EasyAntiCheat Runtime (Steam AppID 1826330) installed"
+      return 0
+    fi
+  done
+  row INFO "Proton EasyAntiCheat Runtime (Steam AppID 1826330) not found in default Steam library"
+}
+
 eac_runtime_verify() {
-  local arg cmdline lockdown=/sys/kernel/security/lockdown
+  local staged_kargs="${1:-}" arg cmdline lockdown=/sys/kernel/security/lockdown
   local sig=/sys/module/module/parameters/sig_enforce
-  local -a types=(/sys/kernel/iommu_groups/*/type)
+  local -a types=(/sys/kernel/iommu_groups/*/type) staged_missing=()
+  if [[ -n $staged_kargs ]] && eac_options "$staged_kargs" 2>/dev/null; then
+    staged_missing=("${EAC_MISSING[@]}")
+  else
+    staged_kargs=""
+  fi
   if ! cmdline="$(cat /proc/cmdline)" || ! eac_options "$cmdline"; then
     absent "Review conflicting options in /proc/cmdline"
   else
     for arg in "${EAC_ARGS[@]}"; do
-      if [[ " ${EAC_MISSING[*]} " == *" $arg "* ]]; then absent "$arg"; else pass "$arg"; fi
+      if [[ " ${EAC_MISSING[*]} " == *" $arg "* ]]; then
+        if [[ -n $staged_kargs && " ${staged_missing[*]} " != *" $arg "* ]]; then
+          wait_reboot "$arg (staged in pending deployment; reboot to activate)"
+        else
+          absent "$arg"
+        fi
+      else
+        pass "$arg"
+      fi
     done
   fi
   item "kexec disabled" grep -qx 1 /proc/sys/kernel/kexec_load_disabled
@@ -496,6 +560,8 @@ eac_runtime_verify() {
   else
     unverified "Cannot read IOMMU group types"
   fi
+  eac_check_tpm_log
+  eac_check_steam_runtime
 }
 
 enable_nvidia_power_services() {
@@ -1175,14 +1241,16 @@ eac_menu() {
 Anti-Cheat (EAC v2)
   1 Check readiness       Verify UEFI, Secure Boot, TPM 2.0, IOMMU and boot args
   2 Enable EAC v2         Configure EAC v2 for this distribution
-  3 Undo EAC v2           Remove recorded EAC v2 boot changes
+  3 Reboot into EAC       One-shot reboot into dedicated EAC boot entry
+  4 Undo EAC v2           Remove recorded EAC v2 boot changes
   B Back
 EACMENU
     read -r -p 'Choose: ' eac_choice || exit 0
     case $eac_choice in
       1) exec bash "$SCRIPT_PATH" --check --eac ;;
       2) exec bash "$SCRIPT_PATH" --eac ;;
-      3) exec bash "$SCRIPT_PATH" --undo-eac ;;
+      3) exec bash "$SCRIPT_PATH" --eac-boot ;;
+      4) exec bash "$SCRIPT_PATH" --undo-eac ;;
       b|B) return 0 ;;
       *) echo "Choose a listed option." ;;
     esac
@@ -1328,6 +1396,7 @@ MAINMENU
       --no-dev) NO_DEV=true ;;
       --no-gaming) NO_GAMING=true ;;
       --eac) EAC=enable ;;
+      --eac-boot) EAC=boot ;;
       --undo-eac) EAC=undo ;;
       --flatpak) FLATPAK=true ;;
       --no-flatpak) FLATPAK=false ;;

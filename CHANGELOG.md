@@ -1,5 +1,49 @@
 # PC setup scripts
 
+## v2.2.7
+
+### Deep EAC Linux v2 attestation, Ubuntu/Mint entry choice and `--eac-boot`
+
+- **Deeper `--check --eac` diagnostics across all Linux distros:**
+  - Audits out-of-tree kernel module taint (`taint & 4096`) listing offending
+    modules from `/sys/module/*/taint`, checks enrolled local `akmods`/DKMS MOK
+    keys, and flags locally signed NVIDIA `akmods` modules on Fedora and Fedora
+    Atomic instead of silently passing.
+  - Verifies the TPM 2.0 measured boot event log
+    (`/sys/kernel/security/tpm0/binary_bios_measurements`) when readable and
+    checks for the Steam Proton EasyAntiCheat Runtime (AppID `1826330`) in
+    native and Flatpak Steam libraries.
+- **Ubuntu, Kubuntu and Linux Mint EAC boot mode choice + `--eac-boot`:**
+  - `--eac` now lets you choose **1 Global (default)** (standard GRUB drop-in,
+    no extra boot entry) or **2 Dedicated `[EAC v2]` GRUB boot entry**
+    (`/etc/grub.d/42_pc_setup_eac` + `/etc/default/grub.d/90-pc-setup-eac-saved.cfg`),
+    with `CONFIG_BPF_LSM=y` verification before adding `bpf` to `lsm=` and
+    SHA-256-verified `--undo-eac` rollback for both modes.
+  - Added `--eac-boot` and **Menu > E > 3 (Reboot into EAC)** for a clean
+    one-shot cold reboot into a dedicated EAC boot entry (`sudo eac-setup boot`
+    on CachyOS / Arch+CachyOS repos, or `sudo grub-reboot pc-setup-eac` +
+    `systemctl reboot` on Ubuntu/Mint dedicated entry mode) so UEFI Secure Boot
+    and TPM 2.0 measured boot checks stay intact.
+- **Fedora kernel-update top-up:** re-running `--eac` after a Fedora kernel
+  update now validates existing `fedora-eac-args.txt` records and appends EAC
+  args to newly installed kernel entries without requiring a full `--undo-eac`
+  first.
+- **Bazzite / Fedora Atomic staged kargs:** `--check --eac` now inspects
+  `rpm-ostree kargs` and marks already-staged parameters as `REBOOT` instead of
+  `MISSING`.
+- **Arch / EndeavourOS & Pop!_OS EAC improvements:** Arch and EndeavourOS
+  automatically detect CachyOS repositories (`eac-setup` / `linux-cachyos-eac`)
+  when configured, and report `sbctl status` when installed; Pop!_OS
+  `--check --eac` inspects `systemd-boot` (`kernelstub`) and System76 kernel
+  status instead of running Ubuntu-only checks.
+
+### Upgrading
+
+- Extract v2.2.7 into a fresh folder, keeping `lib/` + `distros/` next to
+  `linux-setup.sh` (Linux) and `lib/` next to `windows-setup.ps1` (Windows).
+  Existing v2.x JSON profiles and global `ubuntu-eac-args.txt` records remain
+  compatible.
+
 ## v2.2.1
 
 ### Hardware generalization and `--health` parity

@@ -185,32 +185,47 @@ bash linux/linux-setup.sh --eac
 
 Epic specifies `lockdown=integrity`, `iommu.passthrough=0`, `intel_iommu=on`
 (including on AMD) and `sysctl.kernel.kexec_load_disabled=1`. Setup updates
-current Fedora entries individually with `grubby` and keeps `fedora-eac-args.txt`
-for verified rollback via `bash linux/linux-setup.sh --undo-eac`.
+current Fedora entries individually with `grubby` (and can top up newly
+installed kernel entries when `--eac` is re-run) and keeps `fedora-eac-args.txt`
+for verified rollback via `bash linux/linux-setup.sh --undo-eac`. On NVIDIA,
+`--check --eac` inspects `modinfo -F signer nvidia` and flags locally signed
+`akmods` MOK keys.
 
-**CachyOS** uses its official [EAC kernel and tooling](https://wiki.cachyos.org/configuration/easy_anti_cheat/):
+**CachyOS (and Arch / EndeavourOS with CachyOS repos)** uses the official
+[EAC kernel and tooling](https://wiki.cachyos.org/configuration/easy_anti_cheat/):
 `--check --eac` verifies UEFI, Secure Boot, TPM 2.0, IOMMU, `eac-setup`,
-`eac-status` and `linux-cachyos-eac` (plus prebuilt NVIDIA EAC module on NVIDIA);
-`--eac` checks hardware prerequisites, prompts for confirmation, installs
-`linux-cachyos-eac` and runs `sudo eac-setup` to create an isolated EAC boot
-entry without touching your normal kernel.
+`eac-status`, `linux-cachyos-eac` (plus prebuilt NVIDIA EAC module on NVIDIA),
+TPM measured boot log and Proton EasyAntiCheat Runtime; `--eac` checks hardware
+prerequisites, installs `linux-cachyos-eac` and runs `sudo eac-setup` to create
+an isolated EAC boot entry without touching your normal kernel; `--eac-boot`
+(or **Menu > E > 3**) performs a one-shot UEFI reboot (`sudo eac-setup boot`)
+into the EAC entry. On stock Arch/EndeavourOS without CachyOS repos,
+`--check --eac` also reports `sbctl status` when installed.
 
-**Bazzite** integrates Bazzite's own `ujust check-anticheat` and `rpm-ostree kargs`:
-`--check --eac` runs both runtime checks and `ujust check-anticheat`; `--eac`
-verifies prerequisites and conflicts, records added kargs in `bazzite-eac-args.txt`,
-and applies them via `rpm-ostree kargs --append-if-missing`; `--undo-eac` removes
+**Bazzite & Fedora Atomic (Silverblue / Kinoite)** integrate `rpm-ostree kargs`
+(and `ujust check-anticheat` on Bazzite): `--check --eac` runs runtime checks,
+detects staged kargs in pending deployments as `REBOOT`, and audits out-of-tree
+taint and MOK keys; `--eac` records added kargs in `<distro>-eac-args.txt` and
+applies them via `rpm-ostree kargs --append-if-missing`; `--undo-eac` removes
 only the recorded kargs. (Avoid Secure Boot/lockdown on Steam Deck handhelds.)
 
-**Ubuntu and Kubuntu** use Canonical's pre-signed kernel modules and a
-guard-railed GRUB drop-in: `--check --eac` verifies Secure Boot, TPM 2.0,
-IOMMU, official signed Ubuntu kernel, module taint, Canonical-signed NVIDIA
-module (no local DKMS), BPF LSM, kernel lockdown, `kexec` and DMA translation;
-`--eac` switches NVIDIA DKMS installs to Canonical's pre-signed
-`linux-modules-nvidia-*` package (so no custom MOK key is needed), preserves
-AppArmor while appending `bpf` to `lsm=` if needed, writes
-`/etc/default/grub.d/90-pc-setup-eac.cfg` with a SHA-256 record in
-`ubuntu-eac-args.txt`, and runs `update-grub`; `--undo-eac` verifies the file
-hash before removing the drop-in and running `update-grub`.
+**Ubuntu, Kubuntu and Linux Mint (22+)** use Canonical's pre-signed kernel
+modules and let you choose between two GRUB modes during `--eac`:
+- **Global (default):** writes `/etc/default/grub.d/90-pc-setup-eac.cfg` (no
+  extra boot entry).
+- **Dedicated `[EAC v2]` GRUB boot entry:** keeps your normal boot untouched,
+  adds `/etc/grub.d/42_pc_setup_eac` (`--id pc-setup-eac`) and
+  `/etc/default/grub.d/90-pc-setup-eac-saved.cfg`, and lets you reboot once into
+  EAC via `bash linux/linux-setup.sh --eac-boot` (or **Menu > E > 3**), which
+  uses `sudo grub-reboot pc-setup-eac` + a full cold UEFI reboot so Secure Boot
+  and TPM 2.0 measured boot checks stay intact.
+
+On both modes, `--eac` verifies `CONFIG_BPF_LSM=y`, switches NVIDIA DKMS
+installs to Canonical's pre-signed `linux-modules-nvidia-*` package (no custom
+MOK key needed), preserves AppArmor while appending `bpf` to `lsm=` if needed,
+and stores SHA-256 hashes in `<distro>-eac-args.txt` for verified `--undo-eac`.
+On **Pop!_OS**, `--check --eac` inspects `systemd-boot` (`kernelstub`) and
+System76 kernel status without touching GRUB.
 
 ## Linux
 
@@ -251,7 +266,7 @@ bash linux/linux-setup.sh --profile minimal             # updates + drivers only
 | `--check` | Show what is installed and active, change nothing (no sudo needed) |
 | `--guide` | Only write the guide (no sudo needed) |
 | `--no-update` | Skip the full system upgrade at the start |
-| `--eac`, `--undo-eac` | Configure or undo EAC v2 (`--check --eac` checks readiness; uses `grubby` on Fedora, `rpm-ostree kargs` + `ujust` on Bazzite, `eac-setup` on CachyOS, GRUB drop-in on Ubuntu/Kubuntu) |
+| `--eac`, `--eac-boot`, `--undo-eac` | Configure, reboot once into a dedicated EAC entry (CachyOS / Ubuntu / Mint) or undo EAC v2 (`--check --eac` checks readiness, taint/MOK, TPM log and Steam runtime) |
 
 ### Distribution notes
 

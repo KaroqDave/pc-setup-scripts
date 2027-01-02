@@ -159,8 +159,11 @@ for os in fedora cachyos ubuntu; do
         echo 'quiet splash' > "$SETUP_DIR/mock/cmdline"
         echo 'landlock,lockdown,yama,integrity,apparmor' > "$SETUP_DIR/mock/lsm"
         touch "$SETUP_DIR/mock/grub"
+        UBUNTU_EAC_ENTRY="$SETUP_DIR/42_pc_setup_eac"
+        UBUNTU_EAC_SAVED_CFG="$SETUP_DIR/90-pc-setup-eac-saved.cfg"
         eval "$(declare -f eac_change | sed "s|/etc/default/grub|$SETUP_DIR/mock/grub|g;s|/proc/cmdline|$SETUP_DIR/mock/cmdline|g;s|/sys/kernel/security/lsm|$SETUP_DIR/mock/lsm|g")"
-        eac_change <<< y
+        # 1) Global mode (choice 1, then y)
+        printf '1\ny\n' | eac_change
         [[ -f $UBUNTU_EAC_CFG && -f $EAC_STATE && -e $SETUP_DIR/presigned-installed && -e $SETUP_DIR/dkms-removed ]]
         grep -q 'linux-modules-nvidia-570-open-generic' "$SETUP_DIR/apt-ops"
         grep -q 'nvidia-dkms-570-open' "$SETUP_DIR/apt-ops"
@@ -177,6 +180,58 @@ for os in fedora cachyos ubuntu; do
         eac_change <<< y
         [[ ! -e $UBUNTU_EAC_CFG && ! -e $EAC_STATE ]]
         [[ $(wc -l < "$SETUP_DIR/grub-updates") == 2 ]]
+
+        # 2) Dedicated [EAC v2] GRUB boot entry mode (choice 2, then y) + script execution + --eac-boot + undo
+        export EAC=enable
+        # shellcheck disable=SC2034  # Read by eac_change in ubuntu.sh
+        eac_prereqs() { export N_MISSING=0; UBUNTU_EAC_PRESIGNED_PKGS=(); }
+        have() { [[ $1 == update-grub || $1 == grub-reboot || $1 == systemctl || $1 == grub-set-default ]]; }
+        sudo() {
+          if [[ $1 == update-grub ]]; then echo updated >> "$SETUP_DIR/grub-updates"; return 0; fi
+          if [[ $1 == grub-set-default || $1 == grub-reboot || $1 == systemctl ]]; then
+            echo "$*" >> "$SETUP_DIR/boot-ops"; return 0
+          fi
+          "$@"
+        }
+        printf '2\ny\n' | eac_change
+        [[ -f $UBUNTU_EAC_ENTRY && -f $UBUNTU_EAC_SAVED_CFG && -f $EAC_STATE ]]
+        grep -qx 'mode=entry' "$EAC_STATE"
+        grep -q 'GRUB_DEFAULT=saved' "$UBUNTU_EAC_SAVED_CFG"
+        grep -qx 'grub-set-default 0' "$SETUP_DIR/boot-ops"
+        # Execute generated 42_pc_setup_eac against realistic Ubuntu 10_linux output.
+        cat > "$SETUP_DIR/mock-10_linux" <<'MOCK10'
+#!/bin/sh
+cat <<INNER
+menuentry 'Ubuntu' --class ubuntu \$menuentry_id_option 'gnulinux-simple-abc' {
+	linux	/boot/vmlinuz-6.14.0-generic root=UUID=abc ro $GRUB_CMDLINE_LINUX_DEFAULT
+	initrd	/boot/initrd.img-6.14.0-generic
+}
+menuentry 'Ubuntu (recovery mode)' --class ubuntu {
+	linux	/boot/vmlinuz-6.14.0-generic root=UUID=abc ro recovery
+}
+INNER
+MOCK10
+        chmod +x "$SETUP_DIR/mock-10_linux"
+        sed "s|/etc/grub.d/10_linux|$SETUP_DIR/mock-10_linux|g" "$UBUNTU_EAC_ENTRY" > "$SETUP_DIR/run-42"
+        chmod +x "$SETUP_DIR/run-42"
+        GRUB_CMDLINE_LINUX_DEFAULT='quiet splash' "$SETUP_DIR/run-42" > "$SETUP_DIR/grub-entry.out"
+        grep -q 'menuentry "Ubuntu (EAC v2)"' "$SETUP_DIR/grub-entry.out"
+        grep -q -- '--id pc-setup-eac' "$SETUP_DIR/grub-entry.out"
+        grep -q 'iommu.passthrough=0' "$SETUP_DIR/grub-entry.out"
+        if grep -q 'recovery mode' "$SETUP_DIR/grub-entry.out"; then exit 1; fi
+        # --eac-boot sets one-shot grub-reboot and reboots cleanly.
+        eval "$(declare -f eac_boot | sed "s|/boot/grub/grub.cfg|$SETUP_DIR/grub-entry.out|g")"
+        eac_boot <<< y
+        grep -qx 'grub-reboot pc-setup-eac' "$SETUP_DIR/boot-ops"
+        grep -qx 'systemctl reboot' "$SETUP_DIR/boot-ops"
+        # Tampering with either file blocks --undo-eac; untampered removes both cleanly.
+        echo '# tampered' >> "$UBUNTU_EAC_SAVED_CFG"
+        export EAC=undo
+        if (eac_change <<< y) 2>/dev/null; then exit 1; fi
+        [[ -f $EAC_STATE && -f $UBUNTU_EAC_ENTRY && -f $UBUNTU_EAC_SAVED_CFG ]]
+        sed -i '/# tampered/d' "$UBUNTU_EAC_SAVED_CFG"
+        eac_change <<< y
+        [[ ! -e $UBUNTU_EAC_ENTRY && ! -e $UBUNTU_EAC_SAVED_CFG && ! -e $EAC_STATE ]]
       )
 
       # Verify flathub_ready adds --user flathub even when only system flathub exists.
@@ -896,6 +951,9 @@ STUB
     [[ -f $tmp/setup/bazzite-eac-args.txt ]]
     grep -q 'lockdown=integrity' "$HOME/kargs"
     grep -q 'sysctl.kernel.kexec_load_disabled=1' "$HOME/kargs"
+    # Before reboot, --check --eac detects staged kargs as REBOOT instead of MISSING.
+    eac --check --eac || true
+    grep -q 'REBOOT .*lockdown=integrity (staged in pending deployment' "$tmp/report"
     eac --undo-eac <<< y
     [[ ! -e $tmp/setup/bazzite-eac-args.txt ]]
     if grep -q 'lockdown=integrity' "$HOME/kargs"; then exit 1; fi
@@ -960,12 +1018,24 @@ STUB
   [[ $(wc -l < "$state") == 7 && $(grep -c lockdown "$state") == 1 ]]
   eac --eac </dev/null
   [[ $(wc -l < "$HOME/changes") == 2 ]]
+  # Simulate a newly installed Fedora kernel entry missing EAC args and top it up with --eac.
+  printf 'index=2\nargs="quiet"\nid="entry-c"\n' >> "$HOME/entries"
+  eac --eac <<< y
+  grep -q 'Entry 2: --args=' "$tmp/report"
+  [[ $(wc -l < "$state") == 11 ]]
+  # Restore to the 2-entry state for the remaining Fedora checks.
+  sed -i '/index=2/,$d' "$HOME/entries"
+  head -n 7 "$state" > "$state.tmp" && mv "$state.tmp" "$state"
+  sed -i '3,$d' "$HOME/changes"
   args="$(cut -f2 "$state" | sort -u | paste -sd' ')"
   echo "$args" > "$tmp/cmdline"
   echo 1 > "$tmp/kernel/kexec_load_disabled"
-  mkdir -p "$tmp/groups/1"
+  mkdir -p "$tmp/groups/1" "$HOME/.local/share/Steam/steamapps"
   echo DMA-FQ > "$tmp/groups/1/type"
+  touch "$HOME/.local/share/Steam/steamapps/appmanifest_1826330.acf"
   eac --check --eac
+  grep -q 'OK .*Proton EasyAntiCheat Runtime' "$tmp/report"
+  rm -f "$HOME/.local/share/Steam/steamapps/appmanifest_1826330.acf"
   for arg in iommu=pt intel_iommu=off lockdown=integrity; do
     echo "$args $arg" > "$tmp/cmdline"
     if eac --check --eac; then exit 1; fi
@@ -1003,12 +1073,37 @@ done
 
 # 3. Verify additional supported Linux distributions (Arch, EndeavourOS,
 # Linux Mint, LMDE rejection, Pop!_OS, Fedora Silverblue and Fedora Kinoite).
+unset READY
 printf 'ID=arch\nPRETTY_NAME="Arch Linux"\n' > "$tmp/etc/os-release"
 bash "$RUN_SH" --preview --profile gaming > "$tmp/report"
 grep -q 'Arch Linux repositories' "$tmp/report"
 grep -q 'multilib repository enabled' "$tmp/report"
 if bash "$RUN_SH" --eac > "$tmp/report" 2>&1; then exit 1; fi
 grep -q 'not pre-signed for Secure Boot' "$tmp/report"
+# Arch with sbctl shows sbctl status during --check --eac.
+cat > "$tmp/bin/sbctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'Installed:\t✓ sbctl is installed\nSecure Boot:\t✓ Enabled\n'
+STUB
+chmod +x "$tmp/bin/sbctl"
+bash "$RUN_SH" --check --eac > "$tmp/report" 2>&1 || true
+grep -q 'sbctl Secure Boot status' "$tmp/report"
+rm -f "$tmp/bin/sbctl"
+# Arch with CachyOS repo available automatically unlocks CachyOS EAC check & --eac-boot.
+cat > "$tmp/bin/eac-setup" <<'STUB'
+#!/usr/bin/env bash
+echo "eac-setup $*" >> "$HOME/cachy-eac-ops"
+STUB
+chmod +x "$tmp/bin/eac-setup"
+READY=yes bash "$RUN_SH" --check --eac > "$tmp/report" 2>&1 || true
+grep -q 'CachyOS EAC setup tool' "$tmp/report"
+touch "$HOME/allow-cachy-eac"
+READY=yes bash "$RUN_SH" --eac-boot <<< n > "$tmp/report" 2>&1
+grep -q 'Cancelled. No reboot scheduled.' "$tmp/report"
+[[ ! -e $HOME/cachy-eac-ops ]]
+READY=yes bash "$RUN_SH" --eac-boot <<< y > "$tmp/report" 2>&1
+grep -qx 'eac-setup boot' "$HOME/cachy-eac-ops"
+rm -f "$tmp/bin/eac-setup" "$HOME/allow-cachy-eac" "$HOME/cachy-eac-ops"
 
 printf 'ID=endeavouros\nPRETTY_NAME="EndeavourOS"\n' > "$tmp/etc/os-release"
 bash "$RUN_SH" --preview --profile minimal > "$tmp/report"
@@ -1027,6 +1122,9 @@ grep -q 'LMDE' "$tmp/report"
 printf 'ID=pop\nVERSION_ID="24.04"\nPRETTY_NAME="Pop!_OS 24.04 LTS"\n' > "$tmp/etc/os-release"
 bash "$RUN_SH" --preview --profile gaming > "$tmp/report"
 grep -q 'Pop!_OS 24.04' "$tmp/report"
+bash "$RUN_SH" --check --eac > "$tmp/report" 2>&1 || true
+grep -q 'Bootloader: systemd-boot (kernelstub)' "$tmp/report"
+grep -q 'System76 kernel' "$tmp/report"
 if bash "$RUN_SH" --eac > "$tmp/report" 2>&1; then exit 1; fi
 grep -q 'kernelstub' "$tmp/report"
 

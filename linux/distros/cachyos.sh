@@ -229,20 +229,24 @@ distro_flatpak_desktop_ok() { return 0; }
 distro_flatpak_desktop_integration() { :; }
 distro_report_flatpak_extra() { :; }
 
-# CachyOS EAC v2 (official linux-cachyos-eac + eac-setup / eac-status) -----
+# CachyOS / Arch+CachyOS-repo EAC v2 (linux-cachyos-eac + eac-setup) -------
+has_cachyos_eac_repo() {
+  is_cachyos || pkg_ok linux-cachyos-eac || pkg_avail linux-cachyos-eac
+}
+
 cachyos_eac_nvidia_ok() {
   pkg_ok linux-cachyos-eac-nvidia-open || pkg_ok linux-cachyos-eac-nvidia
 }
 
 eac_check() {
-  local taint
+  local sb_line
   if [[ -e /var/lib/pacman/db.lck ]]; then
     echo "pacman is locked. Wait for the active package transaction to finish." >&2
     exit 1
   fi
   reset_counts
-  if is_cachyos; then
-    group "Easy Anti-Cheat Linux v2 (CachyOS)"
+  if has_cachyos_eac_repo; then
+    group "Easy Anti-Cheat Linux v2 ($(distro_title) / CachyOS EAC)"
     item "UEFI boot mode" test -d /sys/firmware/efi
     item "Secure Boot enabled" eac_secure_boot_ok
     item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
@@ -254,35 +258,57 @@ eac_check() {
       item "Prebuilt NVIDIA module for EAC kernel" cachyos_eac_nvidia_ok
     fi
     item "Booted into CachyOS EAC" grep -qx linux-cachyos-eac "/usr/lib/modules/$(uname -r)/pkgbase"
+    eac_audit_taint_and_mok
+    eac_check_tpm_log
+    eac_check_steam_runtime
     note "Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first."
-    note "Use sudo eac-status in the CachyOS EAC boot entry for the full check."
+    note "Reboot into the EAC entry via --eac-boot (sudo eac-setup boot) and check with sudo eac-status."
   else
     group "Easy Anti-Cheat Linux v2 ($(distro_title))"
     item "UEFI boot mode" test -d /sys/firmware/efi
     item "Secure Boot enabled" eac_secure_boot_ok
     item "TPM 2.0" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
     item "IOMMU" compgen -G '/sys/class/iommu/*'
-    taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
-    if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
-      pass "No unsigned module taint"
-    else
-      absent "Cannot rule out unsigned modules. Check drivers before lockdown."
-    fi
+    eac_audit_taint_and_mok
     if [[ -r /sys/kernel/security/lsm ]]; then
       item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
     else
       unverified "BPF LSM. Check sudo cat /sys/kernel/security/lsm"
     fi
     eac_runtime_verify
+    if have sbctl; then
+      group "sbctl Secure Boot status"
+      while IFS= read -r sb_line; do
+        [[ -n $sb_line ]] && row INFO "$sb_line"
+      done < <(sbctl status 2>/dev/null | grep -iE 'Installed|Setup Mode|Secure Boot|Vendor Keys' || true)
+    fi
     note "Stock Arch/EndeavourOS kernels do not ship pre-signed Secure Boot UKIs."
+    note "If you add the CachyOS repositories, --eac will detect linux-cachyos-eac automatically."
     note "Follow https://www.easy.ac/support/articles#linux-setup and Arch Secure Boot docs."
   fi
   (( N_MISSING == 0 ))
 }
 
+eac_boot() {
+  local answer
+  if ! has_cachyos_eac_repo; then
+    die "No dedicated EAC boot entry configured on $(distro_title). Add CachyOS repos or run --check --eac."
+  fi
+  if ! have eac-setup || ! pkg_ok linux-cachyos-eac; then
+    die "CachyOS EAC kernel/tooling not installed yet. Run: bash linux-setup.sh --eac"
+  fi
+  echo "This will run sudo eac-setup boot to perform a one-shot UEFI reboot into the CachyOS EAC entry."
+  note "Uses EFI BootNext for a clean cold reboot so Secure Boot and TPM measured boot checks run intact."
+  if ! read -r -p "Reboot into the CachyOS EAC entry now? [y/N] " answer || [[ $answer != [yY] ]]; then
+    echo "Cancelled. No reboot scheduled."
+    return 0
+  fi
+  sudo eac-setup boot || die "sudo eac-setup boot failed."
+}
+
 eac_change() {
   local answer nv_eac=""
-  if ! is_cachyos; then
+  if ! has_cachyos_eac_repo; then
     echo "Automatic EAC boot setup is not applied on $(distro_title) because stock Arch kernels" >&2
     echo "are not pre-signed for Secure Boot. Run --check --eac and follow Epic's Linux v2 guide." >&2
     exit 1
@@ -330,7 +356,9 @@ eac_change() {
 }
 
 distro_handle_eac() {
-  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
+  if [[ $MODE == check ]]; then eac_check
+  elif [[ $EAC == boot ]]; then eac_boot
+  else eac_change; fi
 }
 
 # CachyOS report hooks -----------------------------------------------------
@@ -515,15 +543,16 @@ EOF
 }
 
 distro_guide_eac() {
-  if is_cachyos; then
+  if has_cachyos_eac_repo; then
     cat <<'EOF'
 CachyOS provides a dedicated signed kernel and official tooling (eac-setup and
 eac-status) that keeps your normal kernel untouched:
   bash linux-setup.sh --check --eac   (check prerequisites, kernel and tools)
   bash linux-setup.sh --eac           (install linux-cachyos-eac and run eac-setup)
+  bash linux-setup.sh --eac-boot      (one-shot UEFI reboot via sudo eac-setup boot)
 Read https://wiki.cachyos.org/configuration/easy_anti_cheat/ first (including
 motherboard Secure Boot instructions). After setup, reboot into the EAC entry
-with sudo eac-setup boot and verify with sudo eac-status.
+with --eac-boot (or Menu > E > 3) and verify with sudo eac-status.
 EOF
   else
     cat <<EOF

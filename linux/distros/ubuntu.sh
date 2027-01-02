@@ -281,9 +281,19 @@ distro_report_flatpak_extra() {
   fi
 }
 
-# Ubuntu / Linux Mint EAC v2 (guard-railed GRUB drop-in + Canonical NVIDIA)
+# Ubuntu / Linux Mint EAC v2 (Global or Dedicated GRUB entry + Canonical NVIDIA)
 EAC_STATE="${SETUP_DIR:-.}/${OS_ID:-ubuntu}-eac-args.txt"
 UBUNTU_EAC_CFG=/etc/default/grub.d/90-pc-setup-eac.cfg
+UBUNTU_EAC_ENTRY=/etc/grub.d/42_pc_setup_eac
+UBUNTU_EAC_SAVED_CFG=/etc/default/grub.d/90-pc-setup-eac-saved.cfg
+UBUNTU_EAC_ENTRY_ID=pc-setup-eac
+
+ubuntu_bpf_lsm_supported() {
+  local cfg
+  cfg="/boot/config-$(uname -r)"
+  [[ -r $cfg ]] || return 0
+  grep -qx 'CONFIG_BPF_LSM=y' "$cfg"
+}
 
 ubuntu_intel_va_ok() {
   pkg_ok intel-media-va-driver-non-free || pkg_ok intel-media-va-driver
@@ -388,31 +398,37 @@ ubuntu_find_presigned_nvidia_pkgs() {
 }
 
 eac_prereqs() {
-  local taint
+  local ks_line
   UBUNTU_EAC_PRESIGNED_PKGS=()
   item "Secure Boot enabled" eac_secure_boot_ok
   item "TPM 2.0 (AMD fTPM or Intel PTT)" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU (AMD-Vi or VT-d)" compgen -G '/sys/class/iommu/*'
-  item "Official signed Ubuntu kernel (linux-image-$(uname -r))" ubuntu_kernel_official_ok
-  taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
-  if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
-    pass "No unsigned module taint"
-  else
-    absent "Cannot rule out unsigned modules. Check drivers before lockdown."
-  fi
-  if [[ $GPU == nvidia ]]; then
-    if [[ $MODE == check ]]; then
-      item "Canonical-signed NVIDIA kernel module (not local DKMS)" ubuntu_nvidia_signer_canonical
-      item "No local NVIDIA DKMS package installed" ubuntu_nvidia_no_dkms
-    elif ubuntu_nvidia_signer_canonical && ubuntu_nvidia_no_dkms; then
-      pass "Canonical-signed NVIDIA kernel module (not local DKMS)"
-    elif ubuntu_find_presigned_nvidia_pkgs; then
-      row INFO "Will switch NVIDIA module from DKMS to Canonical pre-signed: ${UBUNTU_EAC_PRESIGNED_PKGS[*]}"
-    else
-      absent "No Canonical pre-signed NVIDIA module found for kernel $(uname -r). Boot a standard Ubuntu kernel first."
+  if [[ $OS_ID == pop ]]; then
+    row INFO "Bootloader: systemd-boot (kernelstub)"
+    if have kernelstub; then
+      while IFS= read -r ks_line; do
+        [[ -n $ks_line ]] && row INFO "kernelstub: $ks_line"
+      done < <(kernelstub -p 2>/dev/null | grep -iE 'Kernel Boot Options|EFI' | head -n 4 || true)
     fi
-    if ubuntu_local_mok_enrolled; then
-      row INFO "Local DKMS MOK (/var/lib/shim-signed/mok/MOK.der) is enrolled. Remove it after switching to Canonical pre-signed modules: sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der"
+    absent "Pop!_OS ships a System76 kernel (not Canonical Secure Boot signed)"
+    eac_audit_taint_and_mok
+  else
+    item "Official signed Ubuntu kernel (linux-image-$(uname -r))" ubuntu_kernel_official_ok
+    eac_audit_taint_and_mok
+    if [[ $GPU == nvidia ]]; then
+      if [[ $MODE == check ]]; then
+        item "Canonical-signed NVIDIA kernel module (not local DKMS)" ubuntu_nvidia_signer_canonical
+        item "No local NVIDIA DKMS package installed" ubuntu_nvidia_no_dkms
+      elif ubuntu_nvidia_signer_canonical && ubuntu_nvidia_no_dkms; then
+        pass "Canonical-signed NVIDIA kernel module (not local DKMS)"
+      elif ubuntu_find_presigned_nvidia_pkgs; then
+        row INFO "Will switch NVIDIA module from DKMS to Canonical pre-signed: ${UBUNTU_EAC_PRESIGNED_PKGS[*]}"
+      else
+        absent "No Canonical pre-signed NVIDIA module found for kernel $(uname -r). Boot a standard Ubuntu kernel first."
+      fi
+      if ubuntu_local_mok_enrolled; then
+        row INFO "Local DKMS MOK (/var/lib/shim-signed/mok/MOK.der) is enrolled. Remove it after switching to Canonical pre-signed modules: sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der"
+      fi
     fi
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
@@ -420,8 +436,15 @@ eac_prereqs() {
       pass "BPF LSM active"
     elif [[ $MODE == check ]]; then
       absent "BPF LSM active"
+      if ! ubuntu_bpf_lsm_supported; then
+        row INFO "Running kernel config lacks CONFIG_BPF_LSM=y; boot an official kernel."
+      fi
     else
-      row INFO "BPF LSM not yet active; --eac will append bpf to the active LSM list"
+      if ! ubuntu_bpf_lsm_supported; then
+        absent "Running kernel was built without CONFIG_BPF_LSM=y"
+      else
+        row INFO "BPF LSM not yet active; --eac will append bpf to the active LSM list"
+      fi
     fi
   elif [[ $MODE == check ]]; then
     unverified "BPF LSM. Check sudo cat /sys/kernel/security/lsm"
@@ -438,24 +461,57 @@ eac_check() {
   eac_runtime_verify
   if [[ $OS_ID == pop ]]; then
     note "Pop!_OS uses systemd-boot (kernelstub) and a System76 kernel rather than GRUB."
+  elif [[ -f $UBUNTU_EAC_ENTRY ]]; then
+    note "Dedicated EAC GRUB entry installed ($UBUNTU_EAC_ENTRY). Use --eac-boot (or Menu > E > 3) to reboot into it."
   fi
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "Follow https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
 }
 
+eac_boot() {
+  local answer
+  if [[ $OS_ID == pop ]]; then
+    die "Pop!_OS uses systemd-boot (kernelstub) without a dedicated EAC boot entry."
+  fi
+  if [[ -f $UBUNTU_EAC_ENTRY ]]; then
+    have grub-reboot || die "grub-reboot not found. Ensure grub2-common is installed."
+    have systemctl || die "systemctl not found."
+    if [[ -r /boot/grub/grub.cfg ]] && ! grep -q "$UBUNTU_EAC_ENTRY_ID" /boot/grub/grub.cfg; then
+      die "EAC boot entry $UBUNTU_EAC_ENTRY_ID not found in /boot/grub/grub.cfg. Run sudo update-grub first."
+    fi
+    echo "This will set a one-shot GRUB reboot into the dedicated $(distro_title) (EAC v2) entry"
+    echo "($UBUNTU_EAC_ENTRY_ID) and reboot now."
+    note "Uses a full cold UEFI reboot so Secure Boot and TPM 2.0 measured boot run cleanly."
+    note "Your next normal reboot after that returns automatically to your standard kernel."
+    if ! read -r -p "Reboot into the EAC v2 entry now? [y/N] " answer || [[ $answer != [yY] ]]; then
+      echo "Cancelled. No reboot scheduled."
+      return 0
+    fi
+    sudo grub-reboot "$UBUNTU_EAC_ENTRY_ID" || die "sudo grub-reboot $UBUNTU_EAC_ENTRY_ID failed."
+    sudo systemctl reboot || die "sudo systemctl reboot failed."
+    return 0
+  fi
+  if [[ -f $UBUNTU_EAC_CFG ]]; then
+    echo "Global EAC mode is active ($UBUNTU_EAC_CFG). Simply reboot normally and run --check --eac."
+    return 0
+  fi
+  die "No EAC v2 configuration found. Run bash linux-setup.sh --eac first."
+}
+
 ubuntu_grub_cmdline() {
   local f
   for f in /etc/default/grub /etc/default/grub.d/*.cfg; do
-    [[ -f $f && -r $f && $f != "$UBUNTU_EAC_CFG" ]] || continue
+    [[ -f $f && -r $f && $f != "$UBUNTU_EAC_CFG" && $f != "$UBUNTU_EAC_SAVED_CFG" ]] || continue
     grep -E '^[[:space:]]*GRUB_CMDLINE_LINUX' "$f" 2>/dev/null |
       sed -E 's/^[^=]*=//; s/["'"'"']//g; s/\$GRUB_CMDLINE_LINUX(_DEFAULT)?//g' || true
   done
 }
 
 eac_change() {
-  local cmdline grub_args lsm_cur lsm_arg="" answer expected_hash actual_hash
-  local -a add_args=()
+  local cmdline grub_args lsm_cur lsm_arg="" mode_choice answer expected_hash actual_hash
+  local first_line rec_line rec_path rec_hash entry_mode=false entry_title
+  local -a add_args=() undo_paths=()
   if [[ $OS_ID == pop ]]; then
     echo "Automatic GRUB EAC setup is not used on Pop!_OS (Pop!_OS uses kernelstub/systemd-boot" >&2
     echo "and a System76 kernel). Run --check --eac and review Epic's Linux v2 guide." >&2
@@ -472,10 +528,54 @@ eac_change() {
 
   if [[ $EAC == undo ]]; then
     if [[ ! -s $EAC_STATE ]]; then
-      echo "No recorded Ubuntu EAC changes in this folder." >&2
+      echo "No recorded $(distro_title) EAC changes in this folder." >&2
       exit 1
     fi
-    expected_hash="$(head -n 1 "$EAC_STATE")"
+    first_line="$(head -n 1 "$EAC_STATE")"
+    if [[ $first_line == "mode=entry" ]]; then
+      while IFS= read -r rec_line; do
+        [[ $rec_line == file=* ]] || continue
+        rec_path="${rec_line#file=}"
+        rec_hash="${rec_path##*:}"
+        rec_path="${rec_path%:*}"
+        if [[ ( $rec_path != "$UBUNTU_EAC_ENTRY" && $rec_path != "$UBUNTU_EAC_SAVED_CFG" ) ||
+              ! $rec_hash =~ ^[0-9a-f]{64}$ ]]; then
+          echo "Invalid EAC record. Review $EAC_STATE." >&2
+          exit 1
+        fi
+        if [[ -L $rec_path ]]; then
+          die "Unsafe symlink at $rec_path. Record kept."
+        fi
+        if [[ -e $rec_path ]]; then
+          actual_hash="$(sudo sha256sum "$rec_path" | awk '{print $1}')"
+          if [[ $actual_hash != "$rec_hash" ]]; then
+            die "Modified EAC file at $rec_path. Review manually. Record kept."
+          fi
+          undo_paths+=("$rec_path")
+        fi
+      done < "$EAC_STATE"
+      if (( ! ${#undo_paths[@]} )); then
+        rm -- "$EAC_STATE"
+        skip "Recorded EAC entry files already absent"
+        return
+      fi
+      printf 'Will remove dedicated EAC entry file(s): %s\n' "${undo_paths[*]}"
+      echo "and run sudo update-grub."
+      note "Have disk recovery keys and a working backup before changing boot settings."
+      if ! read -r -p "Continue? [y/N] " answer || [[ $answer != [yY] ]]; then
+        echo "Cancelled. No changes made."
+        exit 1
+      fi
+      for rec_path in "${undo_paths[@]}"; do
+        sudo rm -- "$rec_path" || die "Could not remove $rec_path. Record kept."
+      done
+      sudo update-grub || die "update-grub failed. Review GRUB configuration before reboot."
+      rm -- "$EAC_STATE"
+      note "Reboot to finish undoing the recorded $(distro_title) EAC changes."
+      return
+    fi
+
+    expected_hash="$first_line"
     if [[ ! $expected_hash =~ ^[0-9a-f]{64}$ ]]; then
       echo "Invalid EAC record. Review $EAC_STATE." >&2
       exit 1
@@ -500,7 +600,7 @@ eac_change() {
     fi
     sudo update-grub || die "update-grub failed. Review GRUB configuration before reboot."
     rm -- "$EAC_STATE"
-    note "Reboot to finish undoing the recorded Ubuntu EAC changes."
+    note "Reboot to finish undoing the recorded $(distro_title) EAC changes."
     return
   fi
 
@@ -510,8 +610,8 @@ eac_change() {
     echo "Resolve the missing prerequisites first. Boot settings left alone." >&2
     exit 1
   fi
-  if [[ -e $EAC_STATE || -e $UBUNTU_EAC_CFG ]]; then
-    echo "Review $EAC_STATE / $UBUNTU_EAC_CFG or run --undo-eac before making further changes." >&2
+  if [[ -e $EAC_STATE || -e $UBUNTU_EAC_CFG || -e $UBUNTU_EAC_ENTRY || -e $UBUNTU_EAC_SAVED_CFG ]]; then
+    echo "Review $EAC_STATE or run --undo-eac before making further changes." >&2
     exit 1
   fi
 
@@ -536,7 +636,7 @@ eac_change() {
   fi
 
   if (( ! ${#add_args[@]} && ! ${#UBUNTU_EAC_PRESIGNED_PKGS[@]} )); then
-    skip "Ubuntu EAC boot arguments. Reboot and run --check --eac"
+    skip "$(distro_title) EAC boot arguments. Reboot and run --check --eac"
     return
   fi
 
@@ -544,7 +644,32 @@ eac_change() {
     printf 'Will switch NVIDIA driver to Canonical pre-signed module(s): %s\n' "${UBUNTU_EAC_PRESIGNED_PKGS[*]}"
   fi
   if (( ${#add_args[@]} )); then
-    printf 'Will write %s with: %s\n' "$UBUNTU_EAC_CFG" "${add_args[*]}"
+    printf 'Planned EAC boot arguments: %s\n' "${add_args[*]}"
+    echo
+    echo "Choose $(distro_title) EAC boot mode:"
+    echo "  1 Global (default)      Apply to standard GRUB boot (no extra boot entry)"
+    echo "  2 Dedicated EAC entry   Keep normal boot untouched; add [EAC v2] GRUB entry"
+    echo "                          (reboot into it via --eac-boot or Menu > E > 3)"
+    if ! read -r -p "Select mode [1=global, 2=dedicated entry, N=cancel] (default 1): " mode_choice; then
+      echo "Cancelled. No changes made."
+      exit 1
+    fi
+    case "$mode_choice" in
+      ""|1) entry_mode=false ;;
+      2)    entry_mode=true ;;
+      n|N|q|Q)
+        echo "Cancelled. No changes made."
+        exit 1 ;;
+      *)
+        echo "Invalid mode choice ($mode_choice). Cancelled. No changes made."
+        exit 1 ;;
+    esac
+    if $entry_mode; then
+      printf 'Will create dedicated GRUB entry %s (+ %s) with: %s\n' \
+        "$UBUNTU_EAC_ENTRY" "$UBUNTU_EAC_SAVED_CFG" "${add_args[*]}"
+    else
+      printf 'Will write %s with: %s\n' "$UBUNTU_EAC_CFG" "${add_args[*]}"
+    fi
   fi
   note "Lockdown can block unsigned drivers (including unsigned DKMS modules), hibernation and some tuning tools."
   note "Have disk recovery keys and a working backup before changing boot settings."
@@ -569,17 +694,83 @@ eac_change() {
   fi
 
   if (( ${#add_args[@]} )); then
-    put_file "$UBUNTU_EAC_CFG" 0644 <<EOF
+    if $entry_mode; then
+      if [[ $OS_ID == linuxmint ]]; then entry_title="Linux Mint (EAC v2)"
+      else entry_title="Ubuntu (EAC v2)"; fi
+      put_file "$UBUNTU_EAC_ENTRY" 0755 <<EOF
+#!/bin/sh
+# Added by linux-setup.sh --eac (remove with --undo-eac)
+set -e
+[ -x /etc/grub.d/10_linux ] || exit 0
+EAC_EXTRA_ARGS="${add_args[*]}"
+GRUB_CMDLINE_LINUX_DEFAULT="\${GRUB_CMDLINE_LINUX_DEFAULT:-} \$EAC_EXTRA_ARGS"
+export GRUB_CMDLINE_LINUX_DEFAULT
+GRUB_DISABLE_SUBMENU=y
+export GRUB_DISABLE_SUBMENU
+/etc/grub.d/10_linux 2>/dev/null | awk -v title="$entry_title" -v entry_id="$UBUNTU_EAC_ENTRY_ID" '
+  /^menuentry / {
+    if (found) exit
+    found = 1
+    sub(/^menuentry [^'\''"]*['\''"][^'\''"]*['\''"]/, "menuentry \"" title "\"")
+    if (\$0 ~ /--id[[:space:]]+[^[:space:]{]+/) {
+      sub(/--id[[:space:]]+[^[:space:]{]+/, "--id " entry_id)
+    } else if (\$0 ~ /\\\$menuentry_id_option[[:space:]]+[^[:space:]{]+/) {
+      sub(/\\\$menuentry_id_option[[:space:]]+[^[:space:]{]+/, "--id " entry_id)
+    } else {
+      sub(/\{[[:space:]]*\$/, "--id " entry_id " {")
+    }
+    print
+    depth = 1
+    next
+  }
+  found {
+    print
+    tmp = \$0
+    n1 = gsub(/\{/, "{", tmp)
+    n2 = gsub(/\}/, "}", tmp)
+    depth += n1 - n2
+    if (depth <= 0) exit
+  }
+'
+EOF
+      sh -n "$UBUNTU_EAC_ENTRY" || die "Generated GRUB entry script failed syntax check."
+      put_file "$UBUNTU_EAC_SAVED_CFG" 0644 <<'EOF'
+# Added by linux-setup.sh --eac (remove with --undo-eac)
+GRUB_DEFAULT=saved
+GRUB_SAVEDEFAULT=false
+EOF
+      local entry_hash saved_hash
+      entry_hash="$(sudo sha256sum "$UBUNTU_EAC_ENTRY" | awk '{print $1}')"
+      saved_hash="$(sudo sha256sum "$UBUNTU_EAC_SAVED_CFG" | awk '{print $1}')"
+      [[ $entry_hash =~ ^[0-9a-f]{64}$ && $saved_hash =~ ^[0-9a-f]{64}$ ]] \
+        || die "Could not hash dedicated EAC entry files."
+      (umask 077; set -C; printf 'mode=entry\nfile=%s:%s\nfile=%s:%s\nargs=%s\n' \
+        "$UBUNTU_EAC_ENTRY" "$entry_hash" "$UBUNTU_EAC_SAVED_CFG" "$saved_hash" "${add_args[*]}" > "$EAC_STATE")
+      if ! sudo update-grub; then
+        die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
+      fi
+      if [[ -e /boot/grub/grub.cfg ]] && ! sudo grep -q "$UBUNTU_EAC_ENTRY_ID" /boot/grub/grub.cfg; then
+        note "WARNING: $UBUNTU_EAC_ENTRY_ID was not found in /boot/grub/grub.cfg. Review GRUB before rebooting."
+      fi
+      if have grub-set-default && ! { have grub-editenv && grub-editenv list 2>/dev/null | grep -q '^saved_entry='; }; then
+        sudo grub-set-default 0 || note "Could not initialize grub-set-default 0."
+      fi
+      note "Keep $EAC_STATE for --undo-eac."
+      note "Reboot into the dedicated EAC entry with: bash linux-setup.sh --eac-boot (or Menu > E > 3)"
+      note "Always use --eac-boot (or pick the entry on a cold boot) so UEFI/TPM measured boot checks run cleanly."
+    else
+      put_file "$UBUNTU_EAC_CFG" 0644 <<EOF
 # Added by linux-setup.sh --eac (remove with --undo-eac)
 GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT ${add_args[*]}"
 EOF
-    actual_hash="$(sudo sha256sum "$UBUNTU_EAC_CFG" | awk '{print $1}')"
-    [[ $actual_hash =~ ^[0-9a-f]{64}$ ]] || die "Could not hash $UBUNTU_EAC_CFG."
-    (umask 077; set -C; printf '%s\n%s\n' "$actual_hash" "${add_args[*]}" > "$EAC_STATE")
-    if ! sudo update-grub; then
-      die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
+      actual_hash="$(sudo sha256sum "$UBUNTU_EAC_CFG" | awk '{print $1}')"
+      [[ $actual_hash =~ ^[0-9a-f]{64}$ ]] || die "Could not hash $UBUNTU_EAC_CFG."
+      (umask 077; set -C; printf '%s\n%s\n' "$actual_hash" "${add_args[*]}" > "$EAC_STATE")
+      if ! sudo update-grub; then
+        die "update-grub failed. Keep $EAC_STATE and run --undo-eac or review GRUB before reboot."
+      fi
+      note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
     fi
-    note "Keep $EAC_STATE for --undo-eac. Reboot and run --check --eac."
   else
     note "Reboot and run --check --eac to verify the Canonical-signed NVIDIA module."
   fi
@@ -590,7 +781,9 @@ EOF
 }
 
 distro_handle_eac() {
-  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
+  if [[ $MODE == check ]]; then eac_check
+  elif [[ $EAC == boot ]]; then eac_boot
+  else eac_change; fi
 }
 
 # Ubuntu report hooks ------------------------------------------------------
@@ -759,10 +952,11 @@ manual boot changes.
 EOF
   else
     cat <<EOF
-On $(distro_title) with GRUB, run separately:
+On $(distro_title) with GRUB, run separately (or use Menu > E):
   bash linux-setup.sh --check --eac   (verify Secure Boot, TPM 2.0, IOMMU, LSM, Canonical NVIDIA signing, kargs)
-  bash linux-setup.sh --eac           (ensure Canonical pre-signed NVIDIA module, write GRUB drop-in + update-grub)
-  bash linux-setup.sh --undo-eac      (verify hash, remove drop-in + update-grub)
+  bash linux-setup.sh --eac           (choose Global [default] or Dedicated [EAC v2] GRUB entry + update-grub)
+  bash linux-setup.sh --eac-boot      (one-shot cold reboot into Dedicated [EAC v2] GRUB entry)
+  bash linux-setup.sh --undo-eac      (verify SHA-256 hash(es), remove EAC file(s) + update-grub)
 On NVIDIA systems, setup prefers Canonical's pre-signed linux-modules-nvidia-*
 packages over local DKMS builds so Secure Boot and kernel lockdown work without
 a custom MOK key. If an old local DKMS MOK is still enrolled, remove it after

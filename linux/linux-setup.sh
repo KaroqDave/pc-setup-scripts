@@ -46,8 +46,9 @@
 #   --no-flatpak    keep optional Flatpak setup off (default)
 #   --rocm          AMD compute runtime (opt-in on AMD GPUs)
 #   --no-rocm       omit AMD ROCm
-#   --eac           configure EAC v2 (Fedora/Ubuntu/Bazzite kargs; CachyOS eac-setup)
-#   --undo-eac      remove recorded EAC v2 boot changes (Fedora, Bazzite, Ubuntu)
+#   --eac           configure EAC v2 (Fedora/Ubuntu/Mint/Atomic; CachyOS eac-setup)
+#   --eac-boot      one-shot reboot into dedicated EAC boot entry (CachyOS/Ubuntu/Mint)
+#   --undo-eac      remove recorded EAC v2 boot changes (Fedora, Atomic, Ubuntu/Mint)
 #   --check --eac   check EAC Linux v2 readiness on the current boot
 set -euo pipefail
 

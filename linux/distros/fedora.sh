@@ -114,16 +114,25 @@ eac_secure() {
 }
 
 eac_prereqs() {
-  local taint
+  local nv_signer=""
   item "Secure Boot enabled (requires mokutil)" eac_secure
   item "TPM 2.0 (AMD fTPM or Intel PTT)" grep -qx 2 /sys/class/tpm/tpm0/tpm_version_major
   item "IOMMU (AMD-Vi or VT-d)" compgen -G '/sys/class/iommu/*'
   item "Fedora kernel-core for the running kernel" rpm -q "kernel-core-$(uname -r)"
-  taint="$(cat /proc/sys/kernel/tainted 2>/dev/null || true)"
-  if [[ $taint =~ ^[0-9]+$ ]] && (( (taint & 8192) == 0 )); then
-    pass "No unsigned module taint"
-  else
-    absent "Cannot rule out unsigned modules. Check drivers before lockdown."
+  eac_audit_taint_and_mok
+  if [[ $GPU == nvidia ]]; then
+    nv_signer="$(modinfo -k "$(uname -r)" -F signer nvidia 2>/dev/null || true)"
+    if [[ $MODE == check ]]; then
+      if [[ -z $nv_signer || $nv_signer != *Fedora* ]]; then
+        absent "NVIDIA module signer (${nv_signer:-unsigned}) is locally signed or unsigned; Epic EAC v2 rejects local akmods MOK keys"
+      else
+        pass "NVIDIA module signed by $nv_signer"
+      fi
+    elif [[ -z $nv_signer || $nv_signer != *Fedora* ]]; then
+      row INFO "Locally signed NVIDIA akmod (${nv_signer:-unsigned}) or enrolled MOK keys can prevent Epic EAC approval."
+    fi
+  elif mok_enrolled; then
+    row INFO "Enrolled local MOK keys can prevent EAC approval."
   fi
   if [[ -r /sys/kernel/security/lsm ]]; then
     item "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
@@ -133,9 +142,6 @@ eac_prereqs() {
     row INFO "BPF LSM unavailable to this user. Check sudo cat /sys/kernel/security/lsm"
   fi
   row INFO "Epic verifies measured boot, trusted keys and modules separately."
-  if [[ $GPU == nvidia ]] || mok_enrolled; then
-    row INFO "Locally signed drivers or enrolled owner keys can prevent EAC approval."
-  fi
 }
 
 eac_check() {
@@ -143,9 +149,18 @@ eac_check() {
   group "Easy Anti-Cheat Linux v2 (current boot)"
   eac_prereqs
   eac_runtime_verify
+  if [[ -s $EAC_STATE ]] && (( N_MISSING > 0 )); then
+    note "If Fedora installed a newer kernel without EAC args, re-run bash linux-setup.sh --eac to update new boot entries."
+  fi
   note "Local checks cannot confirm game eligibility. Reboot after any boot changes."
   note "See https://www.easy.ac/support/articles#linux-setup for current requirements."
   (( N_MISSING == 0 ))
+}
+
+eac_boot() {
+  echo "Fedora applies EAC arguments directly to GRUB boot entries."
+  echo "Simply reboot normally and verify with: bash linux-setup.sh --check --eac"
+  return 0
 }
 
 # Indexes can change across kernel updates. Store a digest of the boot entry
@@ -255,8 +270,23 @@ eac_change() {
   if [[ $EAC == enable ]]; then
     if (( ! ${#planned[@]} )); then skip "EAC boot arguments. Reboot and run --check --eac"; return; fi
     if [[ -e $EAC_STATE ]]; then
-      echo "Review $EAC_STATE or run --undo-eac before making further changes." >&2
-      exit 1
+      if [[ ! -s $EAC_STATE ]]; then
+        echo "Review $EAC_STATE or run --undo-eac before making further changes." >&2
+        exit 1
+      fi
+      # Allow topping up newly installed Fedora kernel entries while validating existing records.
+      local existing_line existing_key existing_arg
+      while IFS= read -r existing_line; do
+        existing_key=${existing_line%%$'\t'*}
+        existing_arg=${existing_line#*$'\t'}
+        if [[ $existing_line != *$'\t'* || ! $existing_key =~ ^[0-9a-f]{64}$ ||
+              -z $existing_arg || $existing_arg == *[[:space:]]* ||
+              " ${EAC_ARGS[*]} " != *" $existing_arg "* ]]; then
+          echo "Invalid existing EAC record. Review $EAC_STATE or run --undo-eac first." >&2
+          exit 1
+        fi
+      done < "$EAC_STATE"
+      note "Existing $EAC_STATE found: will append newly updated Fedora kernel entry record(s)."
     fi
     note "Lockdown can block unsigned drivers, hibernation and some tuning tools."
     note "Disabling kexec affects crash dumps. IOMMU changes may affect passthrough."
@@ -269,7 +299,11 @@ eac_change() {
     exit 1
   fi
   if [[ $EAC == enable ]]; then
-    (umask 077; set -C; printf '%s\n' "${records[@]}" > "$EAC_STATE")
+    if [[ -e $EAC_STATE ]]; then
+      printf '%s\n' "${records[@]}" >> "$EAC_STATE"
+    else
+      (umask 077; set -C; printf '%s\n' "${records[@]}" > "$EAC_STATE")
+    fi
   fi
   for key in "${!planned[@]}"; do
     # Avoid ALL, which also rewrites persistent kernel and GRUB defaults.
@@ -310,7 +344,9 @@ eac_change() {
 }
 
 distro_handle_eac() {
-  if [[ $MODE == check ]]; then eac_check; else eac_change; fi
+  if [[ $MODE == check ]]; then eac_check
+  elif [[ $EAC == boot ]]; then eac_boot
+  else eac_change; fi
 }
 
 # Fedora report hooks ------------------------------------------------------
